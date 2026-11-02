@@ -21,7 +21,7 @@ No browser scraping, automatic X publishing, affiliate-link generation or Telegr
 
 ## Stack
 
-- Next.js 15 + React 19 + TypeScript
+- Next.js 16 + React 19.3 + TypeScript
 - Lucide icons
 - Local client-side state and illustrative demo records in v0
 
@@ -36,9 +36,10 @@ npm run dev
 
 Open http://localhost:3000.
 
-Build and typecheck:
+Lint, typecheck and production build:
 
 ```bash
+npm run lint
 npm run typecheck
 npm run build
 ```
