@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import Image from 'next/image';
 import { Activity, ArrowDownUp, ArrowUpRight, Bookmark, Check, CheckCircle2, ChevronDown, Clock3, ExternalLink, Heart, Link2, Menu, MessageCircle, MoreHorizontal, Plus, Radio, Radar, RefreshCw, Search, Settings2, ShieldCheck, SlidersHorizontal, Tag, X, XCircle, Eye, Bell } from 'lucide-react';
 import { initialPosts, initialSources } from '@/lib/demo-data';
@@ -10,6 +10,7 @@ type FilterCategory = 'All' | 'Fashion' | 'Beauty' | 'Skincare' | 'Footwear' | '
 const cats: FilterCategory[] = ['All','Fashion','Beauty','Skincare','Footwear','Accessories'];
 const statusText: Record<ReviewStatus,string> = {new:'New',shortlisted:'Shortlisted',rejected:'Rejected'};
 const tagClass: Record<string,string> = {Fashion:'tag-fashion',Beauty:'tag-beauty',Skincare:'tag-skin',Footwear:'tag-footwear',Accessories:'tag-accessory',Other:'tag-other'};
+const RENDER_ANCHOR = Date.now();
 const ago = (date:string) => { const mins=Math.max(0,Math.floor((Date.now()-new Date(date).getTime())/60000)); return mins<1?'Just now':mins<60?mins+'m ago':mins<1440?Math.floor(mins/60)+'h ago':Math.floor(mins/1440)+'d ago'; };
 
 export default function MonitorDashboard() {
@@ -29,8 +30,6 @@ export default function MonitorDashboard() {
  const [sourceCategory,setSourceCategory]=useState<Category|'Mixed'>('Fashion');
  const [toast,setToast]=useState('');
  const [mobileNav,setMobileNav]=useState(false);
- const [now,setNow]=useState<number|null>(null);
- useEffect(()=>{setNow(Date.now());},[]);
  const saved=posts.filter(p=>p.status==='shortlisted').length;
  const active=sources.filter(s=>s.active).length;
  const visible=useMemo(()=>posts.filter(p=>{
@@ -64,7 +63,7 @@ export default function MonitorDashboard() {
     <section className="intro"><div><div className="eyebrow"> <i/> SOURCE INTELLIGENCE</div><h1>{title}</h1><p>{view==='feed'?'A single place to review fashion and beauty signals from the accounts you follow.':view==='sources'?'Manage the X accounts you want to keep an eye on.':'Posts you have saved for deeper product and deal research.'}</p></div><div className="intro-buttons"><button className="btn secondary" onClick={()=>notify('Demo feed is already up to date')}><RefreshCw size={15}/>Refresh</button><button className="btn primary" onClick={()=>setImportOpen(true)}><Plus size={16}/>Import post URL</button></div></section>
     {view!=='sources'&&<section className="stats">
      <Stat icon={<Radar size={18}/>} label="Monitored sources" value={String(active)} detail={sources.length+' configured'} color="blue"/>
-     <Stat icon={<Activity size={18}/>} label="Posts collected today" value={now===null?'—':String(posts.filter(p=>now-Date.parse(p.createdAt)<86400000).length)} detail="Demo + manual imports" color="purple"/>
+     <Stat icon={<Activity size={18}/>} label="Posts collected today" value={String(posts.filter(p=>RENDER_ANCHOR-Date.parse(p.createdAt)<86400000).length)} detail="Demo + manual imports" color="purple"/>
      <Stat icon={<Bookmark size={18}/>} label="Shortlisted" value={String(saved)} detail="Ready for product review" color="green"/>
      <Stat icon={<Clock3 size={18}/>} label="New to review" value={String(posts.filter(p=>p.status==='new').length)} detail="Awaiting your decision" color="amber"/>
     </section>}
