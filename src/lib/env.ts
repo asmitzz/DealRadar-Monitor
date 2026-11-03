@@ -1,0 +1,27 @@
+import { z } from 'zod';
+
+const optionalSecret = (minimum: number) => z.preprocess(value => value === '' ? undefined : value, z.string().min(minimum).optional());
+const schema = z.object({
+  DATABASE_URL: z.string().url().optional(),
+  APP_DATA_MODE: z.enum(['database', 'demo']).default('database'),
+  DEFAULT_POLL_INTERVAL_SECONDS: z.coerce.number().int().min(30).default(300),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(3),
+  POLL_LEASE_SECONDS: z.coerce.number().int().min(30).default(180),
+  POLL_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(10),
+  AGENT_REACH_COMMAND: z.string().min(1).default('agent-reach'),
+  SOCIAL_FETCH_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30000),
+  SOCIAL_MAX_POSTS_PER_POLL: z.coerce.number().int().min(1).max(20).default(1),
+  APP_ADMIN_TOKEN: optionalSecret(16),
+  EXTRAPE_ACCESS_TOKEN: optionalSecret(32),
+  EXTRAPE_REMEMBER_ME_TOKEN: optionalSecret(8),
+  EXTRAPE_COOKIE: optionalSecret(16),
+  EXTRAPE_CONVERT_URL: z.string().url().default('https://www.extrape.com/handler/convertText'),
+});
+
+export type AppEnv = z.infer<typeof schema>;
+export function getEnv(): AppEnv { return schema.parse(process.env); }
+export function requireDatabaseUrl(): string {
+  const value = getEnv().DATABASE_URL;
+  if (!value) throw new Error('DATABASE_URL is required when APP_DATA_MODE=database.');
+  return value;
+}
