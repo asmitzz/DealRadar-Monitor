@@ -20,6 +20,13 @@ export const draftSchema = z.object({
   draftText: z.string().trim().min(1).max(280),
 });
 export const importSchema = z.object({ url: z.string().url().max(2048), notes: z.string().max(5000).optional(), category: categorySchema.optional() });
+export const aiRewriteSchema = z.object({
+  originalText: z.string().trim().min(1).max(5000),
+  productName: z.string().trim().min(1).max(180),
+  category: categorySchema,
+  affiliateUrl: z.string().url().max(2048),
+  audience: z.enum(['broad', 'women', 'men', 'partner-gift']),
+});
 export function errorResponse(error: unknown) {
   if (error instanceof z.ZodError) return NextResponse.json({ error: 'Invalid request', details: error.flatten() }, { status: 400 });
   if (error instanceof Error && error.message.includes('DATABASE_URL')) return NextResponse.json({ error: error.message }, { status: 503 });

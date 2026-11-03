@@ -16,6 +16,9 @@ const schema = z.object({
   EXTRAPE_REMEMBER_ME_TOKEN: optionalSecret(8),
   EXTRAPE_COOKIE: optionalSecret(16),
   EXTRAPE_CONVERT_URL: z.string().url().default('https://www.extrape.com/handler/convertText'),
+  OLLAMA_BASE_URL: z.string().url().default('http://127.0.0.1:11434'),
+  OLLAMA_MODEL: z.string().min(1).default('qwen3.5:4b'),
+  AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
 });
 
 export type AppEnv = z.infer<typeof schema>;

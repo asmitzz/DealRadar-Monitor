@@ -39,6 +39,9 @@ npm run worker
 | `EXTRAPE_REMEMBER_ME_TOKEN` | Optional ExtraPe `rm` session value. |
 | `EXTRAPE_COOKIE` | Optional complete Cookie header fallback; keep it only in `.env`. |
 | `EXTRAPE_CONVERT_URL` | ExtraPe conversion endpoint; defaults to `/handler/convertText`. |
+| `OLLAMA_BASE_URL` | Local Ollama server; defaults to `http://127.0.0.1:11434`. |
+| `OLLAMA_MODEL` | Local generation model; defaults to `qwen3.5:4b`. |
+| `AI_TIMEOUT_MS` | Maximum rewrite time; defaults to 10 seconds. |
 
 The ExtraPe endpoint is undocumented and may change. Never expose these values through `NEXT_PUBLIC_*`, commit them, or paste them into logs. Restart the Next.js process after refreshing credentials.
 
@@ -99,6 +102,22 @@ After logging into ExtraPe, open Chrome DevTools → **Network**, convert one li
 Use `EXTRAPE_COOKIE` only if the two scoped values are insufficient. Restart `npm run dev` after changing `.env`; Next.js reads server environment variables at process startup.
 
 ExtraPe's published terms prohibit automated scripts and spidering. This integration calls an undocumented endpoint and can stop working or put an account at risk. Obtain an approved API or written permission before treating it as a production integration.
+
+## Local AI setup
+
+The rewrite feature uses Ollama locally and requires no API key. On macOS with Homebrew:
+
+```bash
+brew install ollama
+brew services start ollama
+ollama pull qwen3.5:4b
+```
+
+DealRadar asks the model for three compact variants—style, gifting, and value—using non-thinking mode. The model receives only the selected source text, product name, category, audience and affiliate URL. Server-side validation requires the exact visible affiliate URL once, `#Affiliate` at the end, a maximum of 280 characters, source-grounded numeric price/discount claims, and no cashback incentives or exploitative terms such as “loot” and “bug.” The prompt also forbids invented facts, reviews, fake scarcity, self-purchase encouragement, hidden links and claims of an official retailer relationship.
+
+Generated copy still requires human approval. Before publishing, verify the current product price and destination page. Do not use Amazon's name or logo, copied Amazon images or reviews, price-comparison/tracker screenshots, or payment-page screenshots. Do not use paid advertising, shop through your own earning link, buy for resale, make bulk/self-transactions, offer purchase incentives, publish on undeclared traffic sources, or share another person's traffic-source details. Only eligible accounts with no prior Amazon/ExtraPe block should apply. Keep the ExtraPe profile and approved traffic-source list current.
+
+The model is kept warm for 30 minutes. A cold request can be slower while approximately 4 GB of weights load into memory; warm generation on the development Mac completed in about 6 seconds.
 
 ## Troubleshooting
 
@@ -161,6 +180,32 @@ The response should contain `affiliateUrl` and `provider: "extrape"`, or a speci
 ### ExtraPe says no converted link was returned
 
 The provider handles both a regular URL and ExtraPe's percent-encoded `convertedText` response. If this message reappears, capture only the response's field names and value types—never session headers or cookies—and add a parser fixture in `tests/extrape-provider.test.ts`.
+
+### AI rewrite says Ollama is not running
+
+```bash
+brew services list | grep ollama
+curl -sS http://127.0.0.1:11434/api/tags
+ollama list
+```
+
+Start it with `brew services start ollama`. If `qwen3.5:4b` is absent, run `ollama pull qwen3.5:4b`.
+
+### AI rewrite times out or returns incomplete JSON
+
+- Retry once; generation is sampled and the next result may be shorter.
+- Confirm the model is warm with `ollama ps`.
+- Keep the source text concise and avoid increasing `num_predict` without increasing `AI_TIMEOUT_MS`.
+- The Homebrew MLX backend used during development returned `501 structured output is unavailable`; DealRadar therefore requests JSON through the prompt and validates it locally.
+- For a lower-memory fallback, pull `qwen3.5:2b` and set `OLLAMA_MODEL=qwen3.5:2b`, then restart Next.js.
+
+To test the local route:
+
+```bash
+curl -sS -X POST http://127.0.0.1:3000/api/ai/rewrite \
+  -H 'content-type: application/json' \
+  --data '{"originalText":"Deal facts","productName":"Product","category":"Fashion","affiliateUrl":"https://example.com/deal","audience":"broad"}'
+```
 
 ### Verification before committing
 
