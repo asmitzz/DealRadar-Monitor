@@ -95,16 +95,26 @@ async function main() {
   while (true) {
     const started = Date.now(); let interval = env.BLINKDEAL_POLL_INTERVAL_MS; let stage = 'public_page_fetch';
     try {
-      const html = await fetchPublicPage(env.BLINKDEAL_SOURCE_URL, env.BLINKDEAL_TIMEOUT_MS);
-      stage = 'catalogue_parse';
-      const catalogue = parseBlinkDealHtml(html);
+      let catalogue: BlinkDealSnapshot | null = null;
+      let catalogueError: string | null = null;
+      try {
+        const html = await fetchPublicPage(env.BLINKDEAL_SOURCE_URL, env.BLINKDEAL_TIMEOUT_MS);
+        stage = 'catalogue_parse';
+        catalogue = parseBlinkDealHtml(html);
+      } catch (caught) {
+        catalogueError = caught instanceof Error ? caught.message : String(caught);
+        if (!env.BLINKDEAL_CART_API_ENABLED) throw caught;
+        log('blinkdeal_catalogue_unavailable', { error: catalogueError, fallback: 'cart_coupon_api' });
+      }
       let cartResult: Awaited<ReturnType<typeof fetchCartCoupons>> | null = null;
       if (env.BLINKDEAL_CART_API_ENABLED) {
         stage = 'cart_coupon_fetch';
         cartResult = await fetchCartCoupons(env.BLINKDEAL_CART_API_URL, env.BLINKDEAL_TIMEOUT_MS, env.BLINKDEAL_CART_COOKIE);
       }
       stage = 'snapshot_merge';
-      const snapshot: BlinkDealSnapshot = cartResult ? mergeBlinkDealSnapshots(catalogue, cartResult.snapshot) : catalogue;
+      const snapshot: BlinkDealSnapshot = catalogue && cartResult
+        ? mergeBlinkDealSnapshots(catalogue, cartResult.snapshot)
+        : cartResult?.snapshot ?? catalogue!;
       const transition = detectBlinkDealTransition(previous, snapshot);
       previous = { status: snapshot.active ? 'active' : 'inactive', signature: snapshot.signature };
       failures = 0;
@@ -122,7 +132,9 @@ async function main() {
       }
       log('blinkdeal_check_succeeded', {
         requestedCodes: BLINKDEAL_CODES,
-        catalogue: { active: catalogue.active, codes: catalogue.couponCodes, products: catalogue.products.length },
+        catalogue: catalogue
+          ? { available: true, active: catalogue.active, codes: catalogue.couponCodes, products: catalogue.products.length }
+          : { available: false, error: catalogueError },
         cart: cartResult ? { httpStatus: cartResult.responseStatus, active: cartResult.snapshot.active, codes: cartResult.snapshot.couponCodes, products: cartResult.snapshot.products.length, responseShape: cartResult.responseShape } : { enabled: false },
         active: snapshot.active, detectedCodes, eligibleProducts: snapshot.products.length, transition, notificationStatus,
         durationMs: Date.now() - started, nextCheckMs: interval,
