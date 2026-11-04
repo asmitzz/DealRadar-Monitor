@@ -12,6 +12,8 @@
     "worker": "tsx --env-file=.env src/worker/index.ts",
     "worker:blinkdeal": "tsx --env-file=.env src/blinkdeal-worker/index.ts",
     "worker:blinkdeal:standalone": "tsx --env-file=.env src/blinkdeal-worker-standalone/index.ts",
+    "poc:flipkart-supercoins": "tsx scripts/flipkart-supercoins-poc.ts",
+    "scan:flipkart-supercoins": "tsx scripts/flipkart-supercoins-scan.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/**/*.test.ts"
@@ -31,6 +33,7 @@
     "@types/react-dom": "^19.3.0",
     "eslint": "^9.17.0",
     "eslint-config-next": "^16.4.3",
+    "playwright": "^1.64.1",
     "tsx": "^4.23.15",
     "typescript": "^5.7.2"
   },

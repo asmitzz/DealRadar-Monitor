@@ -24,6 +24,7 @@ const NTFY_TOPIC =
 const NTFY_URL = `https://ntfy.sh/${encodeURIComponent(NTFY_TOPIC)}`;
 
 const NTFY_TIMEOUT_MS = 5000;
+const MAX_CONSECUTIVE_FAILURES = 5;
 
 const log = (
   event: string,
@@ -81,7 +82,10 @@ function summarizeJsonShape(value: unknown): Record<string, unknown> {
 }
 
 // Send a push notification to ntfy.
-async function sendNtfyNotification(message: string): Promise<void> {
+async function sendNtfyNotification(
+  message: string,
+  options: { title?: string; tags?: string } = {},
+): Promise<void> {
   const controller = new AbortController();
 
   const timer = setTimeout(
@@ -95,9 +99,9 @@ async function sendNtfyNotification(message: string): Promise<void> {
       signal: controller.signal,
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
-        Title: 'Myntra BlinkDeal is LIVE!',
+        Title: options.title ?? 'Myntra BlinkDeal is LIVE!',
         Priority: 'urgent',
-        Tags: 'rotating_light,moneybag',
+        Tags: options.tags ?? 'rotating_light,moneybag',
       },
       body: message,
     });
@@ -112,6 +116,27 @@ async function sendNtfyNotification(message: string): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function buildFailureMessage(
+  stage: string,
+  error: string,
+  failureNumber: number,
+): string {
+  const stopped = failureNumber >= MAX_CONSECUTIVE_FAILURES;
+  return [
+    '⚠️ MYNTRA BLINKDEAL MONITOR FAILED',
+    '',
+    `Failure: ${failureNumber}/${MAX_CONSECUTIVE_FAILURES}`,
+    `Stage: ${stage}`,
+    `Error: ${error.slice(0, 300)}`,
+    stage === 'cart_coupon_fetch'
+      ? 'Action: Check and refresh BLINKDEAL_CART_COOKIE.'
+      : 'Action: Check the worker logs and Myntra availability.',
+    stopped
+      ? 'Worker stopped after 5 consecutive failures. Restart it after fixing the issue.'
+      : 'The worker will retry automatically.',
+  ].join('\n');
 }
 
 // Build notification message.
@@ -487,10 +512,46 @@ async function main() {
         durationMs,
         nextCheckMs: interval,
       });
+
+      try {
+        await sendNtfyNotification(
+          buildFailureMessage(stage, error.message, failures),
+          {
+            title: `BlinkDeal monitor failed (${failures}/${MAX_CONSECUTIVE_FAILURES})`,
+            tags: 'warning,rotating_light',
+          },
+        );
+
+        log('blinkdeal_failure_notification_sent', {
+          topic: NTFY_TOPIC,
+          failures,
+        });
+      } catch (notificationError) {
+        log('blinkdeal_failure_notification_failed', {
+          topic: NTFY_TOPIC,
+          failures,
+          error:
+            notificationError instanceof Error
+              ? notificationError.message
+              : String(notificationError),
+        });
+      }
+
+      if (failures >= MAX_CONSECUTIVE_FAILURES) {
+        log('blinkdeal_worker_stopped_after_failures', {
+          failures,
+          lastStage: stage,
+          lastError: error.message,
+        });
+        break;
+      }
     }
 
     await sleep(interval);
   }
+
+  lockClient.release();
+  await db.end();
 }
 
 void main().catch(async (error) => {

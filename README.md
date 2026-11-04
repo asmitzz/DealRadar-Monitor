@@ -163,6 +163,8 @@ The supplied Myntra web-client response verifies a second signal at `PUT /gatewa
 
 This endpoint does not require an account login, but it is an undocumented cart mutation and the supplied response contained an anonymous cart product. A live cookie-free check on 4 November 2026 returned HTTP 401, confirming that the server still expects an anonymous browser session. DealRadar sends no credentials unless `BLINKDEAL_CART_COOKIE` is configured, never logs that value, and keeps this secondary signal disabled by default. To enable it, copy the complete `Cookie` request-header value from a successful DevTools request into `BLINKDEAL_CART_COOKIE`, set `BLINKDEAL_CART_API_ENABLED=true`, and restart only the BLINKDEAL worker. No authentication or anti-bot control is bypassed.
 
+The database-backed BLINKDEAL worker sends an ntfy warning for each consecutive failed check. The warning includes the failing stage and suggests refreshing `BLINKDEAL_CART_COOKIE` for cart failures. A successful check resets the counter. To avoid endless alerts, the worker sends at most five consecutive failure warnings and then stops cleanly; restart it after fixing the underlying problem.
+
 The monitor emits only `activated`, materially `changed` (code or verified percentage), and `expired` events. Product price and stock changes refresh the ranking without generating duplicate coupon alerts. Effective price per fine gram is calculated only when both weight and purity are present; unknown facts remain unknown. Detection latency is reported as an upper bound from the previous successful check, not as Myntra’s exact activation time. The monitor never purchases, adds products, or performs checkout. Telegram is intentionally not integrated; alerts remain inside DealRadar.
 
 ## Troubleshooting
@@ -263,3 +265,35 @@ npm run build
 ```
 
 The tests do not perform live X or ExtraPe requests; live provider checks must be deliberate and must not print credentials.
+
+## Flipkart SuperCoins single-product POC
+
+Run the authenticated, one-product Playwright probe with:
+
+```bash
+npm run poc:flipkart-supercoins
+```
+
+The POC uses a dedicated persistent Chrome profile under `.playwright/flipkart-profile` (gitignored). On the first run, sign in manually in the opened Chrome window and rerun the command. Cookies are owned by that browser profile and are never printed, exported, or written to the sanitized result. Set `FLIPKART_PLAYWRIGHT_PROFILE_DIR` to override the profile directory, `FLIPKART_BROWSER_CHANNEL` to override `chrome`, or `FLIPKART_HEADLESS=true` only after the profile is authenticated.
+
+The implementation is intentionally restricted to the known product URL. It observes Flipkart JSON responses and records only matching SuperCoins evidence paths and scalar context. If no usable JSON source is observed, it falls back to the verified rendered banner under `#product-0`, matching `<amount> SuperCoins cashback on this product`. Product title, SKU and price come from the page's Product JSON-LD. The sanitized result is saved to `samples/flipkart-supercoins-poc.sanitized.json`; raw responses and request headers are never persisted.
+
+For the verified MVMT watch observation, the page displayed 4,365 SuperCoins against a structured ₹4,409 price. Since the page did not explicitly state “100%” and the derived ratio was 99%, the result correctly records `isHundredPercent: "unknown"`. A missing banner also returns `unknown`, never an inferred positive.
+
+The reviewed `scraper-bank/Flipkart.com-Scrapers` project was not copied into DealRadar. Its generated Playwright product scraper extracts ordinary product fields using volatile CSS classes and a third-party proxy, but contains no SuperCoins response interception or offer-specific extraction. DealRadar reuses only the general Playwright approach and keeps the POC native to the existing TypeScript stack.
+
+### Search products with the SuperCoins offer
+
+Pass a normal Flipkart search term to discover and verify matching offer products:
+
+```bash
+npm run scan:flipkart-supercoins -- "watches for men"
+```
+
+The scanner searches Flipkart, collects product links, opens each product in the authenticated persistent Chrome profile, and returns only products where the SuperCoins cashback banner is verified through captured JSON or the rendered DOM. Results are saved to `samples/flipkart-supercoins-scan.sanitized.json`; cookies, headers and raw responses are not stored.
+
+Generic SuperCoin labels/icons are ignored. A product is included only when evidence contains the exact `<amount> SuperCoins cashback on this product` pattern. The result file is atomically updated after every product, so completed checks and discovered offers remain available if the scan is interrupted.
+
+When the persistent profile is logged out, the scanner stays on the Flipkart page for up to five minutes so login can be completed without product-page navigation interrupting it. Scanning starts automatically after login is detected. Override this window with `FLIPKART_LOGIN_WAIT_MS`.
+
+Use `FLIPKART_SCAN_PAGES` (default `3`), `FLIPKART_SCAN_MAX_PRODUCTS` (default `100`) and `FLIPKART_SCAN_DELAY_MS` (default `1200`) to control coverage and request pacing. The output is exhaustive for the pages scanned, not for Flipkart's entire changing catalogue.
