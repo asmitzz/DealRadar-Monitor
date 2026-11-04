@@ -48,6 +48,8 @@ npm run worker
 | `BLINKDEAL_CART_COOKIE` | Optional anonymous browser Cookie header. No Myntra account login is required; never commit this value. |
 | `BLINKDEAL_*_POLL_INTERVAL_MS` | Normal, active and error polling intervals. Minimum is 15 seconds. |
 | `BLINKDEAL_MAX_BACKOFF_MS` / `BLINKDEAL_TIMEOUT_MS` | Rate-limit/error backoff ceiling and request timeout. |
+| `WEALTHYDIMES_BEARER_TOKEN` | Server-only bearer token used to refresh the cached Flipkart SuperCoin deal feed. |
+| `WEALTHYDIMES_API_URL` / `WEALTHYDIMES_TIMEOUT_MS` / `WEALTHYDIMES_CACHE_TTL_SECONDS` | WealthyDimes backend URL, request timeout and PostgreSQL cache freshness window. |
 
 The ExtraPe endpoint is undocumented and may change. Never expose these values through `NEXT_PUBLIC_*`, commit them, or paste them into logs. Restart the Next.js process after refreshing credentials.
 
@@ -165,6 +167,10 @@ This endpoint does not require an account login, but it is an undocumented cart 
 
 The database-backed BLINKDEAL worker sends an ntfy warning for each consecutive failed check. The warning includes the failing stage and suggests refreshing `BLINKDEAL_CART_COOKIE` for cart failures. A successful check resets the counter. To avoid endless alerts, the worker sends at most five consecutive failure warnings and then stops cleanly; restart it after fixing the underlying problem.
 
+### Future enhancement: BLINKDEAL check retention
+
+Every successful or failed poll currently inserts a row into `blinkdeal_checks`. The dashboard reads the latest 30 rows and displays the latest five, but older rows are not deleted. At a 30-second interval this produces approximately 2,880 rows per day. Add a scheduled retention policy later—for example, retain detailed checks for seven days, delete older rows in bounded batches, and optionally preserve hourly/daily aggregates for long-term health reporting. The cleanup must not delete `blinkdeal_events`, current monitor state, or the latest eligible-product snapshot.
+
 The monitor emits only `activated`, materially `changed` (code or verified percentage), and `expired` events. Product price and stock changes refresh the ranking without generating duplicate coupon alerts. Effective price per fine gram is calculated only when both weight and purity are present; unknown facts remain unknown. Detection latency is reported as an upper bound from the previous successful check, not as Myntra’s exact activation time. The monitor never purchases, adds products, or performs checkout. Telegram is intentionally not integrated; alerts remain inside DealRadar.
 
 ## Troubleshooting
@@ -265,6 +271,18 @@ npm run build
 ```
 
 The tests do not perform live X or ExtraPe requests; live provider checks must be deliberate and must not print credentials.
+
+## Cached WealthyDimes SuperCoin feed
+
+The dashboard's **SuperCoin deals** section never calls WealthyDimes from the browser. Its request path is:
+
+`Browser -> GET /api/supercoin-deals -> PostgreSQL cache -> WealthyDimes only when the cache is stale`
+
+Set `WEALTHYDIMES_BEARER_TOKEN` in `.env`, restart Next.js, and run `npm run db:migrate`. The token is server-only and must never use a `NEXT_PUBLIC_` name. A successful refresh validates the upstream response and upserts products into `supercoin_deals`; the `(source, product_id)` primary key prevents duplicate products. `supercoin_sync_runs` records refresh health without storing the bearer token or raw upstream payload.
+
+The default cache window is five minutes. Concurrent requests for the same category and page share one in-process refresh. If WealthyDimes fails and cached products exist, the API serves those products with `stale: true`; if no cache exists, it returns an actionable error. A product missing from one paginated response is not immediately deleted because upstream pages can shift. Offer eligibility, price and account-specific SuperCoin benefits must still be verified on Flipkart before purchase.
+
+New products are converted through the existing server-side ExtraPe adapter during refresh. The affiliate URL and conversion state are stored in PostgreSQL; already converted products are never reconverted. Conversion uses three concurrent requests, failures do not abort the deal sync, and failed products become eligible for retry after one hour. The dashboard links only to a stored affiliate URL—while conversion is pending or failed, the product row is intentionally non-clickable instead of silently sending traffic through the original link.
 
 ## Flipkart SuperCoins single-product POC
 

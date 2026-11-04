@@ -57,7 +57,7 @@ export async function importPost(input: { url: string; notes?: string; category?
   const parts = parsed.pathname.split('/').filter(Boolean); const authorUsername = parts[0] || 'manual'; const xPostId = parts.find((part, index) => parts[index - 1] === 'status') ?? null;
   return upsertPost({ xPostId, text: input.notes?.trim() || 'Manually imported X post. Review the original source for details.', authorUsername, createdAt: new Date().toISOString(), category: input.category ?? 'Other', postUrl: parsed.toString() });
 }
-export async function listPosts(filters: { category?: string; status?: string; sourceId?: string; query?: string; limit?: number; cursorCreatedAt?: string; cursorId?: string }): Promise<{ posts: PostRow[]; total: number | null; hasMore: boolean; nextCursor: { createdAt: string; id: string } | null }> {
+export async function listPosts(filters: { category?: string; status?: string; sourceId?: string; query?: string; limit?: number; cursorCreatedAt?: string; cursorId?: string }): Promise<{ posts: PostRow[]; total: number | null; allTotal: number; approvedTotal: number; hasMore: boolean; nextCursor: { createdAt: string; id: string } | null }> {
   const values: unknown[] = []; const where: string[] = [];
   const add = (sql: string, value: unknown) => { values.push(value); where.push(sql.replace('?', `$${values.length}`)); };
   if (filters.category && filters.category !== 'All') add('p.category = ?', filters.category);
@@ -66,6 +66,7 @@ export async function listPosts(filters: { category?: string; status?: string; s
   if (filters.query?.trim()) { values.push(`%${filters.query.trim()}%`); where.push(`(p.text ILIKE $${values.length} OR p.author_username ILIKE $${values.length} OR EXISTS (SELECT 1 FROM post_links pl WHERE pl.post_id=p.id AND (pl.domain ILIKE $${values.length} OR pl.normalized_url ILIKE $${values.length})))`); }
   const countConditions = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const total = filters.cursorCreatedAt && filters.cursorId ? null : Number((await query<{ count: string }>(`SELECT count(*) FROM monitored_posts p LEFT JOIN post_reviews r ON r.post_id=p.id ${countConditions}`, values)).rows[0].count);
+  const globalCounts = (await query<{ allTotal: string; approvedTotal: string }>(`SELECT count(*) AS "allTotal", count(*) FILTER (WHERE r.status='shortlisted') AS "approvedTotal" FROM monitored_posts p LEFT JOIN post_reviews r ON r.post_id=p.id`)).rows[0];
   if (filters.cursorCreatedAt && filters.cursorId) {
     values.push(filters.cursorCreatedAt, filters.cursorId);
     where.push(`(p.created_at,p.id) < ($${values.length - 1}::timestamptz,$${values.length}::uuid)`);
@@ -77,7 +78,7 @@ export async function listPosts(filters: { category?: string; status?: string; s
   const hasMore = result.rows.length > limit;
   const posts = result.rows.slice(0, limit);
   const last = posts.at(-1);
-  return { posts, total, hasMore, nextCursor: hasMore && last ? { createdAt: last.createdAt, id: last.id } : null };
+  return { posts, total, allTotal: Number(globalCounts.allTotal), approvedTotal: Number(globalCounts.approvedTotal), hasMore, nextCursor: hasMore && last ? { createdAt: last.createdAt, id: last.id } : null };
 }
 export async function setReview(postId: string, status: ReviewStatus, notes?: string): Promise<PostRow | null> {
   await query(`INSERT INTO post_reviews(post_id,status,notes) VALUES($1,$2,$3) ON CONFLICT(post_id) DO UPDATE SET status=EXCLUDED.status, notes=COALESCE(EXCLUDED.notes,post_reviews.notes), updated_at=now()`, [postId, status, notes ?? null]);
