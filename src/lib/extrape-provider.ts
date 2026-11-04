@@ -1,4 +1,5 @@
 import { getEnv } from './env';
+import { resolveShortLink } from './link-utils';
 
 const urlPattern = /https?:\/\/[^\s"'<>]+/g;
 
@@ -35,23 +36,8 @@ export function parseExtraPeResponse(payload: unknown, originalUrl: string): str
   return converted;
 }
 
-async function resolveKnownShortLink(url: URL): Promise<URL> {
-  if (!['t.co'].includes(url.hostname.toLowerCase())) return url;
-  const response = await fetch(url, {
-    method: 'HEAD',
-    redirect: 'manual',
-    cache: 'no-store',
-    headers: { 'user-agent': 'Mozilla/5.0 (compatible; DealRadar/0.1; +local)' },
-  });
-  const location = response.headers.get('location');
-  if (!location) return url;
-  const resolved = new URL(location, url);
-  if (!['http:', 'https:'].includes(resolved.protocol)) throw new Error('ExtraPe: The shortened product link has an unsupported destination.');
-  return resolved;
-}
-
 export async function convertWithExtraPe(originalUrl: string): Promise<string> {
-  const input = await resolveKnownShortLink(new URL(originalUrl));
+  const input = new URL(await resolveShortLink(originalUrl));
   if (!['http:', 'https:'].includes(input.protocol)) throw new Error('Only HTTP product links can be converted.');
   const env = getEnv();
   if (!env.EXTRAPE_ACCESS_TOKEN) throw new Error('ExtraPe is not configured. Add fresh ExtraPe credentials to .env.');

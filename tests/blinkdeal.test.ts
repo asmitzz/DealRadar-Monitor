@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { detectBlinkDealTransition, mergeBlinkDealSnapshots, parseBlinkDealCartResponse, parseBlinkDealHtml } from '../src/lib/blinkdeal';
+
+const htmlFor = (products: unknown[]) => `<script>window.__myx = ${JSON.stringify({ searchData: { results: { products } } })}</script>`;
+const product = (code = 'BLINKDEAL8', bestPrice = 920) => ({
+  productId: 42, product: '24K 999 Gold Coin - 1 gram', additionalInfo: '1g 24 KT', brand: 'Test',
+  price: 1000, landingPageUrl: '/test/product/42', inventoryInfo: [{ available: true, inventory: 2 }],
+  couponData: { couponDiscount: 80, couponDescription: { couponCode: code, bestPrice } },
+});
+
+test('parses eligible gold products without inventing missing product facts', () => {
+  const parsed = parseBlinkDealHtml(htmlFor([product(), { ...product('BLINKDEAL6', 940), productId: 43, product: 'Gold product', additionalInfo: '' }]));
+  assert.equal(parsed.active, true);
+  assert.deepEqual(parsed.couponCodes, ['BLINKDEAL6', 'BLINKDEAL8']);
+  assert.equal(parsed.products[0].weightGrams, 1);
+  assert.equal(parsed.products[0].purityLabel, '999');
+  assert.equal(parsed.products[1].weightGrams, null);
+  assert.equal(parsed.products[1].purityLabel, null);
+  assert.equal(parsed.products[1].effectivePricePerFineGram, null);
+});
+
+test('cart response treats applicable BLINKDEAL as active and disabled coupon as inactive', () => {
+  const active = parseBlinkDealCartResponse({ applicableCoupons: [{ code: 'BLINKDEAL8', description: '8% off' }] });
+  const disabled = parseBlinkDealCartResponse({ coupons: [{ code: 'BLINKDEAL8', description: '8% off', status: 'ERROR', message: 'disabled' }] });
+  assert.equal(active.active, true);
+  assert.deepEqual(active.couponCodes, ['BLINKDEAL8']);
+  assert.equal(disabled.active, false);
+});
+
+test('detects activation, expiration and material coupon changes without duplicate events', () => {
+  const inactive = parseBlinkDealCartResponse({ coupons: [{ code: 'BLINKDEAL8', status: 'ERROR' }] });
+  const eight = parseBlinkDealCartResponse({ applicableCoupons: [{ code: 'BLINKDEAL8', description: '8% off' }] });
+  const six = parseBlinkDealCartResponse({ applicableCoupons: [{ code: 'BLINKDEAL6', description: '6% off' }] });
+  assert.equal(detectBlinkDealTransition({ status: 'inactive', signature: inactive.signature }, eight), 'activated');
+  assert.equal(detectBlinkDealTransition({ status: 'active', signature: eight.signature }, eight), null);
+  assert.equal(detectBlinkDealTransition({ status: 'active', signature: eight.signature }, six), 'changed');
+  assert.equal(detectBlinkDealTransition({ status: 'active', signature: eight.signature }, inactive), 'expired');
+});
+
+test('catalogue price or stock movement does not create a coupon-change event', () => {
+  const before = parseBlinkDealHtml(htmlFor([product('BLINKDEAL8', 920)]));
+  const after = parseBlinkDealHtml(htmlFor([{ ...product('BLINKDEAL8', 828), price: 900, inventoryInfo: [{ available: true, inventory: 1 }], couponData: { couponDiscount: 72, couponDescription: { couponCode: 'BLINKDEAL8', bestPrice: 828 } } }]));
+  assert.equal(before.signature, after.signature);
+  assert.equal(detectBlinkDealTransition({ status: 'active', signature: before.signature }, after), null);
+});
+
+test('cart activation can be combined with catalogue product details', () => {
+  const catalogue = parseBlinkDealHtml(htmlFor([product()]));
+  const cart = parseBlinkDealCartResponse({ applicableCoupons: [{ code: 'BLINKDEAL8', description: '8% off' }] });
+  const merged = mergeBlinkDealSnapshots(catalogue, cart);
+  assert.equal(merged.active, true);
+  assert.equal(merged.products.length, 1);
+  assert.equal(merged.signature, cart.signature);
+});

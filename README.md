@@ -30,7 +30,7 @@ npm run worker
 | `DATABASE_URL` | PostgreSQL connection string. |
 | `APP_DATA_MODE` | `database` (default) or explicit local `demo` mode. |
 | `DEFAULT_POLL_INTERVAL_SECONDS` | Default source interval; `300` is five minutes. |
-| `WORKER_CONCURRENCY` / `POLL_BATCH_SIZE` / `POLL_LEASE_SECONDS` | Worker scheduling and leasing controls. |
+| `WORKER_CONCURRENCY` / `POLL_BATCH_SIZE` / `POLL_LEASE_SECONDS` | Worker scheduling and leasing controls. The default concurrency is `1`, so active sources are polled sequentially. |
 | `AGENT_REACH_COMMAND` | Agent Reach executable; defaults to `agent-reach`. |
 | `SOCIAL_FETCH_TIMEOUT_MS` | Timeout for one timeline command. |
 | `SOCIAL_MAX_POSTS_PER_POLL` | Posts requested per account; the POC default is `1`. |
@@ -41,7 +41,13 @@ npm run worker
 | `EXTRAPE_CONVERT_URL` | ExtraPe conversion endpoint; defaults to `/handler/convertText`. |
 | `OLLAMA_BASE_URL` | Local Ollama server; defaults to `http://127.0.0.1:11434`. |
 | `OLLAMA_MODEL` | Local generation model; defaults to `qwen3.5:4b`. |
-| `AI_TIMEOUT_MS` | Maximum rewrite time; defaults to 10 seconds. |
+| `AI_TIMEOUT_MS` | Maximum rewrite time; defaults to 15 seconds to allow a cold local model start. |
+| `BLINKDEAL_SOURCE_URL` | Logged-out Myntra gold catalogue used for product and coupon metadata. |
+| `BLINKDEAL_CART_API_ENABLED` | Enables the anonymous-cart coupon applicability signal; defaults to `false` until a working anonymous session is configured. |
+| `BLINKDEAL_CART_API_URL` | Myntra coupon edit/applicability endpoint captured from the public web client. |
+| `BLINKDEAL_CART_COOKIE` | Optional anonymous browser Cookie header. No Myntra account login is required; never commit this value. |
+| `BLINKDEAL_*_POLL_INTERVAL_MS` | Normal, active and error polling intervals. Minimum is 15 seconds. |
+| `BLINKDEAL_MAX_BACKOFF_MS` / `BLINKDEAL_TIMEOUT_MS` | Rate-limit/error backoff ceiling and request timeout. |
 
 The ExtraPe endpoint is undocumented and may change. Never expose these values through `NEXT_PUBLIC_*`, commit them, or paste them into logs. Restart the Next.js process after refreshing credentials.
 
@@ -53,7 +59,7 @@ SQL migrations live in `db/migrations/`. The schema contains:
 - `monitored_posts` — X/manual posts with a unique X post ID and original URL.
 - `post_links` — normalized outbound URLs, unique per post.
 - `post_reviews` — one persistent `new`, `shortlisted`, or `rejected` decision per post.
-- `post_drafts` — approved affiliate URL, wording template, provider, and final post copy.
+- `post_drafts` — up to four approved affiliate-link pairs, wording template, provider, and final post copy.
 - `poll_runs` — timing, HTTP/rate-limit state, insertion totals, and returned-resource metadata.
 
 Migrations are explicit and tracked in `schema_migrations`; no runtime schema synchronization is used.
@@ -80,6 +86,7 @@ CI runs all four commands. Tests mock command output and do not need X credentia
 ## What works without Agent Reach authentication
 
 - PostgreSQL migrations, seed data, sources/posts/reviews persistence, manual imports, filters, and monitoring statistics.
+- Cursor-based infinite feed loading in batches of 50, backed by composite feed/filter indexes and trigram search indexes.
 - Dashboard and API operation with a local database.
 - Mocked tests for timeline command arguments, result parsing, cursor filtering, and link normalization.
 
@@ -88,12 +95,14 @@ Live collection requires Agent Reach's Twitter tooling and a valid authenticated
 ## Affiliate drafting flow
 
 1. Open a collected post and choose **Create post**.
-2. Select the outbound product link. DealRadar resolves a `t.co` redirect before sending it to ExtraPe.
-3. Choose **Convert with ExtraPe**. Conversion happens server-side; credentials are never returned to the browser.
+2. DealRadar shows up to four outbound product links found in the post.
+3. Convert each product link with ExtraPe or paste its matching affiliate link. Conversion happens server-side; credentials are never returned to the browser.
 4. Select a deterministic wording template, edit the final text, and approve the draft.
 5. Copy the draft or open X's prefilled composer. DealRadar does not publish automatically.
 
 ExtraPe currently uses an undocumented authenticated endpoint. The adapter accepts plain and percent-encoded results, including `fkrt.co` and `ajiio.co` links, and surfaces ExtraPe's own rejection message. Keep manual affiliate-link entry available as the fallback.
+
+The monitoring worker resolves `t.co` product redirects before saving new posts, so the feed can label Amazon, Flipkart, Myntra, AJIO and other known marketplaces. Failed or timed-out resolutions remain labelled **Redirect** instead of being guessed. After upgrading an existing database, run `npm run db:resolve-links` once to backfill stored `t.co` rows.
 
 ## ExtraPe credential setup
 
@@ -113,11 +122,48 @@ brew services start ollama
 ollama pull qwen3.5:4b
 ```
 
-DealRadar asks the model for three compact variants—style, gifting, and value—using non-thinking mode. The model receives only the selected source text, product name, category, audience and affiliate URL. Server-side validation requires the exact visible affiliate URL once, `#Affiliate` at the end, a maximum of 280 characters, source-grounded numeric price/discount claims, and no cashback incentives or exploitative terms such as “loot” and “bug.” The prompt also forbids invented facts, reviews, fake scarcity, self-purchase encouragement, hidden links and claims of an official retailer relationship.
+DealRadar asks the model for three compact Tapworthy variants using non-thinking mode. Editors choose a format—Quick Find, Worth Your Tap?, Gift Idea, Worth It / Skip It, Story Format or Roundup—and the model receives only that format, the selected source text, product name, category, audience and affiliate URLs. Server-side validation requires every visible affiliate URL exactly once, `#Affiliate` at the end, a maximum of 280 characters, source-grounded numeric price/discount claims, and no cashback incentives or exploitative terms such as “loot” and “bug.” The prompt also forbids invented facts, reviews, fake scarcity, self-purchase encouragement, hidden links and claims of an official retailer relationship.
+
+The model generates body copy only. DealRadar calculates the available character budget, then appends every numbered affiliate URL and `#Affiliate` itself. This prevents missing or duplicated disclosures and links. Malformed JSON or unsafe copy triggers one lower-temperature retry before the UI receives a controlled error.
+
+### Tapworthy editorial decision flow
+
+The composer separates three signals:
+
+- **Source Signal Score** measures freshness, X engagement and source-post completeness. It is useful for triage, but it does not claim that a product is a good deal.
+- **Independent Price History verdict** opens each product URL in PriceBefore, which officially accepts Amazon.in, Flipkart, Myntra and Nykaa links. After reviewing its chart, the editor records whether the price is at a recorded low, below usual, normal, or high/unclear.
+- **Post Potential (0–100)** separately measures visual appeal, curiosity, relatable pricing, usefulness/gifting, audience angle and shareability.
+
+The external verdict maps conservatively to an editorial gate: recorded low 90, below usual 75, normal 55, and high/unclear 20. An unchecked or sub-55 deal cannot call the AI generator or be approved. PriceBefore has no documented public data API, so DealRadar links to its supported public search instead of scraping an unstable private endpoint. The AI receives the recorded verdict but must not infer prices, ratings, stock, urgency or trend claims.
+
+Recommended workflow: convert product links, open each independent price-history check, record the conservative verdict, evaluate post potential, generate variants, review the X preview, complete the affiliate checklist, then approve.
+
+Each source post also receives a deterministic Tapworthy Score from freshness, engagement, content completeness and source-record confidence. The score is an editorial prioritization aid, not proof that an offer is accurate. Approval remains blocked until the editor confirms all destination, price/availability, terms, claims, disclosure and approved-traffic-source checks. The selected format, score snapshot and verification evidence are stored with the draft.
 
 Generated copy still requires human approval. Before publishing, verify the current product price and destination page. Do not use Amazon's name or logo, copied Amazon images or reviews, price-comparison/tracker screenshots, or payment-page screenshots. Do not use paid advertising, shop through your own earning link, buy for resale, make bulk/self-transactions, offer purchase incentives, publish on undeclared traffic sources, or share another person's traffic-source details. Only eligible accounts with no prior Amazon/ExtraPe block should apply. Keep the ExtraPe profile and approved traffic-source list current.
 
 The model is kept warm for 30 minutes. A cold request can be slower while approximately 4 GB of weights load into memory; warm generation on the development Mac completed in about 6 seconds.
+
+## Myntra BLINKDEAL monitor
+
+Run the independent monitor after applying migrations:
+
+```bash
+npm run db:migrate
+npm run worker:blinkdeal
+```
+
+The dashboard then shows the current coupon state, last successful check and activation, recent errors, event history, detection-latency upper bound, eligible gold SKUs, stock evidence and best coupon price per fine gram. PostgreSQL advisory locking permits only one BLINKDEAL worker to emit events at a time, and persisted state prevents duplicate activation alerts after restart. A failed request does not overwrite the last stable active/inactive state.
+
+### Verified data sources
+
+The logged-out `https://www.myntra.com/gold-coin` page embeds a server-rendered `window.__myx` payload. Its listing products can include product ID/name/brand, selling price, inventory, product URL and `couponData` with coupon code, best price, discount and expiry metadata. This is the primary read-only source for eligible product analysis.
+
+The supplied Myntra web-client response verifies a second signal at `PUT /gateway/v1/cart/default/coupon/edit?sendApplicableCoupons=true&unselected=true`. `applicableCoupons` represents currently usable coupons; the supplied sample placed `BLINKDEAL8` under `coupons` with `status: ERROR` and “Coupon has been disabled,” so the monitor correctly treats it as inactive. The response description exposed 8%, but the parser supports any `BLINKDEAL` numeric variant and never hardcodes 8%.
+
+This endpoint does not require an account login, but it is an undocumented cart mutation and the supplied response contained an anonymous cart product. A live cookie-free check on 4 November 2026 returned HTTP 401, confirming that the server still expects an anonymous browser session. DealRadar sends no credentials unless `BLINKDEAL_CART_COOKIE` is configured, never logs that value, and keeps this secondary signal disabled by default. To enable it, copy the complete `Cookie` request-header value from a successful DevTools request into `BLINKDEAL_CART_COOKIE`, set `BLINKDEAL_CART_API_ENABLED=true`, and restart only the BLINKDEAL worker. No authentication or anti-bot control is bypassed.
+
+The monitor emits only `activated`, materially `changed` (code or verified percentage), and `expired` events. Product price and stock changes refresh the ranking without generating duplicate coupon alerts. Effective price per fine gram is calculated only when both weight and purity are present; unknown facts remain unknown. Detection latency is reported as an upper bound from the previous successful check, not as Myntra’s exact activation time. The monitor never purchases, adds products, or performs checkout. Telegram is intentionally not integrated; alerts remain inside DealRadar.
 
 ## Troubleshooting
 
@@ -150,7 +196,7 @@ If macOS Python reports a certificate verification failure, use the valid CA bun
 
 - Confirm the source is enabled and `npm run worker` is running separately from Next.js.
 - The POC intentionally requests only one latest post per source every five minutes.
-- A post already represented by `last_seen_post_id` is not inserted again.
+- Every poll requests the account's latest post even when it is older than five minutes. PostgreSQL's unique X-post constraint prevents a previously collected post from being inserted again; its engagement counters are refreshed instead.
 - Inspect `monitored_sources.last_error`, `consecutive_failures`, and recent `poll_runs` records for the upstream reason.
 
 ### ExtraPe returns 401 or 403
@@ -204,7 +250,7 @@ To test the local route:
 ```bash
 curl -sS -X POST http://127.0.0.1:3000/api/ai/rewrite \
   -H 'content-type: application/json' \
-  --data '{"originalText":"Deal facts","productName":"Product","category":"Fashion","affiliateUrl":"https://example.com/deal","audience":"broad"}'
+  --data '{"originalText":"Verified deal facts","productName":"Product","category":"Fashion","affiliateUrls":["https://example.com/deal"],"audience":"broad","contentMode":"worth-your-tap","verifiedFacts":"Current selling price: ₹699","dealPotential":{"total":70,"confidence":"Medium","recommendation":"Good","reasons":["Verified price"],"missing":["historical median"]},"postPotential":65}'
 ```
 
 ### Verification before committing

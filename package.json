@@ -8,7 +8,9 @@
     "start": "next start",
     "db:migrate": "tsx --env-file=.env scripts/migrate.ts",
     "db:seed": "tsx --env-file=.env scripts/seed-demo.ts",
+    "db:resolve-links": "tsx --env-file=.env scripts/resolve-links.ts",
     "worker": "tsx --env-file=.env src/worker/index.ts",
+    "worker:blinkdeal": "tsx --env-file=.env src/blinkdeal-worker/index.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/**/*.test.ts"

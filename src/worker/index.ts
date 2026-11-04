@@ -6,7 +6,7 @@ const log = (event: string, fields: Record<string, unknown> = {}) => console.log
 async function pollOne(source: Awaited<ReturnType<typeof claimDueSources>>[number], client: AgentReachProvider) {
   const started = Date.now(); const runId = await startPollRun(source.id);
   try {
-    const page = await client.fetchPosts({ username: source.username, sinceId: source.lastSeenPostId ?? undefined });
+    const page = await client.fetchPosts({ username: source.username });
     const all = page.posts; const requests = page.apiUsage.requests; const returnedPosts = page.apiUsage.returnedPosts;
     const inserted = await persistPollSuccess(source, runId, all, { requests, returned_posts: returnedPosts }, Date.now() - started); log('poll_succeeded', { sourceId: source.id, fetched: all.length, inserted });
   } catch (error) { const info: { message: string; status?: number; retryAfterSeconds?: number } = error instanceof AgentReachError ? error : { message: error instanceof Error ? error.message : 'Unknown polling error' }; await persistPollFailure(source, runId, info, Date.now() - started); log('poll_failed', { sourceId: source.id, status: info.status, error: info.message }); }

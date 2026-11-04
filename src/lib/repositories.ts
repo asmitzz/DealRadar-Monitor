@@ -1,6 +1,7 @@
 import type { PoolClient, QueryResultRow } from 'pg';
 import { query } from './db';
 import { extractLinks, type ExtractedLink } from './link-utils';
+import type { DraftVerification, TapworthyContentMode } from './tapworthy';
 
 export type Category = 'Fashion' | 'Beauty' | 'Skincare' | 'Footwear' | 'Accessories' | 'Other' | 'Mixed';
 export type ReviewStatus = 'new' | 'shortlisted' | 'rejected';
@@ -14,7 +15,8 @@ export type PostRow = {
   id: string; xPostId: string | null; sourceId: string | null; sourceHandle: string; sourceName: string; text: string; createdAt: string; collectedAt: string;
   likes: number; reposts: number; replies: number; quotes: number; category: Category; url: string; isReply: boolean; isDemo: boolean; status: ReviewStatus; notes: string | null; productLinks: string[];
 };
-export type PostDraftRow = { id: string; postId: string; provider: string; originalUrl: string; affiliateUrl: string; productName: string; templateKey: 'clean' | 'urgent' | 'expert'; draftText: string; createdAt: string; updatedAt: string };
+export type AffiliateLink = { provider: string; originalUrl: string; affiliateUrl: string };
+export type PostDraftRow = { id: string; postId: string; provider: string; originalUrl: string; affiliateUrl: string; links: AffiliateLink[]; productName: string; templateKey: 'clean' | 'urgent' | 'expert'; contentMode: TapworthyContentMode; verification: DraftVerification; tapworthyScore: number; draftText: string; createdAt: string; updatedAt: string };
 const sourceColumns = `id, platform, platform_user_id AS "platformUserId", username, display_name AS "displayName", category, is_active AS "isActive", poll_interval_seconds AS "pollIntervalSeconds", last_seen_post_id AS "lastSeenPostId", last_successful_poll_at AS "lastSuccessfulPollAt", next_poll_at AS "nextPollAt", consecutive_failures AS "consecutiveFailures", last_error AS "lastError", created_at AS "createdAt", updated_at AS "updatedAt", (SELECT count(*)::int FROM monitored_posts mp WHERE mp.source_id=monitored_sources.id AND mp.collected_at >= date_trunc('day',now())) AS "postsToday"`;
 
 export async function listSources(): Promise<SourceRow[]> {
@@ -55,19 +57,27 @@ export async function importPost(input: { url: string; notes?: string; category?
   const parts = parsed.pathname.split('/').filter(Boolean); const authorUsername = parts[0] || 'manual'; const xPostId = parts.find((part, index) => parts[index - 1] === 'status') ?? null;
   return upsertPost({ xPostId, text: input.notes?.trim() || 'Manually imported X post. Review the original source for details.', authorUsername, createdAt: new Date().toISOString(), category: input.category ?? 'Other', postUrl: parsed.toString() });
 }
-export async function listPosts(filters: { category?: string; status?: string; sourceId?: string; query?: string; limit?: number; offset?: number }): Promise<{ posts: PostRow[]; total: number }> {
+export async function listPosts(filters: { category?: string; status?: string; sourceId?: string; query?: string; limit?: number; cursorCreatedAt?: string; cursorId?: string }): Promise<{ posts: PostRow[]; total: number | null; hasMore: boolean; nextCursor: { createdAt: string; id: string } | null }> {
   const values: unknown[] = []; const where: string[] = [];
   const add = (sql: string, value: unknown) => { values.push(value); where.push(sql.replace('?', `$${values.length}`)); };
   if (filters.category && filters.category !== 'All') add('p.category = ?', filters.category);
   if (filters.status && filters.status !== 'All') add('COALESCE(r.status, \'new\') = ?', filters.status);
   if (filters.sourceId && filters.sourceId !== 'All') add('p.source_id = ?', filters.sourceId);
   if (filters.query?.trim()) { values.push(`%${filters.query.trim()}%`); where.push(`(p.text ILIKE $${values.length} OR p.author_username ILIKE $${values.length} OR EXISTS (SELECT 1 FROM post_links pl WHERE pl.post_id=p.id AND (pl.domain ILIKE $${values.length} OR pl.normalized_url ILIKE $${values.length})))`); }
+  const countConditions = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const total = filters.cursorCreatedAt && filters.cursorId ? null : Number((await query<{ count: string }>(`SELECT count(*) FROM monitored_posts p LEFT JOIN post_reviews r ON r.post_id=p.id ${countConditions}`, values)).rows[0].count);
+  if (filters.cursorCreatedAt && filters.cursorId) {
+    values.push(filters.cursorCreatedAt, filters.cursorId);
+    where.push(`(p.created_at,p.id) < ($${values.length - 1}::timestamptz,$${values.length}::uuid)`);
+  }
   const conditions = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const select = `SELECT p.id, p.x_post_id AS "xPostId", p.source_id AS "sourceId", COALESCE(s.username,p.author_username) AS "sourceHandle", COALESCE(s.display_name,p.author_username) AS "sourceName", p.text, p.created_at AS "createdAt", p.collected_at AS "collectedAt", p.likes_count AS likes, p.reposts_count AS reposts, p.replies_count AS replies, p.quotes_count AS quotes, p.category, p.post_url AS url, p.is_reply AS "isReply", p.is_demo AS "isDemo", COALESCE(r.status,'new') AS status, r.notes, COALESCE(array_agg(pl.normalized_url) FILTER (WHERE pl.id IS NOT NULL), '{}') AS "productLinks" FROM monitored_posts p LEFT JOIN monitored_sources s ON s.id=p.source_id LEFT JOIN post_reviews r ON r.post_id=p.id LEFT JOIN post_links pl ON pl.post_id=p.id ${conditions} GROUP BY p.id,s.username,s.display_name,r.status,r.notes`;
-  const count = await query<{ count: string }>(`SELECT count(*) FROM monitored_posts p LEFT JOIN post_reviews r ON r.post_id=p.id ${conditions}`, values);
-  const limit = Math.min(Math.max(filters.limit ?? 50, 1), 100); values.push(limit, Math.max(filters.offset ?? 0, 0));
-  const posts = await query<PostRow>(`${select} ORDER BY p.created_at DESC LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
-  return { posts: posts.rows, total: Number(count.rows[0].count) };
+  const limit = Math.min(Math.max(filters.limit ?? 50, 1), 50); values.push(limit + 1);
+  const result = await query<PostRow>(`${select} ORDER BY p.created_at DESC,p.id DESC LIMIT $${values.length}`, values);
+  const hasMore = result.rows.length > limit;
+  const posts = result.rows.slice(0, limit);
+  const last = posts.at(-1);
+  return { posts, total, hasMore, nextCursor: hasMore && last ? { createdAt: last.createdAt, id: last.id } : null };
 }
 export async function setReview(postId: string, status: ReviewStatus, notes?: string): Promise<PostRow | null> {
   await query(`INSERT INTO post_reviews(post_id,status,notes) VALUES($1,$2,$3) ON CONFLICT(post_id) DO UPDATE SET status=EXCLUDED.status, notes=COALESCE(EXCLUDED.notes,post_reviews.notes), updated_at=now()`, [postId, status, notes ?? null]);
@@ -75,11 +85,12 @@ export async function setReview(postId: string, status: ReviewStatus, notes?: st
   return result.rows[0] ?? null;
 }
 export async function savePostDraft(postId: string, input: Omit<PostDraftRow, 'id' | 'postId' | 'createdAt' | 'updatedAt'>): Promise<PostDraftRow | null> {
-  const result = await query<PostDraftRow>(`INSERT INTO post_drafts(post_id,provider,original_url,affiliate_url,product_name,template_key,draft_text)
-    SELECT id,$2,$3,$4,$5,$6,$7 FROM monitored_posts WHERE id=$1
-    ON CONFLICT(post_id) DO UPDATE SET provider=EXCLUDED.provider, original_url=EXCLUDED.original_url, affiliate_url=EXCLUDED.affiliate_url, product_name=EXCLUDED.product_name, template_key=EXCLUDED.template_key, draft_text=EXCLUDED.draft_text
-    RETURNING id, post_id AS "postId", provider, original_url AS "originalUrl", affiliate_url AS "affiliateUrl", product_name AS "productName", template_key AS "templateKey", draft_text AS "draftText", created_at AS "createdAt", updated_at AS "updatedAt"`,
-    [postId, input.provider, input.originalUrl, input.affiliateUrl, input.productName, input.templateKey, input.draftText]);
+  const primary = input.links[0];
+  const result = await query<PostDraftRow>(`INSERT INTO post_drafts(post_id,provider,original_url,affiliate_url,affiliate_links,product_name,template_key,content_mode,verification,tapworthy_score,draft_text)
+    SELECT id,$2,$3,$4,$5::jsonb,$6,$7,$8,$9::jsonb,$10,$11 FROM monitored_posts WHERE id=$1
+    ON CONFLICT(post_id) DO UPDATE SET provider=EXCLUDED.provider, original_url=EXCLUDED.original_url, affiliate_url=EXCLUDED.affiliate_url, affiliate_links=EXCLUDED.affiliate_links, product_name=EXCLUDED.product_name, template_key=EXCLUDED.template_key, content_mode=EXCLUDED.content_mode, verification=EXCLUDED.verification, tapworthy_score=EXCLUDED.tapworthy_score, draft_text=EXCLUDED.draft_text
+    RETURNING id, post_id AS "postId", provider, original_url AS "originalUrl", affiliate_url AS "affiliateUrl", affiliate_links AS links, product_name AS "productName", template_key AS "templateKey", content_mode AS "contentMode", verification, tapworthy_score AS "tapworthyScore", draft_text AS "draftText", created_at AS "createdAt", updated_at AS "updatedAt"`,
+    [postId, primary.provider, primary.originalUrl, primary.affiliateUrl, JSON.stringify(input.links), input.productName, input.templateKey, input.contentMode, JSON.stringify(input.verification), input.tapworthyScore, input.draftText]);
   return result.rows[0] ?? null;
 }
 export async function monitoringStats() {

@@ -24,7 +24,7 @@ const runCommand: CommandRunner = (command, args, timeoutMs) => new Promise((res
   child.stdout.on('data', chunk => { stdout += String(chunk); if (stdout.length > 5_000_000) child.kill('SIGTERM'); });
   child.stderr.on('data', chunk => { stderr += String(chunk); });
   child.on('error', error => finish(new AgentReachError(`Could not start Agent Reach Twitter command: ${error.message}`)));
-  child.on('close', code => finish(code === 0 ? undefined : new AgentReachError(stderr.trim() || `Agent Reach Twitter command exited with code ${code}.`)));
+  child.on('close', code => finish(code === 0 || stdout.trim().startsWith('{') ? undefined : new AgentReachError(stderr.trim() || `Agent Reach Twitter command exited with code ${code}.`)));
 });
 
 const rawPostSchema = z.object({
@@ -101,12 +101,13 @@ export class AgentReachProvider implements SocialSourceProvider {
     try { decoded = JSON.parse(result.stdout); }
     catch { throw new AgentReachError('Agent Reach Twitter command returned invalid JSON.'); }
     if (decoded && typeof decoded === 'object' && 'ok' in decoded && (decoded as { ok?: boolean }).ok === false) {
-      const error = (decoded as { error?: { code?: string; message?: string; hint?: string } }).error;
-      throw new AgentReachError([error?.code, error?.message, error?.hint].filter(Boolean).join(': ') || 'Agent Reach Twitter request failed.');
+      const error = (decoded as { error?: { code?: string; message?: string; hint?: string; retry_after_seconds?: number } }).error;
+      const hintedRetry = error?.hint?.match(/(?:wait|retry)[^\d]*(\d+)\s*seconds?/i)?.[1];
+      const retryAfter = error?.retry_after_seconds ?? (hintedRetry ? Number(hintedRetry) : undefined);
+      throw new AgentReachError([error?.code, error?.message, error?.hint].filter(Boolean).join(': ') || 'Agent Reach Twitter request failed.', error?.code === 'RATE_LIMITED' ? 429 : undefined, retryAfter);
     }
     const parsed = postCandidates(decoded).map(value => rawPostSchema.parse(value));
     const posts: SocialPost[] = parsed
-      .filter(post => !params.sinceId || BigInt(postId(post)) > BigInt(params.sinceId))
       .slice(0, this.maxPosts)
       .map(post => ({
         id: postId(post),

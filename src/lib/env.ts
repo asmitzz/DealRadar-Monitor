@@ -5,7 +5,7 @@ const schema = z.object({
   DATABASE_URL: z.string().url().optional(),
   APP_DATA_MODE: z.enum(['database', 'demo']).default('database'),
   DEFAULT_POLL_INTERVAL_SECONDS: z.coerce.number().int().min(30).default(300),
-  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(3),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(1),
   POLL_LEASE_SECONDS: z.coerce.number().int().min(30).default(180),
   POLL_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(10),
   AGENT_REACH_COMMAND: z.string().min(1).default('agent-reach'),
@@ -18,7 +18,16 @@ const schema = z.object({
   EXTRAPE_CONVERT_URL: z.string().url().default('https://www.extrape.com/handler/convertText'),
   OLLAMA_BASE_URL: z.string().url().default('http://127.0.0.1:11434'),
   OLLAMA_MODEL: z.string().min(1).default('qwen3.5:4b'),
-  AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
+  AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(15_000),
+  BLINKDEAL_SOURCE_URL: z.string().url().default('https://www.myntra.com/gold-coin'),
+  BLINKDEAL_CART_API_ENABLED: z.string().default('false').transform(value => value.toLowerCase() === 'true'),
+  BLINKDEAL_CART_API_URL: z.string().url().default('https://www.myntra.com/gateway/v1/cart/default/coupon/edit?sendApplicableCoupons=true&unselected=true'),
+  BLINKDEAL_CART_COOKIE: optionalSecret(8),
+  BLINKDEAL_POLL_INTERVAL_MS: z.coerce.number().int().min(15_000).default(60_000),
+  BLINKDEAL_ACTIVE_POLL_INTERVAL_MS: z.coerce.number().int().min(15_000).default(20_000),
+  BLINKDEAL_ERROR_POLL_INTERVAL_MS: z.coerce.number().int().min(15_000).default(60_000),
+  BLINKDEAL_MAX_BACKOFF_MS: z.coerce.number().int().min(15_000).default(900_000),
+  BLINKDEAL_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(20_000),
 });
 
 export type AppEnv = z.infer<typeof schema>;
