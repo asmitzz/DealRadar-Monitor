@@ -11,6 +11,7 @@
     "db:resolve-links": "tsx --env-file=.env scripts/resolve-links.ts",
     "worker": "tsx --env-file=.env src/worker/index.ts",
     "worker:blinkdeal": "tsx --env-file=.env src/blinkdeal-worker/index.ts",
+    "worker:blinkdeal:standalone": "tsx --env-file=.env src/blinkdeal-worker-standalone/index.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/**/*.test.ts"
