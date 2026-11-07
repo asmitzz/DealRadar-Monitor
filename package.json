@@ -14,9 +14,18 @@
     "worker:blinkdeal:standalone": "tsx --env-file=.env src/blinkdeal-worker-standalone/index.ts",
     "poc:flipkart-supercoins": "tsx scripts/flipkart-supercoins-poc.ts",
     "scan:flipkart-supercoins": "tsx scripts/flipkart-supercoins-scan.ts",
+    "scan:flipkart-supercoins:scrapling": ".venv/bin/python scripts/flipkart-supercoin-watches.py",
+    "scan:flipkart-supercoins:http": "tsx --env-file=.env scripts/flipkart-supercoin-refresh.ts",
+    "worker:flipkart-supercoins:scrapling": ".venv/bin/python scripts/flipkart-supercoin-watches.py --watch",
+    "scan:flipkart-pincodes": "python3 scripts/flipkart-pincode-stock.py",
+    "scan:flipkart-watch-catalog": "python3 scripts/flipkart_watch_catalog.py",
+    "scan:multistore-gold": ".venv/bin/python scripts/multistore-24k-gold.py",
+    "scan:multistore-gold:parallel": ".venv/bin/python scripts/multistore-gold-parallel.py",
+    "backend:flipkart-supercoins": ".venv/bin/uvicorn services.flipkart_supercoins_api:app --env-file .env --host 127.0.0.1 --port 8091",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/**/*.test.ts"
+    "test": "tsx --test tests/**/*.test.ts",
+    "test:python": ".venv/bin/python -m unittest discover -s tests_python -p 'test_*.py'"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

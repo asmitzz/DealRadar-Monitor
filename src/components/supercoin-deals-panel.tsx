@@ -39,6 +39,13 @@ const observed = (value: string | null) => value
   ? new Date(value).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
   : 'Not supplied';
 
+function stockPresentation(value: string | null) {
+  const status = value?.trim().toLowerCase() ?? '';
+  if (status === 'in') return { label: 'In stock', state: 'in' } as const;
+  if (status === 'out') return { label: 'Out of stock', state: 'out' } as const;
+  return { label: value ? `Stock: ${value}` : 'Stock unknown', state: 'unknown' } as const;
+}
+
 export default function SupercoinDealsPanel() {
   const [category, setCategory] = useState('mens_watches');
   const [deals, setDeals] = useState<Deal[]>([]);
@@ -118,6 +125,7 @@ export default function SupercoinDealsPanel() {
             const percentage = deal.mrp && deal.listedPrice && deal.mrp > deal.listedPrice
               ? Math.round((1 - deal.listedPrice / deal.mrp) * 100)
               : null;
+            const stock = stockPresentation(deal.stockStatus);
             return <article className="supercoin-card" key={deal.productId}>
               <div className="supercoin-card-media">
                 {deal.imageUrl
@@ -127,10 +135,11 @@ export default function SupercoinDealsPanel() {
                   : <div className="supercoin-image-fallback"><Coins size={36} /><span>Product image unavailable</span></div>}
                 <span className="supercoin-badge"><Coins size={12} /> SuperCoin deal</span>
                 {percentage != null && <span className="supercoin-saving">{percentage}% off</span>}
+                <span className={`supercoin-stock-banner ${stock.state}`}><i />{stock.label}</span>
               </div>
 
               <div className="supercoin-card-body">
-                <div className="supercoin-card-meta"><span>{deal.category.replaceAll('_', ' ')}</span><span>{deal.stockStatus ?? 'Stock unknown'}</span></div>
+                <div className="supercoin-card-meta"><span>{deal.category.replaceAll('_', ' ')}</span><span className={`stock-text ${stock.state}`}>{stock.label}</span></div>
                 <h3>{deal.title}</h3>
                 <div className="supercoin-price-row">
                   <strong>{money(deal.listedPrice)}</strong>
@@ -158,10 +167,12 @@ export default function SupercoinDealsPanel() {
               </div>
 
               <footer>
-                {deal.affiliateUrl ? (
+                {deal.affiliateUrl && stock.state !== 'out' ? (
                   <a className="supercoin-buy" href={deal.affiliateUrl} target="_blank" rel="noreferrer sponsored">
                     Buy on Flipkart <ArrowUpRight size={16} />
                   </a>
+                ) : stock.state === 'out' ? (
+                  <button className="supercoin-buy out-of-stock" disabled>Currently out of stock</button>
                 ) : (
                   <button className="supercoin-buy" disabled>Affiliate link {deal.affiliateStatus}</button>
                 )}

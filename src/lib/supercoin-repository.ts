@@ -6,7 +6,7 @@ export type SupercoinDealRow = WealthyDimesDeal & { source: string; sourcePage: 
 const columns = `source,product_id AS "productId",category,title,product_url AS "productUrl",affiliate_url AS "affiliateUrl",affiliate_provider AS "affiliateProvider",affiliate_status AS "affiliateStatus",image_url AS "imageUrl",mrp::float,listed_price::float AS "listedPrice",effective_price::float AS "effectivePrice",supercoin_discount::float AS "supercoinDiscount",coins_used AS "coinsUsed",coins_needed AS "coinsNeeded",supercoin_label AS "supercoinLabel",stock_status AS "stockStatus",offer_observed_at AS "offerObservedAt",source_page AS "sourcePage",first_seen_at AS "firstSeenAt",last_seen_at AS "lastSeenAt"`;
 
 export async function listCachedSupercoinDeals(category: string, page: number, limit = 50) {
-  const result = await db.query<SupercoinDealRow>(`SELECT ${columns} FROM supercoin_deals WHERE source='wealthydimes' AND category=$1 AND source_page=$2 ORDER BY COALESCE(supercoin_discount,0) DESC,last_seen_at DESC LIMIT $3`, [category, page, limit]);
+  const result = await db.query<SupercoinDealRow>(`SELECT ${columns} FROM supercoin_deals WHERE source='wealthydimes' AND category=$1 AND source_page=$2 ORDER BY CASE WHEN stock_status='in' THEN 0 ELSE 1 END,COALESCE(supercoin_discount,0) DESC,last_seen_at DESC LIMIT $3`, [category, page, limit]);
   return result.rows;
 }
 

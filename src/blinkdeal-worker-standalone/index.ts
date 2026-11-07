@@ -6,6 +6,7 @@ import {
   parseBlinkDealHtml,
   type BlinkDealSnapshot,
 } from '@/lib/blinkdeal';
+import { prepareBlinkDealNotification } from '@/lib/blinkdeal-notification';
 
 const BLINKDEAL_CODES = ['BLINKDEAL6', 'BLINKDEAL8'] as const;
 const NTFY_TOPIC = process.env.NTFY_TOPIC?.trim() || 'blinkdeal_alerts_7678';
@@ -40,11 +41,6 @@ async function sendNtfyNotification(message: string) {
     const responseBody = await response.text();
     if (!response.ok) throw new Error(`ntfy returned HTTP ${response.status}: ${responseBody.slice(0, 300)}`);
   } finally { clearTimeout(timer); }
-}
-
-function buildBlinkDealMessage(codes: string[], eligibleProducts: number) {
-  const detectedAt = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'medium' });
-  return ['🚨 MYNTRA BLINKDEAL IS LIVE!', '', `🎟️ Coupon: ${codes.join(', ')}`, `🪙 Eligible products: ${eligibleProducts}`, `⏰ Detected at: ${detectedAt} IST`, '', 'Open Myntra and verify the final checkout price.', '', 'DealRadar - Early Deal Detection'].join('\n');
 }
 
 async function fetchPublicPage(url: string, timeoutMs: number) {
@@ -121,8 +117,15 @@ async function main() {
       interval = snapshot.active ? env.BLINKDEAL_ACTIVE_POLL_INTERVAL_MS : env.BLINKDEAL_POLL_INTERVAL_MS;
       const detectedCodes = snapshot.couponCodes.map(code => code.toUpperCase()).filter(code => (BLINKDEAL_CODES as readonly string[]).includes(code));
       if (transition && snapshot.active && detectedCodes.length) {
-        pendingNtfyAlert = buildBlinkDealMessage(detectedCodes, snapshot.products.length);
-        log('blinkdeal_activation_detected', { codes: detectedCodes, eligibleProducts: snapshot.products.length });
+        const notification = await prepareBlinkDealNotification(detectedCodes, snapshot.products);
+        pendingNtfyAlert = notification.message;
+        log('blinkdeal_activation_detected', {
+          codes: detectedCodes,
+          eligibleProducts: snapshot.products.length,
+          rankedDeals: notification.deals.length,
+          affiliateLinksGenerated: notification.deals.filter(deal => deal.affiliateConverted).length,
+          affiliateFailures: notification.deals.filter(deal => !deal.affiliateConverted).map(deal => ({ productId: deal.product.productId, error: deal.affiliateError })),
+        });
       }
       let notificationStatus = 'not_triggered';
       if (pendingNtfyAlert) {

@@ -50,6 +50,7 @@ npm run worker
 | `BLINKDEAL_MAX_BACKOFF_MS` / `BLINKDEAL_TIMEOUT_MS` | Rate-limit/error backoff ceiling and request timeout. |
 | `WEALTHYDIMES_BEARER_TOKEN` | Server-only bearer token used to refresh the cached Flipkart SuperCoin deal feed. |
 | `WEALTHYDIMES_API_URL` / `WEALTHYDIMES_TIMEOUT_MS` / `WEALTHYDIMES_CACHE_TTL_SECONDS` | WealthyDimes backend URL, request timeout and PostgreSQL cache freshness window. |
+| `GOLD_DEALS_API_URL` / `GOLD_DEALS_TIMEOUT_MS` | Server-only live gold-deal catalogue endpoint and timeout. Results are validated and proxied without being persisted. |
 
 The ExtraPe endpoint is undocumented and may change. Never expose these values through `NEXT_PUBLIC_*`, commit them, or paste them into logs. Restart the Next.js process after refreshing credentials.
 
@@ -167,9 +168,17 @@ This endpoint does not require an account login, but it is an undocumented cart 
 
 The database-backed BLINKDEAL worker sends an ntfy warning for each consecutive failed check. The warning includes the failing stage and suggests refreshing `BLINKDEAL_CART_COOKIE` for cart failures. A successful check resets the counter. To avoid endless alerts, the worker sends at most five consecutive failure warnings and then stops cleanly; restart it after fixing the underlying problem.
 
-### Future enhancement: BLINKDEAL check retention
+### Future enhancement: database retention and cleanup
 
-Every successful or failed poll currently inserts a row into `blinkdeal_checks`. The dashboard reads the latest 30 rows and displays the latest five, but older rows are not deleted. At a 30-second interval this produces approximately 2,880 rows per day. Add a scheduled retention policy later—for example, retain detailed checks for seven days, delete older rows in bounded batches, and optionally preserve hourly/daily aggregates for long-term health reporting. The cleanup must not delete `blinkdeal_events`, current monitor state, or the latest eligible-product snapshot.
+Add a scheduled daily retention job before database growth becomes operationally significant. Retention should be age-based instead of deleting data solely because a table crossed an arbitrary row count:
+
+- Retain unreviewed `monitored_posts` for 90 days and rejected posts for 30 days.
+- Preserve approved posts and every post referenced by `post_drafts` indefinitely.
+- Retain `poll_runs` and detailed `blinkdeal_checks` for seven days.
+- Retain `supercoin_sync_runs` for 30 days.
+- Preserve `blinkdeal_events`, current monitor state, and the latest eligible-product snapshot indefinitely.
+
+Every successful or failed BLINKDEAL poll currently inserts a row into `blinkdeal_checks`. At a 30-second interval this produces approximately 2,880 rows per day. The future cleanup must delete expired rows in bounded batches to avoid long locks, rely on PostgreSQL autovacuum for space maintenance, and optionally preserve hourly or daily health aggregates before deleting detailed checks. Add storage alerts around 70% capacity and review query plans when `monitored_posts` approaches 100,000 rows; this is a review threshold, not an automatic deletion boundary.
 
 The monitor emits only `activated`, materially `changed` (code or verified percentage), and `expired` events. Product price and stock changes refresh the ranking without generating duplicate coupon alerts. Effective price per fine gram is calculated only when both weight and purity are present; unknown facts remain unknown. Detection latency is reported as an upper bound from the previous successful check, not as Myntra’s exact activation time. The monitor never purchases, adds products, or performs checkout. Telegram is intentionally not integrated; alerts remain inside DealRadar.
 
@@ -315,3 +324,83 @@ Generic SuperCoin labels/icons are ignored. A product is included only when evid
 When the persistent profile is logged out, the scanner stays on the Flipkart page for up to five minutes so login can be completed without product-page navigation interrupting it. Scanning starts automatically after login is detected. Override this window with `FLIPKART_LOGIN_WAIT_MS`.
 
 Use `FLIPKART_SCAN_PAGES` (default `3`), `FLIPKART_SCAN_MAX_PRODUCTS` (default `100`) and `FLIPKART_SCAN_DELAY_MS` (default `1200`) to control coverage and request pacing. The output is exhaustive for the pages scanned, not for Flipkart's entire changing catalogue.
+# Flipkart watches with >50% SuperCoins cashback
+
+This feature uses a small Python service because Scrapling and its authenticated
+browser session are Python-native. The browser UI never calls Flipkart or the
+Python process directly:
+
+`Dashboard → Next.js /api/flipkart-supercoin-watches → Python service → Scrapling/Flipkart`
+
+Only an exact rendered or JSON response string matching
+`<amount> SuperCoins cashback on this product` is accepted. A deal is shown only
+when `(SuperCoins / current product price) × 100 > 50`; exactly 50% is excluded.
+The collector stores only a sanitized snapshot—never cookies, headers, or raw
+responses—and DealRadar does not store these listings in PostgreSQL.
+
+Setup and run:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-scrapling.txt
+npm run backend:flipkart-supercoins
+```
+
+Keep the Python service running alongside `npm run dev`. On its first visible
+Chrome run, log in to Flipkart once; the session is retained under
+`.scrapling/flipkart-profile` (gitignored). After confirming the session works,
+`FLIPKART_SCRAPLING_HEADLESS=true` can be used. The service scans immediately at
+startup and then at `FLIPKART_SCRAPLING_INTERVAL_SECONDS` (default 30 minutes).
+The default Python scan uses a configurable brand × audience search matrix such
+as `Titan watch for men` and `Titan watch for women`. Each individual query
+stops at its first blank or repeated page—the observed Flipkart limit is around
+25 pages—then discovery continues with the next query. Product PIDs are globally
+deduplicated across all searches. Configure the matrix with
+`FLIPKART_SCRAPLING_BRANDS` and `FLIPKART_SCRAPLING_AUDIENCES`; set positive page
+or product limits for quick tests. Every candidate product page still has to be opened to
+verify the authenticated cashback banner, so a catalogue-sized first scan can
+take hours and may be slowed further by Flipkart rate limits. The JSON snapshot
+is updated after every product rather than only when the full scan finishes.
+Product-page links and structured response data are also inspected for watch
+variant PIDs. Newly discovered variants are appended to the same queue and each
+variant is opened and verified independently because offer eligibility can vary
+between variants.
+
+Every successfully parsed product is also upserted into PostgreSQL, including
+products without a SuperCoins banner. `flipkart_catalog_products` holds the
+latest searchable state, flexible offer signals and attributes in JSONB;
+`flipkart_catalog_observations` keeps price, availability, rating and offer
+history; and `flipkart_catalog_scan_runs` records crawl health and coverage.
+GIN and relational indexes support future brand, price, availability, generic
+offer-text and SuperCoins filters. The private Python endpoint
+`/v1/catalog/products` supports these filters, while the browser-facing proxy is
+`/api/flipkart-catalog`. Raw upstream bodies, cookies and request headers are
+never persisted.
+
+## Independent multi-store 24K gold POC
+
+This collector is separate from the running Flipkart watches scanner and does
+not read or write PostgreSQL. It searches Flipkart, Amazon India, Tata CLiQ,
+Myntra, AJIO, Blinkit, Instamart, Zepto and Shopsy using isolated Scrapling
+profiles. The default location is Pune pincode `412207`; Flipkart scans five
+pages and every other site scans three.
+
+```bash
+npm run scan:multistore-gold
+```
+
+Only listings containing explicit 24K/24KT/24 Karat or 999/999.9 purity
+evidence are retained. Gold-plated, gold-colour and imitation products are
+excluded. Search results are optionally enriched by opening each product page
+to collect structured price, MRP, brand, rating, reviews, seller, stock,
+delivery evidence, coupons, bank offers, cashback and useful site-specific
+fields. Missing delivery evidence remains `unknown`; the collector never
+invents availability from a successful page load.
+
+The aggregate checkpoint is `.dealradar/multistore-24k-gold.json`. A separate
+file such as `multistore-24k-gold.flipkart.json` is also written for every site.
+Cookies, authorization headers and raw network response bodies are never saved.
+Use `--no-enrich-details` for a fast search-page-only discovery run, or
+`--max-detail-products 10` for a small enrichment test. Quick-commerce results
+are location dependent; zero products means the public page/API did not expose
+verified results for the configured pincode, not that the store has no gold.

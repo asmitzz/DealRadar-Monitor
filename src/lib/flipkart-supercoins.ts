@@ -47,6 +47,20 @@ export function deriveSuperCoinPercentage(coinAmount: number | null, price: numb
   return Math.round((coinAmount / price) * 10_000) / 100;
 }
 
+const productPricePattern = /"@type"\s*:\s*"Product"[\s\S]{0,8000}?"price"\s*:\s*"?(\d+(?:\.\d+)?)"?/i;
+
+export function readProductHtmlOffer(html: string) {
+  const parsed = parseSuperCoinText(html);
+  const priceMatch = html.match(productPricePattern);
+  const banner = html.match(coinPattern);
+  return {
+    loggedIn: html.includes('"isLoggedIn":true'),
+    coinAmount: parsed.coinAmount,
+    bannerText: banner ? banner[0] : null,
+    price: priceMatch ? Number(priceMatch[1]) : null,
+  };
+}
+
 export function normalizeFlipkartProductUrl(value: string, base = 'https://www.flipkart.com') {
   try {
     const url = new URL(value, base);

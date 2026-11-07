@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "checkedAt": "2026-11-04T16:01:00.000Z",
+  "product": {
+    "url": "https://www.flipkart.com/x/p/itmefa393605c5c2",
+    "title": "MVMT Analog Watch - For Men 28000258-D",
+    "sku": "WATGSXY9DHXPGB2Z",
+    "price": 4409,
+    "currency": "INR"
+  },
+  "offer": {
+    "status": "detected",
+    "type": "supercoins_cashback",
+    "coinAmount": 4365,
+    "explicitPercentage": null,
+    "derivedPercentage": 99,
+    "isHundredPercent": "unknown",
+    "conditions": null,
+    "rawDisplayText": "4365 SuperCoins cashback on this product"
+  },
+  "source": {
+    "type": "rendered_dom",
+    "selector": "#product-0 a",
+    "textPattern": "\\d[\\d,]* SuperCoins cashback on this product"
+  },
+  "authenticated": true,
+  "diagnostics": {
+    "networkCandidateCount": 0,
+    "note": "Offer banner verified. The page did not explicitly advertise 100%, so the classification remains unknown."
+  }
+}

@@ -10,3 +10,8 @@ coverage/
 .DS_Store
 *.tsbuildinfo
 .playwright/
+.venv/
+.scrapling/
+.dealradar/
+__pycache__/
+*.pyc

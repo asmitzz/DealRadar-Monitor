@@ -1,15 +1,20 @@
 'use client';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import Image from 'next/image';
-import { Activity, ArrowDownUp, ArrowUpRight, Check, CheckCircle2, ChevronDown, Clock3, Coins, Copy, ExternalLink, Heart, Link2, Menu, MessageCircle, MoreHorizontal, Plus, Radio, Radar, RefreshCw, Search, Send, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Tag, X, XCircle, Eye, Bell } from 'lucide-react';
+import { Activity, ArrowDownUp, ArrowUpRight, BadgeIndianRupee, Check, CheckCircle2, ChevronDown, Clock3, Coins, Copy, ExternalLink, Gem, Heart, Link2, MapPin, Menu, MessageCircle, MoreHorizontal, Plus, Radio, Radar, RefreshCw, Search, Send, ShieldCheck, SlidersHorizontal, Sparkles, Tag, X, XCircle, Eye, Bell } from 'lucide-react';
 import type { Category, MonitoredPost, MonitoredSource, ReviewStatus } from '@/lib/types';
 import { createDealDraft, type DealTemplate } from '@/lib/deal-draft';
 import { calculateTapworthyScore, calculatePostPotential, emptyVerification, tapworthyModes, verificationLabels, type DraftVerification, type PostEvidence, type TapworthyContentMode, type VerificationKey } from '@/lib/tapworthy';
 import { detectMarketplace, marketplacesForLinks } from '@/lib/marketplace';
 import BlinkDealPanel from '@/components/blinkdeal-panel';
-import SupercoinDealsPanel from '@/components/supercoin-deals-panel';
+import GoldDealsPanel from '@/components/gold-deals-panel';
+import DealRadarGoldDealsPanel from '@/components/dealradar-gold-deals-panel';
+import FlipkartPincodeStockPanel from '@/components/flipkart-pincode-stock-panel';
+import TargetSupercoinsPanel from '@/components/target-supercoins-panel';
 
-type View = 'feed' | 'sources' | 'shortlist' | 'supercoins';
+type View = 'feed' | 'sources' | 'shortlist' | 'assured-supercoins' | 'pincode-stock' | 'gold' | 'dealradar-gold';
+const VIEWS: View[] = ['feed', 'sources', 'shortlist', 'assured-supercoins', 'pincode-stock', 'gold', 'dealradar-gold'];
+const VIEW_KEY = 'dealradar-view';
 type FilterCategory = 'All' | 'Fashion' | 'Beauty' | 'Skincare' | 'Footwear' | 'Accessories';
 const cats: FilterCategory[] = ['All','Fashion','Beauty','Skincare','Footwear','Accessories'];
 const statusText: Record<ReviewStatus,string> = {new:'New',shortlisted:'Approved',rejected:'Rejected'};
@@ -31,6 +36,7 @@ export default function MonitorDashboard() {
  const [dataError,setDataError]=useState('');
  const [loading,setLoading]=useState(true);
  const [view,setView]=useState<View>('feed');
+ const openView=(next:View)=>{setView(next);setMobileNav(false);window.localStorage.setItem(VIEW_KEY,next);};
  const [category,setCategory]=useState<FilterCategory>('All');
  const [status,setStatus]=useState<'All'|ReviewStatus>('All');
  const [sourceFilter,setSourceFilter]=useState('All');
@@ -45,6 +51,7 @@ export default function MonitorDashboard() {
  const [toast,setToast]=useState('');
  const [mobileNav,setMobileNav]=useState(false);
  const [draftPost,setDraftPost]=useState<MonitoredPost|null>(null);
+ useLayoutEffect(()=>{const saved=window.localStorage.getItem(VIEW_KEY);if(saved&&(VIEWS as string[]).includes(saved))setView(saved as View);},[]);
  const sourceFromApi=(source:Record<string,unknown>):MonitoredSource=>({id:String(source.id),handle:String(source.username),name:String(source.displayName),category:source.category as Category|'Mixed',platform:'X',active:Boolean(source.isActive),lastChecked:source.lastSuccessfulPollAt?String(source.lastSuccessfulPollAt):'Not connected',postsToday:Number(source.postsToday??0),avatarColor:'#e5e7eb'});
  const postFromApi=(post:Record<string,unknown>):MonitoredPost=>({id:String(post.id),sourceId:String(post.sourceId??`manual-${post.sourceHandle}`),sourceHandle:String(post.sourceHandle),sourceName:String(post.sourceName),text:String(post.text),url:String(post.url),createdAt:String(post.createdAt),category:post.category as Category,likes:Number(post.likes),reposts:Number(post.reposts),replies:Number(post.replies),productLinks:Array.isArray(post.productLinks)?post.productLinks.map(String):[],status:post.status as ReviewStatus,isDemo:Boolean(post.isDemo)});
  const postParams=useCallback((cursor?:{createdAt:string;id:string})=>{const params=new URLSearchParams({limit:'50'});if(category!=='All')params.set('category',category);if(status!=='All')params.set('status',status);if(sourceFilter!=='All')params.set('sourceId',sourceFilter);if(query.trim())params.set('query',query.trim());if(cursor){params.set('cursorCreatedAt',cursor.createdAt);params.set('cursorId',cursor.id);}return params;},[category,status,sourceFilter,query]);
@@ -56,29 +63,31 @@ export default function MonitorDashboard() {
  const visible=useMemo(()=>[...posts].sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)),[posts]);
  const notify=(msg:string)=>{setToast(msg);window.setTimeout(()=>setToast(''),2600);};
  const changeStatus=async(id:string,next:ReviewStatus)=>{try{const previous=posts.find(post=>post.id===id)?.status;const response=await fetch(`/api/posts/${id}/review`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:next})});if(!response.ok)throw new Error('Could not save review');setPosts(curr=>curr.map(p=>p.id===id?{...p,status:next}:p));if(previous!=='shortlisted'&&next==='shortlisted')setApprovedTotal(current=>current+1);if(previous==='shortlisted'&&next!=='shortlisted')setApprovedTotal(current=>Math.max(0,current-1));notify(next==='shortlisted'?'Post approved':next==='rejected'?'Post rejected':'Moved back to new');}catch(error){notify(error instanceof Error?error.message:'Could not save review');}};
- const addPost=async(e:FormEvent<HTMLFormElement>)=>{e.preventDefault();try{const response=await fetch('/api/posts/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,notes})});if(!response.ok){const body=await response.json() as {error?:string};throw new Error(body.error??'Could not import post');}setUrl('');setNotes('');setImportOpen(false);setView('feed');setStatus('All');setCategory('All');await loadData();notify('Post saved to the database.');}catch(error){notify(error instanceof Error?error.message:'Could not import URL');}};
+ const addPost=async(e:FormEvent<HTMLFormElement>)=>{e.preventDefault();try{const response=await fetch('/api/posts/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,notes})});if(!response.ok){const body=await response.json() as {error?:string};throw new Error(body.error??'Could not import post');}setUrl('');setNotes('');setImportOpen(false);openView('feed');setStatus('All');setCategory('All');await loadData();notify('Post saved to the database.');}catch(error){notify(error instanceof Error?error.message:'Could not import URL');}};
  const addSource=async(e:FormEvent<HTMLFormElement>)=>{e.preventDefault();const h=handle.trim().replace(/^@/,'');if(!/^[A-Za-z0-9_]{1,15}$/.test(h)){notify('Enter a valid X username');return;}try{const response=await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:h,category:sourceCategory,isActive:false})});if(!response.ok){const body=await response.json() as {error?:string};throw new Error(body.error??'Could not save source');}setHandle('');setSourceOpen(false);await loadData();notify('Source saved paused. Enable it when Agent Reach is configured.');}catch(error){notify(error instanceof Error?error.message:'Could not save source');}};
  const toggleSource=async(id:string)=>{const source=sources.find(item=>item.id===id);if(!source)return;try{const response=await fetch(`/api/sources/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({isActive:!source.active})});if(!response.ok)throw new Error('Could not update source');setSources(current=>current.map(item=>item.id===id?{...item,active:!item.active}:item));notify(!source.active?'Source resumed':'Source paused');}catch(error){notify(error instanceof Error?error.message:'Could not update source');}};
  const copy=(text:string)=>{void navigator.clipboard?.writeText(text).then(()=>notify('Original URL copied')).catch(()=>notify('Clipboard unavailable'));};
- const title=view==='feed'?'Post feed':view==='sources'?'Monitored sources':view==='supercoins'?'SuperCoin deals':'Approved posts';
+ const title=view==='feed'?'Post feed':view==='sources'?'Monitored sources':view==='assured-supercoins'?'Assured SuperCoins':view==='pincode-stock'?'Pincode stock':view==='gold'?'Gold deals':view==='dealradar-gold'?'DealRadar gold deals':'Approved posts';
  return <div className="app-shell">
   <aside className={'sidebar '+(mobileNav?'sidebar-open':'')}>
    <div className="brand"><div className="brand-mark"><Radar size={20}/></div><div><b>DealRadar</b><small>MONITOR</small></div></div>
    <div className="workspace"><div className="workspace-logo">DR</div><div><b>DealRadar workspace</b><small>Personal workspace</small></div><ChevronDown size={15}/></div>
    <div className="nav-label">WORKSPACE</div><nav>
-    <button className={view==='feed'?'nav-link active':'nav-link'} onClick={()=>{setView('feed');setStatus('All');setMobileNav(false);}}><Activity size={17}/>Post feed<span>{allPostTotal}</span></button>
-    <button className={view==='shortlist'?'nav-link active':'nav-link'} onClick={()=>{setView('shortlist');setStatus('shortlisted');setMobileNav(false);}}><CheckCircle2 size={17}/>Approved<span>{approvedTotal}</span></button>
-    <button className={view==='sources'?'nav-link active':'nav-link'} onClick={()=>{setView('sources');setMobileNav(false);}}><Radio size={17}/>Sources<span>{sources.length}</span></button>
-    <button className={view==='supercoins'?'nav-link active':'nav-link'} onClick={()=>{setView('supercoins');setMobileNav(false);}}><Coins size={17}/>SuperCoin deals</button>
+    <button className={view==='feed'?'nav-link active':'nav-link'} onClick={()=>{openView('feed');setStatus('All');}}><Activity size={17}/>Post feed<span>{allPostTotal}</span></button>
+    <button className={view==='shortlist'?'nav-link active':'nav-link'} onClick={()=>{openView('shortlist');setStatus('shortlisted');}}><CheckCircle2 size={17}/>Approved<span>{approvedTotal}</span></button>
+    <button className={view==='sources'?'nav-link active':'nav-link'} onClick={()=>openView('sources')}><Radio size={17}/>Sources<span>{sources.length}</span></button>
+    <button className={view==='assured-supercoins'?'nav-link active':'nav-link'} onClick={()=>openView('assured-supercoins')}><Coins size={17}/>Assured SuperCoins</button>
+    <button className={view==='pincode-stock'?'nav-link active':'nav-link'} onClick={()=>openView('pincode-stock')}><MapPin size={17}/>Pincode stock</button>
+    <button className={view==='gold'?'nav-link active':'nav-link'} onClick={()=>openView('gold')}><BadgeIndianRupee size={17}/>Gold deals</button>
+    <button className={view==='dealradar-gold'?'nav-link active':'nav-link'} onClick={()=>openView('dealradar-gold')}><Gem size={17}/>DealRadar gold deals</button>
    </nav>
    <div className="nav-label monitor-label">MONITORING</div><div className="connection"><i/><div><b>Database-backed</b><small>Worker uses Agent Reach</small></div><span/></div>
-   <div className="sidebar-bottom"><button className="nav-link"><Settings2 size={17}/>Settings</button><div className="profile"><div className="profile-avatar">A</div><div><b>Workspace admin</b><small>Prototype account</small></div><MoreHorizontal size={17}/></div></div>
   </aside>
   <main className="main-area">
    <header className="topbar"><button className="mobile-menu icon-btn" onClick={()=>setMobileNav(!mobileNav)}><Menu size={19}/></button><div className="crumb"><span>Workspace</span><i>/</i><b>{title}</b></div><div className="top-actions"><span className="demo-pill"><i/>{loading?'Loading':'Database'}</span><button className="icon-btn" aria-label="Notifications"><Bell size={18}/></button><div className="profile-avatar">A</div></div></header>
    <div className="content">
-    <section className="intro"><div><div className="eyebrow"> <i/> {view==='supercoins'?'FLIPKART DEAL INTELLIGENCE':'SOURCE INTELLIGENCE'}</div><h1>{title}</h1><p>{view==='feed'?'A single place to review fashion and beauty signals from the accounts you follow.':view==='sources'?'Manage the X accounts you want to keep an eye on.':view==='supercoins'?'Discover verified SuperCoin listings with affiliate-ready links, pricing and offer details.':'Affiliate-ready drafts you have approved for publishing.'}</p></div>{view!=='supercoins'&&<div className="intro-buttons"><button className="btn secondary" onClick={()=>void loadData()}><RefreshCw size={15}/>Refresh</button><button className="btn primary" onClick={()=>setImportOpen(true)}><Plus size={16}/>Import post URL</button></div>}</section>
-    {view!=='supercoins'&&<BlinkDealPanel/>}
+    <section className="intro"><div><div className="eyebrow"> <i/> {view==='assured-supercoins'||view==='pincode-stock'?'FLIPKART DEAL INTELLIGENCE':view==='gold'?'LIVE GOLD PRICE INTELLIGENCE':view==='dealradar-gold'?'DEALRADAR MARKETPLACE SCAN':'SOURCE INTELLIGENCE'}</div><h1>{title}</h1><p>{view==='feed'?'A single place to review fashion and beauty signals from the accounts you follow.':view==='sources'?'Manage the X accounts you want to keep an eye on.':view==='assured-supercoins'?'SuperCoins deals found on the saved Assured watch list, kept only when cashback is more than half the price.':view==='pincode-stock'?'Paste a Flipkart product link and see the city pincodes where that listing can be delivered.':view==='gold'?'Compare live gold listings across marketplaces by price, pure-gram rate, weight and discount.':view==='dealradar-gold'?'Explore strict 24K gold listings captured by our independent multi-store scraper for Pune pincode 412207.':'Affiliate-ready drafts you have approved for publishing.'}</p></div>{view!=='flipkart-watches'&&view!=='assured-supercoins'&&view!=='pincode-stock'&&view!=='gold'&&view!=='dealradar-gold'&&<div className="intro-buttons"><button className="btn secondary" onClick={()=>void loadData()}><RefreshCw size={15}/>Refresh</button><button className="btn primary" onClick={()=>setImportOpen(true)}><Plus size={16}/>Import post URL</button></div>}</section>
+    {view!=='assured-supercoins'&&view!=='pincode-stock'&&view!=='gold'&&view!=='dealradar-gold'&&<BlinkDealPanel/>}
     {dataError&&<div className="source-note"><ShieldCheck size={16}/><div><b>Database connection required</b><span>{dataError} Run <code>docker compose up -d</code> then <code>npm run db:migrate</code>.</span></div></div>}
     {(view==='feed'||view==='shortlist')&&<section className="stats">
      <Stat icon={<Radar size={18}/>} label="Monitored sources" value={String(active)} detail={sources.length+' configured'} color="blue"/>
@@ -86,7 +95,7 @@ export default function MonitorDashboard() {
      <Stat icon={<CheckCircle2 size={18}/>} label="Approved" value={String(approvedTotal)} detail="Affiliate drafts prepared" color="green"/>
      <Stat icon={<Clock3 size={18}/>} label="New to review" value={String(posts.filter(p=>p.status==='new').length)} detail="Awaiting your decision" color="amber"/>
     </section>}
-    {view==='sources'?<Sources sources={sources} onAdd={()=>setSourceOpen(true)} onToggle={toggleSource}/>:view==='supercoins'?<SupercoinDealsPanel/>:<>
+    {view==='sources'?<Sources sources={sources} onAdd={()=>setSourceOpen(true)} onToggle={toggleSource}/>:view==='assured-supercoins'?<TargetSupercoinsPanel/>:view==='pincode-stock'?<FlipkartPincodeStockPanel/>:view==='gold'?<GoldDealsPanel/>:view==='dealradar-gold'?<DealRadarGoldDealsPanel/>:<>
      <div className="toolbar"><div className="search"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search posts, brands, products or sources..."/><kbd>⌘ K</kbd></div><button className={'btn tool-btn '+(filters?'selected':'')} onClick={()=>setFilters(!filters)}><SlidersHorizontal size={16}/>Filters<ChevronDown size={14}/></button><button className="btn tool-btn sort" onClick={()=>notify('Showing newest posts first')}><ArrowDownUp size={15}/>Newest</button></div>
      {filters&&<div className="filter-panel"><label>Source<select value={sourceFilter} onChange={e=>setSourceFilter(e.target.value)}><option value="All">All sources</option>{sources.map(s=><option key={s.id} value={s.id}>@{s.handle}</option>)}</select></label><label>Review status<select value={status} onChange={e=>setStatus(e.target.value as 'All'|ReviewStatus)}><option value="All">All statuses</option><option value="new">New</option><option value="shortlisted">Approved</option><option value="rejected">Rejected</option></select></label><button onClick={()=>{setSourceFilter('All');setStatus('All');setCategory('All');setQuery('');}}>Clear all</button></div>}
      <div className="feed-heading"><div className="tabs">{cats.map(c=><button key={c} className={category===c?'tab active':'tab'} onClick={()=>setCategory(c)}>{c}</button>)}</div><span>{visible.length} of {filteredPostTotal} posts</span></div>

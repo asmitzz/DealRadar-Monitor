@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deriveSuperCoinPercentage, findSuperCoinEvidence, normalizeFlipkartProductUrl, parseSuperCoinText } from '../src/lib/flipkart-supercoins';
+import { deriveSuperCoinPercentage, findSuperCoinEvidence, normalizeFlipkartProductUrl, parseSuperCoinText, readProductHtmlOffer } from '../src/lib/flipkart-supercoins';
 
 test('parses verified SuperCoins cashback banner text', () => {
   assert.deepEqual(parseSuperCoinText('4365 SuperCoins cashback on this product'), { coinAmount: 4365, explicitPercentage: null });
@@ -15,6 +15,17 @@ test('finds a SuperCoins JSON path without retaining complex response data', () 
 
 test('does not claim 100 percent when the observed amount is lower than price', () => {
   assert.equal(deriveSuperCoinPercentage(4365, 4409), 99);
+});
+
+test('reads the SuperCoins banner and price from logged-in product HTML', () => {
+  const html = '{"isLoggedIn":true}<script type="application/ld+json">{"@type":"Product","offers":{"price":"2592"}}</script>2567 SuperCoins cashback on this product';
+  assert.deepEqual(readProductHtmlOffer(html), {
+    loggedIn: true,
+    coinAmount: 2567,
+    bannerText: '2567 SuperCoins cashback on this product',
+    price: 2592,
+  });
+  assert.equal(readProductHtmlOffer('<html>{"isLoggedIn":false}</html>').loggedIn, false);
 });
 
 test('normalizes a product URL without retaining affiliate tracking', () => {

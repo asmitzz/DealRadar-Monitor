@@ -32,6 +32,8 @@ const schema = z.object({
   WEALTHYDIMES_API_URL: z.string().url().default('https://api.wealthydimes.com'),
   WEALTHYDIMES_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
   WEALTHYDIMES_CACHE_TTL_SECONDS: z.coerce.number().int().min(30).max(86_400).default(300),
+  GOLD_DEALS_API_URL: z.string().url().default('https://g8fmvx0z1l.execute-api.ap-south-1.amazonaws.com'),
+  GOLD_DEALS_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
 });
 
 export type AppEnv = z.infer<typeof schema>;

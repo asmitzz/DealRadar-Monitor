@@ -1,0 +1,4 @@
+scrapling[fetchers]>=0.5,<0.6
+fastapi>=0.115,<1
+uvicorn[standard]>=0.34,<1
+psycopg[binary]>=3.2,<4

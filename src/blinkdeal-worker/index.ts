@@ -14,6 +14,7 @@ import {
   recordBlinkDealSuccess,
   tryBlinkDealLock,
 } from '@/lib/blinkdeal-repository';
+import { prepareBlinkDealNotification } from '@/lib/blinkdeal-notification';
 
 const BLINKDEAL_CODES = ['BLINKDEAL6', 'BLINKDEAL8'] as const;
 
@@ -136,30 +137,6 @@ function buildFailureMessage(
     stopped
       ? 'Worker stopped after 5 consecutive failures. Restart it after fixing the issue.'
       : 'The worker will retry automatically.',
-  ].join('\n');
-}
-
-// Build notification message.
-function buildBlinkDealMessage(
-  codes: string[],
-  eligibleProducts: number,
-): string {
-  const detectedAt = new Date().toLocaleString('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  });
-
-  return [
-    '🚨 MYNTRA BLINKDEAL IS LIVE!',
-    '',
-    `🎟️ Coupon: ${codes.join(', ')}`,
-    `🪙 Eligible products: ${eligibleProducts}`,
-    `⏰ Detected at: ${detectedAt} IST`,
-    '',
-    'Open Myntra and verify the final checkout price.',
-    '',
-    'DealRadar - Early Deal Detection',
   ].join('\n');
 }
 
@@ -397,14 +374,20 @@ async function main() {
         detectedCodes.length > 0;
 
       if (activationDetected) {
-        pendingNtfyAlert = buildBlinkDealMessage(
+        const notification = await prepareBlinkDealNotification(
           detectedCodes,
-          snapshot.products.length,
+          snapshot.products,
         );
+        pendingNtfyAlert = notification.message;
 
         log('blinkdeal_activation_detected', {
           codes: detectedCodes,
           eligibleProducts: snapshot.products.length,
+          rankedDeals: notification.deals.length,
+          affiliateLinksGenerated: notification.deals.filter((deal) => deal.affiliateConverted).length,
+          affiliateFailures: notification.deals
+            .filter((deal) => !deal.affiliateConverted)
+            .map((deal) => ({ productId: deal.product.productId, error: deal.affiliateError })),
         });
       }
 
