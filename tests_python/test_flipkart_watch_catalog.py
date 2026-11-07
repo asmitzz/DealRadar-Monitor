@@ -29,7 +29,7 @@ class WatchCatalogTests(unittest.TestCase):
         self.assertFalse(brand_matches("Zoop", "Zoop From Titan"))
         self.assertFalse(brand_matches("French Accent", "French Connection"))
 
-    def test_card_keeps_assured_watch_over_2000(self):
+    def test_card_keeps_watch_over_2000_with_or_without_assured(self):
         card = {
             "id": "WATDTWVVYHCZZUCC",
             "listingId": "LST123",
@@ -41,12 +41,16 @@ class WatchCatalogTests(unittest.TestCase):
         record = card_record(card, "Titan")
         self.assertEqual(record["pid"], "WATDTWVVYHCZZUCC")
         self.assertEqual(record["price"], 2499)
+        self.assertTrue(record["assured"])
         cheap = dict(card)
         cheap["pricing"] = {"prices": [{"value": 1999, "strikeOff": False}]}
         self.assertIsNone(card_record(cheap, "Titan"))
         unassured = dict(card)
+        unassured["id"] = "WATDTWVVYHCZZUCD"
         unassured["flags"] = {"enableFlipkartAdvantage": False}
-        self.assertIsNone(card_record(unassured, "Titan"))
+        kept = card_record(unassured, "Titan")
+        self.assertEqual(kept["pid"], "WATDTWVVYHCZZUCD")
+        self.assertFalse(kept["assured"])
 
     def test_rating_comes_from_the_product_rating_block(self):
         rated = '"individualRatingsCount":[{"ratingValue":5,"ratingCount":10}],"rating":4.2,"ratingsCount":10'

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 import urllib.error
@@ -33,22 +34,62 @@ USER_AGENT = (
 )
 
 
+def _valid_pid(value: str | None) -> str | None:
+    if not value:
+        return None
+    pid = value.strip().upper()
+    if len(pid) == 16 and pid.isalnum():
+        return pid
+    raise ValueError(f"pid {value!r} is not a 16-character Flipkart product id")
+
+
+def _product_page_url(parsed) -> str | None:
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    if host != "flipkart.com" or not re.search(r"/p/itm[a-z0-9]+", parsed.path or "", re.I):
+        return None
+    return f"https://www.flipkart.com{parsed.path}"
+
+
 def parse_flipkart_target(value: str) -> dict[str, str | None]:
     text = value.strip()
     if len(text) == 16 and text.isalnum() and text.upper() == text:
         return {"pid": text, "lid": None, "url": None}
     parsed = urlparse(text)
     query = parse_qs(parsed.query)
-    pid = (query.get("pid") or [None])[0]
     lid = (query.get("lid") or [None])[0]
-    if not pid:
-        raise ValueError("Flipkart URL is missing a pid query parameter")
-    pid = pid.strip().upper()
-    if len(pid) != 16 or not pid.isalnum():
-        raise ValueError(f"pid {pid!r} is not a 16-character Flipkart product id")
     if lid:
         lid = lid.strip()
-    return {"pid": pid, "lid": lid, "url": text}
+    pid = _valid_pid((query.get("pid") or [None])[0])
+    page = _product_page_url(parsed)
+    if not pid and not page:
+        raise ValueError("Flipkart URL is missing a pid query parameter")
+    return {"pid": pid, "lid": lid, "url": page or text}
+
+
+def pid_from_product_html(html: str) -> str | None:
+    sellers = re.findall(r"/sellers\?pid=([A-Z0-9]{16})", html)
+    if sellers:
+        return sellers[0]
+    paired = re.findall(r"LST([A-Z0-9]{16})[A-Z0-9]{0,12}&(?:amp;)?pid=\1", html)
+    if paired:
+        return paired[0]
+    explicit = list(dict.fromkeys(re.findall(r'"pid"\s*:\s*"([A-Z0-9]{16})"', html)))
+    if len(explicit) == 1:
+        return explicit[0]
+    return None
+
+
+def resolve_product_pid(page_url: str, timeout: float = 25) -> str:
+    request = urllib.request.Request(page_url, headers={"Accept": "text/html", "User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            html = response.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise ValueError("Flipkart did not open this product link") from error
+    pid = pid_from_product_html(html)
+    if not pid:
+        raise ValueError("This product link has no pid, and Flipkart did not show one on the page")
+    return pid
 
 
 def load_places(path: Path) -> list[dict[str, str]]:
@@ -307,6 +348,8 @@ def main() -> None:
 
     try:
         target = parse_flipkart_target(args.url)
+        if not target["pid"]:
+            target["pid"] = resolve_product_pid(str(target["url"]))
         places = build_places(args)
     except ValueError as error:
         print(error, file=sys.stderr)

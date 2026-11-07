@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { db } from '../src/lib/db';
@@ -9,6 +9,19 @@ const PROFILE = path.resolve(process.env.FLIPKART_SCRAPLING_PROFILE_DIR ?? '.scr
 const MIN_PRICE = 1200;
 const DEAL_PERCENT = 50;
 const TARGET_SNAPSHOT = path.resolve('.dealradar/flipkart-target-supercoins.json');
+const STOP_FILE = path.resolve('.dealradar/flipkart-supercoin-scan.stop');
+const REPEAT_WAIT_MS = 60_000;
+let stopSignal = false;
+process.on('SIGTERM', () => { stopSignal = true; });
+process.on('SIGINT', () => { stopSignal = true; });
+
+function shouldStop() {
+  return stopSignal || existsSync(STOP_FILE);
+}
+
+function sleep(ms: number) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 type ProductRow = { product_id: string; canonical_url: string; title: string; brand: string | null; price: string | null };
 type CheckResult = {
@@ -85,27 +98,72 @@ function loadTargets(file: string): ProductRow[] {
   });
 }
 
-function writeTargetSnapshot(status: 'running' | 'complete' | 'failed', total: number, checked: number, failed: number, deals: CheckResult[], message?: string) {
+type SnapshotItem = {
+  id: string;
+  title: string;
+  brand: string | null;
+  url: string;
+  price: number;
+  coinAmount: number;
+  supercoinPercentage: number;
+  bannerText: string;
+  observedAt: string;
+};
+type SnapshotCoverage = { total: number; checked: number; failed: number; deals: number };
+
+function snapshotItems(deals: CheckResult[]): SnapshotItem[] {
+  return deals
+    .filter(deal => deal.price !== null && deal.coinAmount !== null && deal.percentage !== null && deal.bannerText)
+    .map(deal => ({
+      id: deal.productId,
+      title: deal.title,
+      brand: deal.brand,
+      url: deal.url,
+      price: deal.price as number,
+      coinAmount: deal.coinAmount as number,
+      supercoinPercentage: deal.percentage as number,
+      bannerText: deal.bannerText as string,
+      observedAt: new Date().toISOString(),
+    }));
+}
+
+function readPublishedSnapshot() {
+  try {
+    const existing = JSON.parse(readFileSync(TARGET_SNAPSHOT, 'utf8')) as {
+      status?: string;
+      items?: SnapshotItem[];
+      coverage?: SnapshotCoverage;
+      publishedItems?: SnapshotItem[];
+      publishedCoverage?: SnapshotCoverage;
+    };
+    if (existing.status === 'running' && Array.isArray(existing.publishedItems)) {
+      return { items: existing.publishedItems, coverage: existing.publishedCoverage ?? { total: 0, checked: 0, failed: 0, deals: existing.publishedItems.length } };
+    }
+    if (existing.status !== 'running' && Array.isArray(existing.items)) {
+      return { items: existing.items, coverage: existing.coverage ?? { total: existing.items.length, checked: existing.items.length, failed: 0, deals: existing.items.length } };
+    }
+  } catch {
+    // The first scan has no previous results to keep on screen.
+  }
+  return { items: [] as SnapshotItem[], coverage: { total: 0, checked: 0, failed: 0, deals: 0 } };
+}
+
+function writeTargetSnapshot(status: 'running' | 'complete' | 'failed' | 'waiting', total: number, checked: number, failed: number, deals: CheckResult[], message?: string, nextRunAt?: string) {
+  const liveItems = snapshotItems(deals);
+  const liveCoverage: SnapshotCoverage = { total, checked, failed, deals: liveItems.length };
+  const checkedAt = new Date().toISOString();
+  const published = status === 'complete' ? { items: liveItems, coverage: liveCoverage } : readPublishedSnapshot();
   const payload = {
-    status,
-    checkedAt: new Date().toISOString(),
+    status: status === 'complete' ? 'complete' : status,
+    checkedAt,
     sourceFile: 'data/flipkart-watch-targets.json',
     thresholdPercentage: DEAL_PERCENT,
-    message: message ?? null,
-    coverage: { total, checked, failed, deals: deals.length },
-    items: deals
-      .filter(deal => deal.price !== null && deal.coinAmount !== null && deal.percentage !== null && deal.bannerText)
-      .map(deal => ({
-        id: deal.productId,
-        title: deal.title,
-        brand: deal.brand,
-        url: deal.url,
-        price: deal.price,
-        coinAmount: deal.coinAmount,
-        supercoinPercentage: deal.percentage,
-        bannerText: deal.bannerText,
-        observedAt: new Date().toISOString(),
-      })),
+    message: status === 'complete' ? null : (message ?? null),
+    coverage: published.coverage,
+    items: published.items,
+    publishedItems: published.items,
+    publishedCoverage: published.coverage,
+    live: status === 'complete' ? null : { status, checkedAt, message: message ?? null, nextRunAt: nextRunAt ?? null, coverage: liveCoverage, items: liveItems },
   };
   mkdirSync(path.dirname(TARGET_SNAPSHOT), { recursive: true });
   const temporary = `${TARGET_SNAPSHOT}.tmp`;
@@ -113,10 +171,83 @@ function writeTargetSnapshot(status: 'running' | 'complete' | 'failed', total: n
   renameSync(temporary, TARGET_SNAPSHOT);
 }
 
+function writeWaiting(nextRunAt: string) {
+  const published = readPublishedSnapshot();
+  writeTargetSnapshot('waiting', published.coverage.total, published.coverage.checked, published.coverage.failed, [], 'Next scan starts in 1 minute.', nextRunAt);
+}
+
+function clearWaiting() {
+  try {
+    const existing = JSON.parse(readFileSync(TARGET_SNAPSHOT, 'utf8')) as { status?: string; items?: SnapshotItem[]; coverage?: SnapshotCoverage; publishedItems?: SnapshotItem[]; publishedCoverage?: SnapshotCoverage };
+    if (existing.status !== 'waiting') return;
+    const items = existing.publishedItems ?? existing.items ?? [];
+    const coverage = existing.publishedCoverage ?? existing.coverage ?? { total: items.length, checked: items.length, failed: 0, deals: items.length };
+    const payload = {
+      status: 'complete',
+      checkedAt: new Date().toISOString(),
+      sourceFile: 'data/flipkart-watch-targets.json',
+      thresholdPercentage: DEAL_PERCENT,
+      message: 'Automatic scanning is off.',
+      coverage,
+      items,
+      publishedItems: items,
+      publishedCoverage: coverage,
+      live: null,
+    };
+    const temporary = `${TARGET_SNAPSHOT}.tmp`;
+    writeFileSync(temporary, JSON.stringify(payload));
+    renameSync(temporary, TARGET_SNAPSHOT);
+  } catch {
+    // A missing snapshot has nothing to mark as stopped.
+  }
+}
+
+async function waitForNextScan() {
+  const nextRunAt = new Date(Date.now() + REPEAT_WAIT_MS).toISOString();
+  writeWaiting(nextRunAt);
+  const deadline = Date.now() + REPEAT_WAIT_MS;
+  while (Date.now() < deadline) {
+    if (shouldStop()) {
+      clearWaiting();
+      return true;
+    }
+    await sleep(Math.min(1000, deadline - Date.now()));
+  }
+  return shouldStop();
+}
+
+const LOGGED_OUT = 'Flipkart session is logged out. The banner is hidden until that Chrome profile is signed in again.';
+
+function createSessionGuard() {
+  let streak = 0;
+  let stopped: Error | null = null;
+  return {
+    get stopped() { return stopped; },
+    recover() { streak = 0; },
+    fail(error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message !== LOGGED_OUT) return false;
+      streak += 1;
+      if (streak >= 3) stopped = error instanceof Error ? error : new Error(message);
+      return stopped !== null;
+    },
+  };
+}
+
+async function loadOffer(url: string, cookieHeader: string) {
+  let loggedOutReads = 0;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const offer = readProductHtmlOffer(await fetchHtml(url, cookieHeader));
+    if (offer.session === 'in') return offer;
+    if (offer.session === 'out') loggedOutReads += 1;
+    if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+  }
+  if (loggedOutReads === 3) throw new Error(LOGGED_OUT);
+  throw new Error('Flipkart returned an incomplete page for this product.');
+}
+
 async function checkProduct(product: ProductRow, cookieHeader: string, persist: boolean): Promise<CheckResult> {
-  const html = await fetchHtml(productUrl(product.canonical_url, product.product_id), cookieHeader);
-  const offer = readProductHtmlOffer(html);
-  if (!offer.loggedIn) throw new Error('Flipkart session is logged out. The banner is hidden until that Chrome profile is signed in again.');
+  const offer = await loadOffer(productUrl(product.canonical_url, product.product_id), cookieHeader);
   const price = offer.price ?? (product.price === null ? null : Number(product.price));
   const percentage = deriveSuperCoinPercentage(offer.coinAmount, price);
   const deal = Boolean(offer.bannerText && price !== null && price >= MIN_PRICE && percentage !== null && percentage > DEAL_PERCENT);
@@ -153,7 +284,7 @@ async function scanTargets(file: string, workers: number) {
   let checked = 0;
   let failed = 0;
   let cursor = 0;
-  let sessionError: Error | null = null;
+  const session = createSessionGuard();
   let writeChain = Promise.resolve();
   const publish = (status: 'running' | 'complete' | 'failed', message?: string) => {
     const snapshotDeals = deals.slice();
@@ -162,32 +293,30 @@ async function scanTargets(file: string, workers: number) {
   publish('running');
   console.log(JSON.stringify({ event: 'scan_started', mode: 'targets', products: rows.length, workers }));
   await Promise.all(Array.from({ length: Math.min(workers, rows.length) }, async () => {
-    while (!sessionError) {
+    while (!session.stopped && !shouldStop()) {
       const index = cursor;
       cursor += 1;
       if (index >= rows.length) return;
       const product = rows[index];
       try {
         const result = await checkProduct(product, cookieHeader, false);
+        session.recover();
         checked += 1;
         if (result.deal) deals.push(result);
         if (checked % 20 === 0 || result.deal) publish('running');
         console.log(JSON.stringify({ event: 'product_checked', current: index + 1, total: rows.length, productId: result.productId, brand: result.brand, price: result.price, coinAmount: result.coinAmount, percentage: result.percentage, deal: result.deal }));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('logged out')) {
-          sessionError = error instanceof Error ? error : new Error(message);
-          return;
-        }
         failed += 1;
         console.log(JSON.stringify({ event: 'product_failed', current: index + 1, total: rows.length, productId: product.product_id, error: message }));
+        if (session.fail(error)) return;
       }
     }
   }));
-  if (sessionError) {
-    publish('failed', sessionError.message);
+  if (session.stopped || shouldStop()) {
+    publish('failed', session.stopped?.message ?? 'Scan stopped. Automatic scanning is off.');
     await writeChain;
-    throw sessionError;
+    return;
   }
   publish('complete');
   await writeChain;
@@ -201,7 +330,14 @@ async function main() {
   const limit = Number(argValue('--limit') ?? 0);
   const workers = Math.max(1, Number(argValue('--workers') ?? 4));
   if (targets) {
-    await scanTargets(targets, workers);
+    for (;;) {
+      if (shouldStop()) break;
+      await scanTargets(targets, workers);
+      if (shouldStop()) break;
+      const stopped = await waitForNextScan();
+      if (stopped) break;
+      console.log(JSON.stringify({ event: 'scan_repeat', waitMs: REPEAT_WAIT_MS }));
+    }
     return;
   }
   if ((!brand && !fullScan) || (brand && fullScan)) {
@@ -230,16 +366,17 @@ async function main() {
   let checked = 0;
   let failed = 0;
   let cursor = 0;
-  let sessionError: Error | null = null;
+  const session = createSessionGuard();
   const rows = products.rows;
   await Promise.all(Array.from({ length: Math.min(workers, rows.length) }, async () => {
-    while (!sessionError) {
+    while (!session.stopped) {
       const index = cursor;
       cursor += 1;
       if (index >= rows.length) return;
       const product = rows[index];
       try {
         const result = await checkProduct(product, cookieHeader, true);
+        session.recover();
         checked += 1;
         if (result.deal) deals.push(result);
         console.log(JSON.stringify({
@@ -256,16 +393,13 @@ async function main() {
         }));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('logged out')) {
-          sessionError = error instanceof Error ? error : new Error(message);
-          return;
-        }
         failed += 1;
         console.log(JSON.stringify({ event: 'product_failed', current: index + 1, total: rows.length, productId: product.product_id, error: message }));
+        if (session.fail(error)) return;
       }
     }
   }));
-  if (sessionError) throw sessionError;
+  if (session.stopped) throw session.stopped;
   console.log(JSON.stringify({
     event: 'scan_complete',
     mode: fullScan ? 'all' : 'brand',

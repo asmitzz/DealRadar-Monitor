@@ -48,13 +48,16 @@ export function deriveSuperCoinPercentage(coinAmount: number | null, price: numb
 }
 
 const productPricePattern = /"@type"\s*:\s*"Product"[\s\S]{0,8000}?"price"\s*:\s*"?(\d+(?:\.\d+)?)"?/i;
+const sellingPricePattern = /"ppd"\s*:\s*\{[^}]{0,240}?"finalPrice"\s*:\s*(\d+)/;
 
 export function readProductHtmlOffer(html: string) {
   const parsed = parseSuperCoinText(html);
-  const priceMatch = html.match(productPricePattern);
+  const priceMatch = html.match(productPricePattern) ?? html.match(sellingPricePattern);
   const banner = html.match(coinPattern);
+  const loggedIn = html.includes('"isLoggedIn":true');
   return {
-    loggedIn: html.includes('"isLoggedIn":true'),
+    loggedIn,
+    session: loggedIn ? 'in' as const : html.includes('"isLoggedIn":false') ? 'out' as const : 'unknown' as const,
     coinAmount: parsed.coinAmount,
     bannerText: banner ? banner[0] : null,
     price: priceMatch ? Number(priceMatch[1]) : null,

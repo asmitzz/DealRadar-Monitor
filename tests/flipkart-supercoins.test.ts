@@ -21,11 +21,18 @@ test('reads the SuperCoins banner and price from logged-in product HTML', () => 
   const html = '{"isLoggedIn":true}<script type="application/ld+json">{"@type":"Product","offers":{"price":"2592"}}</script>2567 SuperCoins cashback on this product';
   assert.deepEqual(readProductHtmlOffer(html), {
     loggedIn: true,
+    session: 'in',
     coinAmount: 2567,
     bannerText: '2567 SuperCoins cashback on this product',
     price: 2592,
   });
-  assert.equal(readProductHtmlOffer('<html>{"isLoggedIn":false}</html>').loggedIn, false);
+  assert.equal(readProductHtmlOffer('<html>{"isLoggedIn":false}</html>').session, 'out');
+  assert.equal(readProductHtmlOffer('<html>blocked page</html>').session, 'unknown');
+  const sellingPricePage = '{"isLoggedIn":true}"ppd":{"fsp":7796,"finalPrice":7796,"mrp":12995}7719 SuperCoins cashback on this product';
+  const sellingOffer = readProductHtmlOffer(sellingPricePage);
+  assert.equal(sellingOffer.coinAmount, 7719);
+  assert.equal(sellingOffer.price, 7796);
+  assert.equal(sellingOffer.bannerText, '7719 SuperCoins cashback on this product');
 });
 
 test('normalizes a product URL without retaining affiliate tracking', () => {

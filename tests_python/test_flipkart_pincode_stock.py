@@ -61,6 +61,28 @@ class FlipkartPincodeStockTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             checker.parse_flipkart_target("https://www.flipkart.com/search?q=titan+watch")
 
+    def test_accepts_product_url_without_pid(self):
+        target = checker.parse_flipkart_target(
+            "https://www.flipkart.com/muthoot-pappachan-24-995-k-1-g-gold-bar/p/itm82f097ab9fcde"
+            "?src=ot&&affid=adminpais&affExtParam1=HPHC3014544"
+        )
+        self.assertIsNone(target["pid"])
+        self.assertEqual(
+            target["url"],
+            "https://www.flipkart.com/muthoot-pappachan-24-995-k-1-g-gold-bar/p/itm82f097ab9fcde",
+        )
+
+    def test_reads_pid_from_the_product_page_sellers_link(self):
+        html = (
+            '<a href="/sellers?pid=CONHRGSUEXEGCSBA">See other sellers</a>'
+            '<a href="/watch/p/itm123?pid=WATGY7VGERHN6E4Z">Recommended</a>'
+        )
+        self.assertEqual(checker.pid_from_product_html(html), "CONHRGSUEXEGCSBA")
+
+    def test_ignores_several_unrelated_pid_fields(self):
+        html = '"pid":"WATGY7VGERHN6E4Z" "pid":"CONHRGSUEXEGCSBA"'
+        self.assertIsNone(checker.pid_from_product_html(html))
+
     def test_marks_serviceable_pincode_deliverable(self):
         row = checker.interpret_sellers_payload(sellers_payload(True), "751001", "Bhubaneswar")
         self.assertEqual(row["status"], "deliverable")

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Collect Flipkart watch pids without a logged-in session.
 
-Search pages expose Flipkart Assured, brand and selling price. Rating is read
-from the public product page. A pid is kept when it is Assured, priced over
-₹2000, and rated 3.5 or higher, or has no rating at all.
+Search pages expose brand and selling price. Rating is read from the public
+product page. A pid is kept when it is priced over ₹2000 and rated 3.5 or
+higher, or has no rating at all. Flipkart Assured is recorded, not required.
 
 Cookies, request headers and raw upstream bodies are never written to disk.
 """
@@ -152,8 +152,6 @@ def card_record(card: dict[str, Any], requested_brand: str) -> dict[str, Any] | 
     if not brand_matches(brand, requested_brand):
         return None
     flags = card.get("flags") if isinstance(card.get("flags"), dict) else {}
-    if flags.get("enableFlipkartAdvantage") is not True:
-        return None
     price = live_price(card)
     if price is None or price <= MIN_PRICE:
         return None
@@ -167,7 +165,7 @@ def card_record(card: dict[str, Any], requested_brand: str) -> dict[str, Any] | 
         "title": " ".join(title.split())[:300],
         "brand": brand,
         "price": price,
-        "assured": True,
+        "assured": flags.get("enableFlipkartAdvantage") is True,
         "url": f"https://www.flipkart.com{path}?pid={product_id}",
     }
 
@@ -223,7 +221,7 @@ def fetch_text(url: str, timeout: float = 30, attempts: int = 3) -> str:
 
 
 def filters_for(brand: str, price_from: str, price_to: str, audience: str | None, use_brand_facet: bool) -> list[str]:
-    selected = ["facets.fulfilled_by[]=F-Assured", f"facets.price_range.from={price_from}", f"facets.price_range.to={price_to}"]
+    selected = [f"facets.price_range.from={price_from}", f"facets.price_range.to={price_to}"]
     if use_brand_facet:
         selected.insert(0, f"facets.brand[]={brand}")
     if audience:
@@ -286,7 +284,6 @@ def write_output(path: Path, brands: list[dict[str, Any]], products: list[dict[s
     payload = {
         "collectedAt": datetime.now(timezone.utc).isoformat(),
         "filters": {
-            "assured": "F-Assured",
             "minPriceExclusive": MIN_PRICE,
             "minRating": MIN_RATING,
             "unratedKept": True,
@@ -303,7 +300,7 @@ def write_output(path: Path, brands: list[dict[str, Any]], products: list[dict[s
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Collect Assured watch pids over ₹2000")
+    parser = argparse.ArgumentParser(description="Collect watch pids over ₹2000")
     parser.add_argument("--brand", action="append", default=[], help="Limit to one Flipkart brand facet. Repeatable.")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
