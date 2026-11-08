@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1080, height=1920" />
+  <title>Tapworthy · Eternal SBI Teaser</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #050806;
+      --ink: #f4f1e8;
+      --muted: rgba(244, 241, 232, 0.72);
+      --emerald: #0f6b4c;
+      --emerald-bright: #1fa873;
+      --gold: #c6a45a;
+      --gold-soft: rgba(198, 164, 90, 0.55);
+      --duration: 11200ms;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 1080px;
+      height: 1920px;
+      overflow: hidden;
+      background: #000;
+      color: var(--ink);
+      font-family: "Manrope", sans-serif;
+    }
+
+    .stage {
+      position: relative;
+      width: 1080px;
+      height: 1920px;
+      background:
+        radial-gradient(ellipse 90% 55% at 50% 18%, rgba(15, 107, 76, 0.28), transparent 60%),
+        radial-gradient(ellipse 70% 45% at 50% 88%, rgba(198, 164, 90, 0.12), transparent 55%),
+        linear-gradient(180deg, #020403 0%, #050806 42%, #08110c 100%);
+      overflow: hidden;
+    }
+
+    .grain,
+    .vignette,
+    .scan {
+      pointer-events: none;
+      position: absolute;
+      inset: 0;
+    }
+
+    .grain {
+      opacity: 0.18;
+      mix-blend-mode: soft-light;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+      animation: grainShift 0.35s steps(2) infinite;
+    }
+
+    .vignette {
+      background: radial-gradient(ellipse at center, transparent 35%, rgba(0,0,0,0.72) 100%);
+    }
+
+    .scan {
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(255,255,255,0.015) 0px,
+        rgba(255,255,255,0.015) 1px,
+        transparent 2px,
+        transparent 4px
+      );
+      opacity: 0.35;
+    }
+
+    .orb {
+      position: absolute;
+      width: 720px;
+      height: 720px;
+      border-radius: 50%;
+      filter: blur(40px);
+      opacity: 0;
+      mix-blend-mode: screen;
+    }
+
+    .orb.a {
+      left: -120px;
+      top: 220px;
+      background: radial-gradient(circle, rgba(31,168,115,0.45), transparent 68%);
+    }
+
+    .orb.b {
+      right: -180px;
+      bottom: 180px;
+      background: radial-gradient(circle, rgba(198,164,90,0.28), transparent 70%);
+    }
+
+    .light-beam {
+      position: absolute;
+      left: 50%;
+      top: -10%;
+      width: 2px;
+      height: 120%;
+      transform: translateX(-50%) rotate(18deg);
+      background: linear-gradient(to bottom, transparent, rgba(198,164,90,0.55), transparent);
+      opacity: 0;
+      filter: blur(1px);
+    }
+
+    .scene {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .copy {
+      position: relative;
+      z-index: 5;
+      width: min(860px, 86%);
+      text-align: center;
+    }
+
+    .eyebrow {
+      display: inline-block;
+      margin-bottom: 28px;
+      color: var(--gold);
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 0.42em;
+      text-transform: uppercase;
+      opacity: 0.9;
+    }
+
+    .headline {
+      font-family: "Cormorant Garamond", serif;
+      font-weight: 600;
+      font-size: 92px;
+      line-height: 0.98;
+      letter-spacing: 0.01em;
+      text-wrap: balance;
+    }
+
+    .headline.compact { font-size: 78px; }
+    .headline.small { font-size: 64px; line-height: 1.08; }
+
+    .subhead {
+      margin-top: 28px;
+      color: var(--muted);
+      font-size: 30px;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .rule {
+      width: 120px;
+      height: 1px;
+      margin: 34px auto 0;
+      background: linear-gradient(90deg, transparent, var(--gold), transparent);
+      opacity: 0.85;
+    }
+
+    .card-stage {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      perspective: 1800px;
+      z-index: 3;
+      opacity: 0;
+    }
+
+    .card-wrap {
+      position: relative;
+      width: 560px;
+      height: 780px;
+      transform-style: preserve-3d;
+      transform: rotateY(-24deg) rotateX(14deg) translateY(120px) scale(0.86);
+      filter: drop-shadow(0 60px 90px rgba(0,0,0,0.7));
+    }
+
+    .card {
+      position: absolute;
+      inset: 0;
+      border-radius: 34px;
+      overflow: hidden;
+      background: #050505;
+      border: 1px solid rgba(198, 164, 90, 0.24);
+      box-shadow:
+        inset 0 1px 0 rgba(255,255,255,0.14),
+        0 0 0 1px rgba(255,255,255,0.03),
+        0 0 60px rgba(15,107,76,0.18);
+    }
+
+    .card img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transform: scale(1.02);
+    }
+
+    .card::before {
+      content: "";
+      position: absolute;
+      inset: -40%;
+      background: linear-gradient(115deg, transparent 35%, rgba(255,255,255,0.22) 48%, transparent 62%);
+      transform: translateX(-60%);
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    .card::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background:
+        linear-gradient(180deg, rgba(15,107,76,0.08), transparent 30%, rgba(0,0,0,0.18)),
+        radial-gradient(circle at 20% 10%, rgba(255,255,255,0.08), transparent 35%);
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    .flash-layer {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 760px;
+      z-index: 6;
+      opacity: 0;
+      display: grid;
+      place-items: center;
+    }
+
+    .flash-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+      width: 860px;
+    }
+
+    .flash-tile {
+      height: 132px;
+      border: 1px solid rgba(198, 164, 90, 0.28);
+      background: linear-gradient(160deg, rgba(8,20,15,0.92), rgba(0,0,0,0.82));
+      display: grid;
+      place-items: center;
+      border-radius: 18px;
+      backdrop-filter: blur(14px);
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,0.04), 0 18px 40px rgba(0,0,0,0.35);
+      opacity: 0;
+      transform: translateY(24px) scale(0.96);
+    }
+
+    .flash-tile strong {
+      font-size: 38px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+
+    .flash-tile small {
+      display: block;
+      margin-top: 8px;
+      text-align: center;
+      color: var(--gold);
+      font-size: 15px;
+      letter-spacing: 0.28em;
+      text-transform: uppercase;
+    }
+
+    .cashback-burst {
+      position: absolute;
+      top: 1180px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-family: "Cormorant Garamond", serif;
+      font-size: 92px;
+      font-weight: 700;
+      color: rgba(31, 168, 115, 0.95);
+      letter-spacing: 0.08em;
+      opacity: 0;
+      text-shadow: 0 0 40px rgba(31,168,115,0.35);
+      z-index: 7;
+    }
+
+    .endcard {
+      display: grid;
+      gap: 34px;
+      justify-items: center;
+      text-align: center;
+    }
+
+    .logo-mark {
+      width: 760px;
+      max-width: 88%;
+      mix-blend-mode: screen;
+      filter: drop-shadow(0 18px 40px rgba(0,0,0,0.45));
+      opacity: 0;
+      transform: translateY(18px) scale(0.96);
+    }
+
+    .end-lines {
+      display: grid;
+      gap: 16px;
+      margin-top: -10px;
+    }
+
+    .end-lines .line {
+      opacity: 0;
+      transform: translateY(18px);
+      font-family: "Cormorant Garamond", serif;
+      font-size: 52px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .end-lines .line.tag {
+      font-family: "Manrope", sans-serif;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 0.34em;
+      text-transform: uppercase;
+      color: var(--gold);
+    }
+
+    .progress {
+      position: absolute;
+      left: 80px;
+      right: 80px;
+      bottom: 72px;
+      height: 2px;
+      background: rgba(255,255,255,0.08);
+      overflow: hidden;
+      z-index: 8;
+      opacity: 0.7;
+    }
+
+    .progress > i {
+      display: block;
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--emerald-bright), var(--gold));
+    }
+
+    .play-hint {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      background: rgba(0,0,0,0.72);
+      z-index: 20;
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .play-hint button {
+      border: 1px solid rgba(198,164,90,0.45);
+      background: rgba(8,14,11,0.9);
+      color: var(--ink);
+      padding: 22px 36px;
+      border-radius: 999px;
+      font: 700 18px/1 Manrope, sans-serif;
+      letter-spacing: 0.24em;
+      text-transform: uppercase;
+    }
+
+    /* Animation timeline driven by .playing on stage */
+    .stage.playing .orb.a { animation: fadeIn 900ms ease-out 100ms both, driftA 11s ease-in-out 0s both; }
+    .stage.playing .orb.b { animation: fadeIn 1100ms ease-out 300ms both, driftB 11s ease-in-out 0s both; }
+    .stage.playing .light-beam { animation: beam 2400ms ease-in-out 1600ms both; }
+    .stage.playing .progress > i { animation: fillBar var(--duration) linear both; }
+
+    .stage.playing .scene-1 { animation: sceneIn 700ms ease-out 150ms both, sceneOut 450ms ease-in 1650ms forwards; }
+    .stage.playing .scene-2 { animation: sceneIn 700ms ease-out 1950ms both, sceneOut 400ms ease-in 3500ms forwards; }
+    .stage.playing .scene-3 { animation: sceneIn 650ms ease-out 3750ms both, sceneOut 400ms ease-in 5600ms forwards; }
+    .stage.playing .scene-4 { animation: sceneIn 650ms ease-out 5850ms both, sceneOut 400ms ease-in 7550ms forwards; }
+    .stage.playing .scene-5 { animation: sceneIn 800ms ease-out 7800ms both; }
+
+    .stage.playing .card-stage {
+      animation: cardStageIn 900ms cubic-bezier(.2,.8,.2,1) 2100ms both, cardStageHold 1ms linear 7800ms forwards;
+    }
+    .stage.playing .card-wrap {
+      animation: cardReveal 3200ms cubic-bezier(.16,.84,.24,1) 2100ms both, cardDim 700ms ease-in 3900ms forwards, cardExit 700ms ease-in 7400ms forwards;
+    }
+    .stage.playing .card::before {
+      animation: sheen 1600ms ease-in-out 2900ms both;
+    }
+
+    .stage.playing .flash-layer {
+      animation: flashLayer 2200ms ease-in-out 3900ms both;
+    }
+    .stage.playing .flash-tile:nth-child(1) { animation: tileIn 500ms ease-out 4000ms both, tileOut 300ms ease-in 5300ms forwards; }
+    .stage.playing .flash-tile:nth-child(2) { animation: tileIn 500ms ease-out 4180ms both, tileOut 300ms ease-in 5380ms forwards; }
+    .stage.playing .flash-tile:nth-child(3) { animation: tileIn 500ms ease-out 4360ms both, tileOut 300ms ease-in 5460ms forwards; }
+    .stage.playing .flash-tile:nth-child(4) { animation: tileIn 500ms ease-out 4540ms both, tileOut 300ms ease-in 5540ms forwards; }
+    .stage.playing .cashback-burst {
+      animation: burstIn 700ms cubic-bezier(.2,.8,.2,1) 4700ms both, burstOut 350ms ease-in 5450ms forwards;
+    }
+
+    .stage.playing .logo-mark { animation: endIn 800ms cubic-bezier(.2,.8,.2,1) 8000ms both; }
+    .stage.playing .end-lines .line:nth-child(1) { animation: endIn 700ms ease-out 8600ms both; }
+    .stage.playing .end-lines .line:nth-child(2) { animation: endIn 700ms ease-out 9100ms both; }
+    .stage.playing .end-lines .line:nth-child(3) { animation: endIn 700ms ease-out 9600ms both; }
+
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes sceneIn {
+      from { opacity: 0; transform: translateY(28px); filter: blur(8px); }
+      to { opacity: 1; transform: translateY(0); filter: blur(0); }
+    }
+    @keyframes sceneOut {
+      to { opacity: 0; transform: translateY(-18px); filter: blur(6px); }
+    }
+    @keyframes cardStageIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes cardStageHold { to { opacity: 0; } }
+    @keyframes cardReveal {
+      0% { transform: rotateY(-42deg) rotateX(24deg) translateY(160px) scale(0.7); opacity: 0; }
+      35% { opacity: 1; }
+      100% { transform: rotateY(-10deg) rotateX(6deg) translateY(-40px) scale(1); opacity: 1; }
+    }
+    @keyframes cardDim {
+      to { filter: brightness(0.45) saturate(0.8); opacity: 0.55; }
+    }
+    @keyframes cardExit {
+      to { transform: rotateY(16deg) rotateX(-8deg) translateY(-180px) scale(0.84); opacity: 0; filter: blur(8px) brightness(0.35); }
+    }
+    @keyframes sheen {
+      from { transform: translateX(-70%); }
+      to { transform: translateX(70%); }
+    }
+    @keyframes flashLayer {
+      0%, 100% { opacity: 0; }
+      12%, 85% { opacity: 1; }
+    }
+    @keyframes tileIn {
+      from { opacity: 0; transform: translateY(24px) scale(0.94); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes tileOut { to { opacity: 0; transform: scale(1.04); filter: blur(4px); } }
+    @keyframes burstIn {
+      from { opacity: 0; transform: translate(-50%, 30px) scale(0.85); }
+      to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+    }
+    @keyframes burstOut { to { opacity: 0; transform: translate(-50%, -20px) scale(1.08); } }
+    @keyframes endIn {
+      from { opacity: 0; transform: translateY(18px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes fillBar { from { width: 0%; } to { width: 100%; } }
+    @keyframes beam {
+      0% { opacity: 0; transform: translateX(-50%) rotate(18deg) scaleY(0.4); }
+      30% { opacity: 0.7; }
+      100% { opacity: 0; transform: translateX(-50%) rotate(18deg) scaleY(1.1); }
+    }
+    @keyframes driftA {
+      from { transform: translate3d(0,0,0); }
+      to { transform: translate3d(60px, 40px, 0); }
+    }
+    @keyframes driftB {
+      from { transform: translate3d(0,0,0); }
+      to { transform: translate3d(-40px, -50px, 0); }
+    }
+    @keyframes grainShift {
+      0% { transform: translate(0,0); }
+      100% { transform: translate(-2%, 1%); }
+    }
+  </style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <div class="orb a"></div>
+    <div class="orb b"></div>
+    <div class="light-beam"></div>
+
+    <section class="scene scene-1">
+      <div class="copy">
+        <div class="eyebrow">Tapworthy Research</div>
+        <h1 class="headline">A NEW CREDIT CARD.<br />A LOT TO KNOW.</h1>
+        <div class="rule"></div>
+      </div>
+    </section>
+
+    <section class="scene scene-2">
+      <div class="copy" style="transform: translateY(-420px);">
+        <div class="eyebrow">Coming soon</div>
+        <h1 class="headline compact">ETERNAL × SBI CARD</h1>
+      </div>
+    </section>
+
+    <div class="card-stage" aria-hidden="true">
+      <div class="card-wrap">
+        <div class="card">
+          <img src="assets/eternal-card-vertical.jpg" alt="Eternal SBI Credit Card" />
+        </div>
+      </div>
+    </div>
+
+    <section class="scene scene-3">
+      <div class="copy" style="transform: translateY(-520px);">
+        <h1 class="headline small">Benefits. Cashback.<br />Fees. Hidden T&amp;Cs.</h1>
+      </div>
+    </section>
+
+    <div class="flash-layer">
+      <div class="flash-grid">
+        <div class="flash-tile"><div><strong>Zomato</strong><small>10%</small></div></div>
+        <div class="flash-tile"><div><strong>Blinkit</strong><small>5–10%</small></div></div>
+        <div class="flash-tile"><div><strong>District</strong><small>10%</small></div></div>
+        <div class="flash-tile"><div><strong>Cashback</strong><small>Capped</small></div></div>
+      </div>
+    </div>
+    <div class="cashback-burst">₹?</div>
+
+    <section class="scene scene-4">
+      <div class="copy">
+        <div class="eyebrow">Independent brief</div>
+        <h1 class="headline">We've done<br />the research.</h1>
+        <div class="rule"></div>
+      </div>
+    </section>
+
+    <section class="scene scene-5">
+      <div class="endcard">
+        <img class="logo-mark" src="assets/tapworthy-logo.png" alt="Tapworthy" />
+        <div class="end-lines">
+          <div class="line tag">Research by Tapworthy</div>
+          <div class="line">ALL YOU NEED TO KNOW.</div>
+          <div class="line">BEFORE YOU APPLY.</div>
+        </div>
+      </div>
+    </section>
+
+    <div class="progress"><i></i></div>
+    <div class="grain"></div>
+    <div class="scan"></div>
+    <div class="vignette"></div>
+  </div>
+
+  <div class="play-hint" id="playHint">
+    <button type="button">Play teaser</button>
+  </div>
+
+  <script>
+    const DURATION = 11200;
+    const stage = document.getElementById("stage");
+    let started = false;
+    let audioCtx;
+
+    function createCinematicAudio() {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const master = audioCtx.createGain();
+      master.gain.value = 0.22;
+      master.connect(audioCtx.destination);
+
+      const now = audioCtx.currentTime;
+
+      function tone(freq, start, dur, type = "sine", gain = 0.2) {
+        const osc = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now + start);
+        g.gain.setValueAtTime(0.0001, now + start);
+        g.gain.exponentialRampToValueAtTime(gain, now + start + 0.05);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(now + start);
+        osc.stop(now + start + dur + 0.05);
+      }
+
+      function noiseHit(start, dur = 0.35, gain = 0.18) {
+        const bufferSize = audioCtx.sampleRate * dur;
+        const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 2.2);
+        const src = audioCtx.createBufferSource();
+        const g = audioCtx.createGain();
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = 900;
+        src.buffer = buffer;
+        g.gain.value = gain;
+        src.connect(filter);
+        filter.connect(g);
+        g.connect(master);
+        src.start(now + start);
+      }
+
+      // Low drone bed
+      tone(55, 0.05, 10.8, "sine", 0.08);
+      tone(82.5, 0.05, 10.8, "triangle", 0.04);
+
+      // Scene hits
+      noiseHit(0.12, 0.4, 0.16);
+      tone(110, 0.12, 0.7, "sine", 0.12);
+
+      noiseHit(1.95, 0.35, 0.14);
+      tone(146.8, 1.95, 0.8, "sine", 0.1);
+
+      // Card reveal whoosh / shimmer
+      noiseHit(2.2, 0.55, 0.2);
+      tone(220, 2.35, 1.2, "triangle", 0.07);
+      tone(329.6, 2.8, 0.9, "sine", 0.05);
+
+      // Flash ticks
+      tone(392, 4.05, 0.18, "square", 0.035);
+      tone(440, 4.25, 0.18, "square", 0.03);
+      tone(493.9, 4.45, 0.18, "square", 0.03);
+      tone(523.25, 4.65, 0.22, "square", 0.028);
+      noiseHit(4.75, 0.28, 0.12);
+
+      // Research beat
+      noiseHit(5.9, 0.4, 0.15);
+      tone(98, 5.9, 1.1, "sine", 0.1);
+
+      // Final logo impact
+      noiseHit(7.85, 0.55, 0.22);
+      tone(65.4, 7.9, 2.6, "sine", 0.12);
+      tone(196, 8.05, 1.6, "triangle", 0.06);
+      tone(392, 8.4, 1.8, "sine", 0.035);
+      tone(523.25, 9.5, 1.4, "sine", 0.03);
+    }
+
+    async function play() {
+      if (started) return;
+      started = true;
+      try { createCinematicAudio(); } catch (_) {}
+      stage.classList.remove("playing");
+      void stage.offsetWidth;
+      stage.classList.add("playing");
+      window.__teaserDone = false;
+      setTimeout(() => { window.__teaserDone = true; }, DURATION);
+    }
+
+    // Autoplay for headless recording; fall back to click if audio blocked.
+    window.__startTeaser = play;
+    window.__teaserDuration = DURATION;
+
+    if (new URLSearchParams(location.search).has("autoplay")) {
+      play();
+    } else {
+      const hint = document.getElementById("playHint");
+      hint.style.opacity = "1";
+      hint.style.pointerEvents = "auto";
+      hint.addEventListener("click", () => {
+        hint.style.display = "none";
+        play();
+      });
+    }
+  </script>
+</body>
+</html>
