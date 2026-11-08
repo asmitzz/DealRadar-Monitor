@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { spawn } from "node:child_process";
@@ -45,7 +45,6 @@ function serve() {
 }
 
 async function ensureOutDir() {
-  const { mkdir } = await import("node:fs/promises");
   await mkdir(OUT_DIR, { recursive: true });
 }
 
@@ -140,8 +139,10 @@ async function main() {
 
   const webmPath = join(OUT_DIR, "teaser-raw.webm");
   const wavPath = join(OUT_DIR, "teaser-audio.wav");
-  const mp4Path = join(OUT_DIR, "tapworthy-eternal-sbi-teaser-9x16.mp4");
-  const previewPath = join(OUT_DIR, "tapworthy-eternal-sbi-teaser-preview.jpg");
+  const exportDir = join(ROOT, "exports");
+  await mkdir(exportDir, { recursive: true });
+  const mp4Path = join(exportDir, "tapworthy-eternal-sbi-teaser-9x16.mp4");
+  const previewPath = join(exportDir, "tapworthy-eternal-sbi-teaser-preview.jpg");
 
   await run("mv", [videoPath, webmPath]);
   await synthesizeAudio(wavPath);

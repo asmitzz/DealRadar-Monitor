@@ -4,7 +4,7 @@ Premium cinematic **9:16** research teaser (~11.2s) for Tapworthy’s upcoming E
 
 ## Deliverable
 
-- `out/tapworthy-eternal-sbi-teaser-9x16.mp4` — final vertical MP4 (H.264 + AAC)
+- `exports/tapworthy-eternal-sbi-teaser-9x16.mp4` — final vertical MP4 (H.264 + AAC)
 - `index.html` — self-playing timed composition (dark luxury, card reveal, brand flashes, endcard)
 - `record.mjs` — Playwright capture + ffmpeg mux pipeline
 
