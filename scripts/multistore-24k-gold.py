@@ -139,6 +139,12 @@ def selling_and_mrp(prices: list[float], mrp_hint: float | None = None) -> tuple
     return selling, max(higher) if higher else None
 
 
+# Titles sometimes print milligram coin sizes as grams ("500 g" for 500 mg / 0.5 g).
+COMMON_MG_AS_G = {50.0, 100.0, 200.0, 250.0, 500.0, 750.0, 1000.0}
+# Retail 24K is far above this; a lower implied ₹/g means the gram parse is wrong.
+MIN_PLAUSIBLE_RATE_PER_GRAM = 4_000.0
+
+
 def gold_weight(title: str, fallback: str) -> float | None:
     # Product model codes commonly end in values such as "021G". When the
     # title also contains a human-readable weight, the final match is the
@@ -152,6 +158,23 @@ def gold_weight(title: str, fallback: str) -> float | None:
     milligrams = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*mg\b", f"{title} {fallback}", re.I)
     weight = numeric(milligrams.group(1)) if milligrams else None
     return weight / 1000 if weight else None
+
+
+def sanitize_gold_weight(weight_g: float | None, price: float | None) -> float | None:
+    """Correct milligram coin sizes that were labelled as grams in the title."""
+    if weight_g is None or weight_g <= 0:
+        return None
+    if price is None or price <= 0:
+        return weight_g
+    rate = price / weight_g
+    if rate >= MIN_PLAUSIBLE_RATE_PER_GRAM:
+        return weight_g
+    if weight_g not in COMMON_MG_AS_G:
+        return weight_g
+    as_grams = weight_g / 1000.0
+    if as_grams > 0 and price / as_grams >= MIN_PLAUSIBLE_RATE_PER_GRAM:
+        return as_grams
+    return weight_g
 
 
 def offer_details(value: str, source: str) -> list[dict[str, Any]]:
@@ -289,6 +312,262 @@ def json_ld_product(page: Any) -> dict[str, Any]:
     return {}
 
 
+def structured_offer(product: dict[str, Any]) -> dict[str, Any]:
+    """Read availability from a single Offer or from the first in-stock Offer in a list."""
+    offers = product.get("offers")
+    if isinstance(offers, dict):
+        return offers
+    if isinstance(offers, list):
+        records = [offer for offer in offers if isinstance(offer, dict)]
+        for offer in records:
+            if normalize_stock_status(offer.get("availability"), "") == "in_stock":
+                return offer
+        return records[0] if records else {}
+    return {}
+
+
+def normalize_image_url(value: Any) -> str | None:
+    if isinstance(value, dict):
+        value = value.get("url") or value.get("contentUrl") or value.get("src") or value.get("@id")
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.startswith("//"):
+        text = f"https:{text}"
+    if text.startswith("http://"):
+        text = f"https://{text[len('http://'):]}"
+    if not text.startswith("https://"):
+        return None
+    lowered = text.casefold()
+    # Skip tracking pixels, chrome chrome, and Amazon/Flipkart UI sprites.
+    banned = (
+        "1x1",
+        "pixel",
+        "spacer",
+        "data:image",
+        "nav-sprite",
+        "/gno/sprites/",
+        "sprites/nav",
+        "transparent-pixel",
+        "grey-pixel",
+        "placeholder",
+        "loading-icon",
+        "favicon",
+    )
+    if any(token in lowered for token in banned):
+        return None
+    return compact(text, 2000)
+
+
+def collect_image_urls(*values: Any) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def add(candidate: Any) -> None:
+        url = normalize_image_url(candidate)
+        if not url or url in seen:
+            return
+        seen.add(url)
+        found.append(url)
+
+    for value in values:
+        if isinstance(value, list):
+            for entry in value:
+                if isinstance(entry, list):
+                    for nested in entry:
+                        add(nested)
+                else:
+                    add(entry)
+        else:
+            add(value)
+    return found
+
+
+def product_page_images(page: Any, product: dict[str, Any], item: dict[str, Any]) -> list[str]:
+    images = collect_image_urls(product.get("image"), product.get("imageUrl"), item.get("imageUrl"), item.get("image"))
+    if images:
+        return images
+    for selector in (
+        'meta[property="og:image"]::attr(content)',
+        'meta[name="og:image"]::attr(content)',
+        'meta[property="og:image:secure_url"]::attr(content)',
+        'meta[name="twitter:image"]::attr(content)',
+        'link[rel="image_src"]::attr(href)',
+    ):
+        images = collect_image_urls(*page.css(selector).getall())
+        if images:
+            return images
+    for selector in (
+        "#landingImage::attr(src)",
+        "#landingImage::attr(data-old-hires)",
+        "#imgTagWrapperId img::attr(src)",
+        "img[data-a-dynamic-image]::attr(data-old-hires)",
+        "img[data-a-dynamic-image]::attr(src)",
+        'img[src*="rukminim"]::attr(src)',
+        'img[src*="flixcart"]::attr(src)',
+        'img[src*="myntraassets"]::attr(src)',
+        'img[src*="/images/I/"]::attr(src)',
+        'img[data-src*="rukminim"]::attr(data-src)',
+        'img[data-src*="/images/I/"]::attr(data-src)',
+        "img[itemprop=image]::attr(src)",
+        ".image-grid-image::attr(src)",
+        ".image-grid-image::attr(style)",
+    ):
+        raw_values = page.css(selector).getall()
+        # Myntra sometimes puts the URL inside background-image:url(...).
+        expanded: list[str] = []
+        for value in raw_values:
+            if not isinstance(value, str):
+                continue
+            if "url(" in value:
+                match = re.search(r"url\((['\"]?)(https?:)?//([^)'\"]+)\1\)", value)
+                if match:
+                    host_path = match.group(3)
+                    expanded.append(f"https://{host_path}")
+                    continue
+            expanded.append(value)
+        images = collect_image_urls(*expanded)
+        if images:
+            return images
+    return []
+
+
+IN_STOCK_TEXT = re.compile(r"\b(?:in stock|add to bag|add to cart|buy now|ADD)\b", re.I)
+OUT_STOCK_TEXT = re.compile(r"\b(?:out of stock|sold out|currently unavailable|notify me)\b", re.I)
+
+
+def product_text_window(body_text: str, title: str | None, radius: int = 900) -> str:
+    if not body_text:
+        return ""
+    window = body_text
+    if title:
+        start = body_text.casefold().find(title.casefold())
+        if start >= 0:
+            window = body_text[start:start + len(title) + radius]
+    else:
+        window = body_text[:radius]
+    cutoff = re.search(r"\b(?:similar products|you may also like|customers who bought|sponsored products)\b", window, re.I)
+    if cutoff:
+        window = window[:cutoff.start()]
+    return window
+
+
+def rendered_stock_status(body_text: str, title: str | None, availability: Any = None, buy_box: str = "") -> str:
+    """Stock follows this product's buy box, not sold-out copy from other cards."""
+    window = compact(f"{buy_box} {product_text_window(body_text, title)}", 4000) or ""
+    available = IN_STOCK_TEXT.search(window)
+    unavailable = OUT_STOCK_TEXT.search(window)
+    if available and (not unavailable or available.start() <= unavailable.start()):
+        return "in_stock"
+    if unavailable:
+        return "out_of_stock"
+    schema = normalize_stock_status(availability, "")
+    if schema in {"in_stock", "out_of_stock"}:
+        return schema
+    return "listed"
+
+
+def candidate_matches_product(candidate: dict[str, Any], product_id: str | list[str] | tuple[str, ...] | None, title: str | None) -> bool:
+    wanted = [str(value) for value in product_id if value] if isinstance(product_id, (list, tuple, set)) else ([str(product_id)] if product_id else [])
+    ids: list[str] = []
+    for key in ("id", "productId", "skuId", "product_id"):
+        if candidate.get(key) is not None:
+            ids.append(str(candidate.get(key)))
+    identity = candidate.get("identity") if isinstance(candidate.get("identity"), dict) else {}
+    if identity.get("id") is not None:
+        ids.append(str(identity.get("id")))
+    data = candidate.get("data") if isinstance(candidate.get("data"), dict) else {}
+    data_identity = data.get("identity") if isinstance(data.get("identity"), dict) else {}
+    for value in (data.get("product_id"), data_identity.get("id")):
+        if value is not None:
+            ids.append(str(value))
+    variant = candidate.get("productVariant") if isinstance(candidate.get("productVariant"), dict) else {}
+    if variant.get("id") is not None:
+        ids.append(str(variant.get("id")))
+    variations = candidate.get("variations") if isinstance(candidate.get("variations"), list) else []
+    for variation in variations:
+        if isinstance(variation, dict) and variation.get("skuId") is not None:
+            ids.append(str(variation.get("skuId")))
+    if any(value in ids for value in wanted):
+        return True
+    names = [
+        candidate.get("displayName"),
+        candidate.get("name"),
+        candidate.get("title"),
+        (candidate.get("product") or {}).get("name") if isinstance(candidate.get("product"), dict) else None,
+        nested_text(data.get("name") or data.get("display_name")) if data else None,
+    ]
+    if variations and isinstance(variations[0], dict):
+        names.append(variations[0].get("displayName"))
+    if title and any(isinstance(name, str) and name.casefold() == title.casefold() for name in names):
+        return True
+    return False
+
+
+def network_product_stock(site_key: str, candidate: dict[str, Any], product_id: str | None = None) -> str | None:
+    if site_key == "zepto" and "outOfStock" in candidate:
+        quantity = numeric(candidate.get("availableQuantity"))
+        if candidate.get("outOfStock") is True or quantity == 0:
+            return "out_of_stock"
+        if candidate.get("outOfStock") is False or (quantity is not None and quantity > 0):
+            return "in_stock"
+    if site_key == "blinkit":
+        data = candidate.get("data") if isinstance(candidate.get("data"), dict) else candidate
+        if not any(key in data for key in ("inventory", "is_sold_out", "product_state")):
+            return None
+        inventory = numeric(data.get("inventory"))
+        state = str(data.get("product_state") or "").casefold()
+        if data.get("is_sold_out") is True or state in {"unavailable", "sold_out", "out_of_stock"} or inventory == 0:
+            return "out_of_stock"
+        if (inventory is not None and inventory > 0) or state in {"available", "in_stock"}:
+            return "in_stock"
+    if site_key == "instamart" and isinstance(candidate.get("variations"), list) and candidate.get("variations"):
+        variations = [variation for variation in candidate["variations"] if isinstance(variation, dict)]
+        chosen = next((variation for variation in variations if product_id and str(variation.get("skuId") or "") == str(product_id)), None)
+        if chosen is None and len(variations) == 1:
+            chosen = variations[0]
+        inventory = (chosen or {}).get("inventory") if isinstance((chosen or {}).get("inventory"), dict) else {}
+        # The selected sku's inventory is the stock signal. A sibling weight
+        # on the same parent product must not decide this card.
+        if inventory.get("inStock") is True:
+            return "in_stock"
+        if inventory.get("inStock") is False:
+            return "out_of_stock"
+        if candidate.get("inStock") is True and candidate.get("isAvail") is not False:
+            return "in_stock"
+        if candidate.get("inStock") is False or candidate.get("isAvail") is False:
+            return "out_of_stock"
+    return None
+
+
+def buy_box_text(page: Any) -> str:
+    """Visible buy-box controls. These decide stock ahead of the rest of the page."""
+    chunks: list[str] = []
+    for selector in (
+        "#availability ::text",
+        "#desktop_buybox ::text",
+        "#add-to-cart-button ::text",
+        "#buy-now-button ::text",
+        "input[name='submit.add-to-cart']::attr(value)",
+        "input[name='submit.buy-now']::attr(value)",
+        ".pdp-add-to-bag ::text",
+        ".pdp-action ::text",
+        "[data-testid*='add-to-bag'] ::text",
+        "[data-testid*='addToCart'] ::text",
+    ):
+        try:
+            chunks.extend(value for value in page.css(selector).getall() if isinstance(value, str))
+        except Exception:
+            continue
+    # Button text from the whole page is noisy. Keep the short action labels.
+    labels = []
+    for value in chunks:
+        text = compact(value, 80) or ""
+        if IN_STOCK_TEXT.search(text) or OUT_STOCK_TEXT.search(text):
+            labels.append(text)
+    return compact(" ".join(dict.fromkeys(labels)), 800) or ""
+
+
 def detail_delivery_status(body_text: str, pincode: str, availability: Any = None) -> str:
     visible = re.split(r"Object\.assign|PRELOADED_STATE|window\.", body_text, maxsplit=1)[0][:4000]
     stock = normalize_stock_status(availability, "")
@@ -298,8 +577,6 @@ def detail_delivery_status(body_text: str, pincode: str, availability: Any = Non
         return "out_of_stock"
     if stock == "in_stock":
         return "deliverable" if pincode and pincode in visible else "unknown"
-    if STOCK_OUT_PATTERN.search(visible[:1500]):
-        return "out_of_stock"
     if pincode in visible and re.search(r"deliver|delivery|shipping", visible, re.I):
         return "deliverable"
     return "unknown"
@@ -338,12 +615,16 @@ def enrich_product(session: Any, site: Site, item: dict[str, Any], pincode: str,
     page = session.fetch(url, timeout=60_000, wait=6_000 if site.key == "instamart" else 2_200, page_action=detail_page_action(site, pincode, location_query, headless))
     body_text = compact(" ".join(page.css("body ::text").getall()), 20_000) or ""
     product = json_ld_product(page)
-    structured_offers = product.get("offers") if isinstance(product.get("offers"), dict) else {}
+    structured_offers = structured_offer(product)
     aggregate = product.get("aggregateRating") if isinstance(product.get("aggregateRating"), dict) else {}
-    image = product.get("image")
-    image_urls = [value for value in (image if isinstance(image, list) else [image]) if isinstance(value, str) and value.startswith("http")]
+    image_urls = product_page_images(page, product, item)
     network_offers: list[dict[str, Any]] = []
     endpoints: set[str] = set()
+    network_stock: str | None = None
+    identity_ids = [str(item.get("id"))] if item.get("id") else []
+    parent_match = re.search(r"/instamart/item/([^/?#]+)", str(item.get("url") or ""))
+    if parent_match:
+        identity_ids.append(parent_match.group(1))
     for response in session.network.search(include_static=False, limit=None):
         response_url = str(response.url)
         is_instamart_data = site.key == "instamart" and ("/api/instamart/" in response_url or "/widgets" in response_url)
@@ -363,6 +644,8 @@ def enrich_product(session: Any, site: Site, item: dict[str, Any], pincode: str,
             if OFFER_PATTERN.search(searchable):
                 network_offers.extend(offer_details(searchable, "api_json"))
                 endpoints.add(endpoint)
+            if network_stock is None and candidate_matches_product(candidate, identity_ids, item.get("title")):
+                network_stock = network_product_stock(site.key, candidate, str(item.get("id") or "") or None)
     offers = [
         offer for offer in [*page_offer_details(page, body_text), *network_offers]
         if offer.get("type") != "other" and not re.search(r"free delivery", str(offer.get("text") or ""), re.I)
@@ -396,6 +679,13 @@ def enrich_product(session: Any, site: Site, item: dict[str, Any], pincode: str,
         title = discovered
     else:
         title = structured_name or discovered
+    rendered_stock = rendered_stock_status(body_text, title, structured_offers.get("availability"), buy_box_text(page))
+    if rendered_stock == "in_stock":
+        stock_status = "in_stock"
+    elif network_stock:
+        stock_status = network_stock
+    else:
+        stock_status = rendered_stock
     enriched = {
         **item,
         "title": title,
@@ -413,7 +703,7 @@ def enrich_product(session: Any, site: Site, item: dict[str, Any], pincode: str,
         "seller": seller,
         "rating": numeric(aggregate.get("ratingValue")),
         "reviewCount": int(numeric(aggregate.get("reviewCount") or aggregate.get("ratingCount")) or 0) or None,
-        "stockStatus": "out_of_stock" if delivery_status == "out_of_stock" else "in_stock" if site.key == "instamart" and re.search(r"\bADD\b", body_text) else normalize_stock_status(structured_offers.get("availability"), item.get("stockStatus") or "listed"),
+        "stockStatus": stock_status,
         "delivery": {"pincode": pincode, "location": location_query, "status": delivery_status},
         "offers": unique_offers[:100],
         "detailCheckedAt": datetime.now(timezone.utc).isoformat(),
@@ -745,11 +1035,13 @@ def location_action(pincode: str, location_query: str):
         body_text = page.locator("body").inner_text()
         area_name = location_query.split(",", 1)[0].strip()
         header = body_text[:800]
-        # A saved quick-commerce address already showing an ETA is the store
-        # that will deliver. Re-picking the area name selects a different store.
-        if area_name.casefold() in header.casefold() or (re.search(r"\b\d+\s*mins?\b", header, re.I) and "select location" not in header.casefold()):
+        # Product cards behind the location modal also say "4 MINS". That ETA
+        # is not a saved address while Instamart is still asking for one.
+        location_prompt = re.search(r"add your location|change your location|search for an area or address|select location", body_text[:5000], re.I)
+        saved_store = area_name.casefold() in header.casefold() or (re.search(r"\b\d+\s*mins?\b", header, re.I) and "select location" not in header.casefold())
+        if saved_store and not location_prompt:
             return
-        trigger_patterns = ["Select delivery location", "Select Location", "Enter location", "Choose location", "Set location", "Delivery location", "Delivery to"]
+        trigger_patterns = ["Add your location", "Select delivery location", "Select Location", "Enter location", "Choose location", "Set location", "Delivery location", "Delivery to"]
         for label in trigger_patterns:
             locator = page.get_by_text(label, exact=True)
             if not locator.count():
@@ -910,11 +1202,18 @@ def authenticated_location_action(site: Site, pincode: str, location_query: str,
         set_location(page)
         if site.key == "instamart":
             page.wait_for_timeout(1200)
+            confirm = page.get_by_text("Confirm Location", exact=False)
+            if confirm.count():
+                try:
+                    confirm.first.click(timeout=2500)
+                    page.wait_for_timeout(3000)
+                except Exception:
+                    pass
             if "/instamart" not in page.url:
                 page.goto(f"{site.origin}/instamart", wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(2500)
             current_body = page.locator("body").inner_text()
-            header_text = current_body[:1200]
+            header_text = current_body[:4000]
             if location_query.split(",", 1)[0].casefold() not in header_text.casefold():
                 try:
                     page.screenshot(path=str(ROOT / ".dealradar" / "instamart-location-debug.png"), full_page=False)

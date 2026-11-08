@@ -49,6 +49,40 @@ export function deriveSuperCoinPercentage(coinAmount: number | null, price: numb
 
 const productPricePattern = /"@type"\s*:\s*"Product"[\s\S]{0,8000}?"price"\s*:\s*"?(\d+(?:\.\d+)?)"?/i;
 const sellingPricePattern = /"ppd"\s*:\s*\{[^}]{0,240}?"finalPrice"\s*:\s*(\d+)/;
+const ogImagePatterns = [
+  /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
+  /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::secure_url)?["']/i,
+];
+const jsonLdImagePatterns = [
+  /"image"\s*:\s*"(https?:\/\/[^"]+|\/\/[^"]+)"/i,
+  /"image"\s*:\s*\{\s*[^}]{0,400}?"(?:url|contentUrl)"\s*:\s*"(https?:\/\/[^"]+|\/\/[^"]+)"/i,
+  /"image"\s*:\s*\[\s*"(https?:\/\/[^"]+|\/\/[^"]+)"/i,
+];
+const flipkartCdnImagePattern = /https?:\/\/rukminim\d+\.flixcart\.com\/image\/[^"'\\\s>]+/i;
+
+export function normalizeFlipkartImageUrl(value: string | null | undefined) {
+  if (!value) return null;
+  let text = value.trim().replaceAll('\\u002F', '/').replaceAll('\\/', '/');
+  if (text.startsWith('//')) text = `https:${text}`;
+  if (text.startsWith('http://')) text = `https://${text.slice('http://'.length)}`;
+  if (!text.startsWith('https://')) return null;
+  if (/nav-sprite|pixel|spacer|1x1|favicon|placeholder/i.test(text)) return null;
+  return text.slice(0, 2000);
+}
+
+export function readProductImageUrl(html: string) {
+  for (const pattern of ogImagePatterns) {
+    const match = html.match(pattern);
+    const image = normalizeFlipkartImageUrl(match?.[1]);
+    if (image) return image;
+  }
+  for (const pattern of jsonLdImagePatterns) {
+    const match = html.match(pattern);
+    const image = normalizeFlipkartImageUrl(match?.[1]);
+    if (image) return image;
+  }
+  return normalizeFlipkartImageUrl(html.match(flipkartCdnImagePattern)?.[0] ?? null);
+}
 
 export function readProductHtmlOffer(html: string) {
   const parsed = parseSuperCoinText(html);
@@ -61,6 +95,7 @@ export function readProductHtmlOffer(html: string) {
     coinAmount: parsed.coinAmount,
     bannerText: banner ? banner[0] : null,
     price: priceMatch ? Number(priceMatch[1]) : null,
+    imageUrl: readProductImageUrl(html),
   };
 }
 

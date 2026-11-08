@@ -15,3 +15,8 @@ coverage/
 .dealradar/
 __pycache__/
 *.pyc
+
+# Runtime / regenerated scan outputs — keep local, do not push
+data/flipkart-minutes-flipkart-verified.json
+data/flipkart-watch-targets.json
+data/gold-catalogue.json

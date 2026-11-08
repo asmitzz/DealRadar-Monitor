@@ -1,37 +1,229 @@
 #!/usr/bin/env python3
 """List pincodes where a Flipkart product can actually be delivered.
 
-Flipkart does not return a catalogue of in-stock pincodes. The product page
-answers one pincode per call on the same sellers endpoint the site uses when a
-shopper checks delivery. "In stock" here means the listing is available and at
-least one forward-delivery option is serviceable for that pincode.
+Two separate channels — do not mix their signals:
 
-Cookies, request headers and raw upstream bodies are never written to disk.
+1. Flipkart (sellers API)
+   - product-sellers for the pin (optional lat/long)
+   - deliverable only when sellers returns a serviceable listing
+   - sellers empty / NO_SERVICEABLE → Flipkart miss (may still be Minutes)
+
+2. Flipkart Minutes (QuickCommerceMap store pin + area)
+   - places file: data/flipkart-minutes-qcm-places.json
+   - Flipkart public address-suggestion APIs are gone (HTTP 410), so accuracy
+     comes from:
+       a) seeded Google/ArcGIS coords + Google Maps URL on each area
+       b) Flipkart-verified coords written after a real Minutes hit
+          (data/flipkart-minutes-flipkart-verified.json) — preferred next run
+   - for each area: location/update(pin + address + lat/lng) → page/fetch
+   - soft-miss pins get one quiet accuracy retry (SELECT_LOCATION flake)
+   - Minutes when Buy now / Buy at is present AND delivery is same-day
+     within 2 hours (e.g. "Delivery in 45 mins", "Faster delivery by … Today")
+   - every hit includes mapsUrl so the user can open the exact pin in Google Maps
+
+Transport: httpx.AsyncClient with connection pooling, bounded asyncio
+concurrency, and one persistent cookie session per concurrent Minutes worker
+(warm → location/update → page/fetch). On HTTP 429 the scanner pauses every
+worker using Retry-After (no IP rotation to bypass rate limits).
+
+Optional static egress proxy (not rotated on 429):
+
+  FLIPKART_HTTP_PROXIES=http://user:pass@host:port
+  FLIPKART_HTTP_PROXIES_FILE=.dealradar/flipkart-proxies.txt
+
+No result caching — every pin check is fresh against Flipkart.
+Verified coords are durable location truth (not scan-result cache).
+Cookies / raw bodies are never written to disk.
+
+Seed precise coords (optional Google key):
+
+  GOOGLE_MAPS_API_KEY=… python3 scripts/seed-qcm-google-coords.py
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import os
 import re
 import sys
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+import httpx
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PLACES = ROOT / "data" / "india-city-pincodes.json"
+DEFAULT_CENTROIDS = ROOT / "data" / "india-city-centroids.json"
 DEFAULT_OUTPUT = ROOT / ".dealradar" / "flipkart-pincode-stock.json"
+DEFAULT_PROXIES_FILE = ROOT / ".dealradar" / "flipkart-proxies.txt"
+VERIFIED_COORDS_PATH = ROOT / "data" / "flipkart-minutes-flipkart-verified.json"
+# Pins that get a free accuracy re-check after SELECT_LOCATION / bind flake.
+PRIORITY_RETRY_PINS = {"560076", "560078", "560068", "560029", "560095", "560113"}
 SELLERS_URL = "https://www.flipkart.com/api/3/page/dynamic/product-sellers"
+SERVICEABILITY_URL = "https://www.flipkart.com/api/3/product/serviceability"
+# 1.rome returns 406 for location/update; www keeps the session pin sticky.
+LOCATION_UPDATE_URL = "https://www.flipkart.com/api/4/location/update"
+PAGE_FETCH_URL = "https://www.flipkart.com/api/4/page/fetch"
+ARCGIS_GEOCODE_URL = (
+    "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/"
+    "findAddressCandidates"
+)
+OPEN_METEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
+NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+_NOMINATIM_LOCK = threading.Lock()
+_NOMINATIM_NEXT = 0.0
+NOMINATIM_MIN_INTERVAL = 1.05
+# Reject geocode hits farther than this from the city bias (degrees ≈ km/111).
+_GEOCODE_MAX_BIAS_KM = 45.0
+_PROXY_LOCK = threading.Lock()
+_PROXY_POOL: "ProxyPool | None" = None
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+MARKET_FLIPKART = "FLIPKART"
+MARKET_MINUTES = "HYPERLOCAL"
+
+
+class ProxyPool:
+    """Optional static proxy list (first URL used as shared egress — never rotated on 429)."""
+
+    def __init__(self, proxies: list[str]):
+        seen: set[str] = set()
+        unique: list[str] = []
+        for proxy in proxies:
+            value = proxy.strip()
+            if not value or value in seen:
+                continue
+            seen.add(value)
+            unique.append(value)
+        self._proxies = unique
+        self._index = 0
+        self._lock = threading.Lock()
+
+    def __bool__(self) -> bool:
+        return bool(self._proxies)
+
+    def __len__(self) -> int:
+        return len(self._proxies)
+
+    def next(self) -> str | None:
+        if not self._proxies:
+            return None
+        with self._lock:
+            proxy = self._proxies[self._index % len(self._proxies)]
+            self._index += 1
+            return proxy
+
+
+def _normalize_proxy_url(value: str) -> str | None:
+    raw = value.strip()
+    if not raw or raw.startswith("#"):
+        return None
+    if "://" not in raw:
+        raw = "http://" + raw
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https", "socks4", "socks5"} or not parsed.hostname:
+        return None
+    return raw
+
+
+def load_proxy_list(
+    env_value: str | None = None,
+    file_path: str | Path | None = None,
+) -> list[str]:
+    """Load proxy URLs from env (comma/newline separated) and/or a file."""
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: str) -> None:
+        proxy = _normalize_proxy_url(raw)
+        if not proxy or proxy in seen:
+            return
+        seen.add(proxy)
+        found.append(proxy)
+
+    text = env_value if env_value is not None else os.environ.get("FLIPKART_HTTP_PROXIES", "")
+    for part in re.split(r"[\s,;]+", text):
+        add(part)
+
+    path_value = file_path if file_path is not None else os.environ.get("FLIPKART_HTTP_PROXIES_FILE", "")
+    path = Path(path_value) if path_value else DEFAULT_PROXIES_FILE
+    if path_value or path.exists():
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                add(line)
+        except OSError:
+            pass
+    return found
+
+
+def get_proxy_pool(force_reload: bool = False) -> ProxyPool:
+    global _PROXY_POOL
+    with _PROXY_LOCK:
+        if _PROXY_POOL is None or force_reload:
+            _PROXY_POOL = ProxyPool(load_proxy_list())
+        return _PROXY_POOL
+
+
+def optional_proxy_url() -> str | None:
+    """Single static proxy for all clients. Never rotated to dodge 429s."""
+    pool = get_proxy_pool()
+    return pool.next() if pool else None
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """Seconds to wait from a Retry-After header (delay-seconds or HTTP-date)."""
+    if not value:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return float(text)
+    try:
+        when = parsedate_to_datetime(text)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+
+
+class RateGate:
+    """Global pause shared by all async workers when Flipkart returns 429."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._pause_until = 0.0
+        self.trips = 0
+
+    async def wait(self) -> None:
+        while True:
+            async with self._lock:
+                delay = self._pause_until - time.monotonic()
+            if delay <= 0:
+                return
+            print(f"rate-limited — pausing {delay:.1f}s (Retry-After)", file=sys.stderr, flush=True)
+            await asyncio.sleep(delay)
+
+    async def trip(self, retry_after: float | None, attempt: int = 0) -> None:
+        # Missing Retry-After → short backoff; never rotate egress to bypass.
+        fallback = min(12.0, 2.0 * (2 ** max(0, attempt)))
+        delay = fallback if retry_after is None else max(0.5, min(float(retry_after), 30.0))
+        async with self._lock:
+            self._pause_until = max(self._pause_until, time.monotonic() + delay)
+            self.trips += 1
 
 
 def _valid_pid(value: str | None) -> str | None:
@@ -92,17 +284,596 @@ def resolve_product_pid(page_url: str, timeout: float = 25) -> str:
     return pid
 
 
-def load_places(path: Path) -> list[dict[str, str]]:
+# QuickCommerceMap / common spellings → keys in india-city-centroids.json
+PLACE_CENTROID_ALIASES = {
+    "Gurgaon": "Gurugram",
+    "Bangalore": "Bengaluru",
+    "Bengaluru": "Bengaluru",
+    "Bombay": "Mumbai",
+    "Calcutta": "Kolkata",
+    "Madras": "Chennai",
+    "Trivandrum": "Thiruvananthapuram",
+    "Thiruvananthapuram": "Thiruvananthapuram",
+    "Pondicherry": "Puducherry",
+    "Vasai-Virar": "Mumbai",
+    "Navi Mumbai": "Navi Mumbai",
+    "Chhatrapati Sambhajinagar": "Aurangabad",
+}
+
+
+def load_centroids(path: Path = DEFAULT_CENTROIDS) -> dict[str, tuple[float, float]]:
+    if not path.exists():
+        return {}
     payload = json.loads(path.read_text(encoding="utf-8"))
-    places: list[dict[str, str]] = []
+    out: dict[str, tuple[float, float]] = {}
+    for place, pair in payload.items():
+        if isinstance(pair, (list, tuple)) and len(pair) == 2:
+            try:
+                out[str(place)] = (float(pair[0]), float(pair[1]))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def centroid_for_place(place: str, centroids: dict[str, tuple[float, float]]) -> tuple[float, float] | None:
+    if not place:
+        return None
+    if place in centroids:
+        return centroids[place]
+    alias = PLACE_CENTROID_ALIASES.get(place)
+    if alias and alias in centroids:
+        return centroids[alias]
+    # case-insensitive fallback
+    lowered = {key.casefold(): value for key, value in centroids.items()}
+    hit = lowered.get(place.casefold())
+    if hit:
+        return hit
+    if alias:
+        return lowered.get(alias.casefold())
+    return None
+
+
+def load_places(path: Path) -> list[dict[str, Any]]:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    centroids = load_centroids()
+    places: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in payload:
         pincode = str(item["pincode"]).strip()
         if len(pincode) != 6 or not pincode.isdigit() or pincode in seen:
             continue
         seen.add(pincode)
-        places.append({"pincode": pincode, "place": str(item.get("place") or "").strip()})
+        place = str(item.get("place") or "").strip()
+        row: dict[str, Any] = {"pincode": pincode, "place": place}
+        lat = item.get("latitude")
+        lng = item.get("longitude")
+        if lat is None or lng is None:
+            pair = centroid_for_place(place, centroids)
+            if pair:
+                lat, lng = pair
+        if lat is not None and lng is not None:
+            try:
+                row["latitude"] = float(lat)
+                row["longitude"] = float(lng)
+            except (TypeError, ValueError):
+                pass
+        address = str(item.get("addressLine") or "").strip()
+        if address:
+            row["addressLine"] = address
+        elif place:
+            row["addressLine"] = place
+        state = str(item.get("state") or "").strip()
+        if state:
+            row["state"] = state
+        source = str(item.get("source") or "").strip()
+        if source:
+            row["source"] = source
+        raw_areas = item.get("areas")
+        if isinstance(raw_areas, list):
+            areas: list[Any] = []
+            for area in raw_areas:
+                if isinstance(area, str) and area.strip():
+                    areas.append(area.strip())
+                elif isinstance(area, dict):
+                    name = str(area.get("name") or "").strip()
+                    if not name:
+                        continue
+                    entry: dict[str, Any] = {"name": name}
+                    try:
+                        if area.get("latitude") is not None and area.get("longitude") is not None:
+                            entry["latitude"] = float(area["latitude"])
+                            entry["longitude"] = float(area["longitude"])
+                    except (TypeError, ValueError):
+                        pass
+                    formatted = str(area.get("formattedAddress") or "").strip()
+                    if formatted:
+                        entry["formattedAddress"] = formatted
+                    maps = str(area.get("mapsUrl") or "").strip()
+                    if maps:
+                        entry["mapsUrl"] = maps
+                    elif entry.get("latitude") is not None and entry.get("longitude") is not None:
+                        entry["mapsUrl"] = maps_url(
+                            float(entry["latitude"]),
+                            float(entry["longitude"]),
+                            formatted or name,
+                        )
+                    source = str(area.get("coordSource") or "").strip()
+                    if source:
+                        entry["coordSource"] = source
+                    areas.append(entry)
+            if areas:
+                row["areas"] = areas
+        places.append(row)
     return places
+
+
+def area_names(place: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for area in place.get("areas") or []:
+        name = area if isinstance(area, str) else str((area or {}).get("name") or "")
+        name = name.strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    city = str(place.get("place") or "").strip()
+    if city and city not in seen:
+        names.append(city)
+    return names
+
+
+def _geocode_queries(area: str, pincode: str, city: str) -> list[str]:
+    """Build a short list of locality queries (most specific first)."""
+    area = area.strip()
+    city_alias = {
+        "bangalore": "Bengaluru",
+        "bengaluru": "Bengaluru",
+        "bombay": "Mumbai",
+        "madras": "Chennai",
+        "calcutta": "Kolkata",
+        "gurgaon": "Gurugram",
+    }.get(city.strip().casefold(), city.strip())
+    short = re.sub(r"\b(BDA Layout|Layout|Stage|Phase|Sector)\b", " ", area, flags=re.I)
+    short = re.sub(r"\s+", " ", short).strip(" ,")
+    queries: list[str] = []
+    for candidate in (
+        f"{area}, {city_alias}, {pincode}, India",
+        f"{short}, {city_alias}, India" if short and short.casefold() != area.casefold() else "",
+        f"{area}, {city_alias}, India",
+        f"{short}, {pincode}, India" if short else "",
+        area,
+    ):
+        cleaned = re.sub(r"\s+", " ", candidate).strip(" ,")
+        if len(cleaned) < 3:
+            continue
+        if cleaned.casefold() in {q.casefold() for q in queries}:
+            continue
+        queries.append(cleaned)
+    return queries[:3]
+
+
+def _km_between(a_lat: float, a_lng: float, b_lat: float, b_lng: float) -> float:
+    return ((a_lat - b_lat) ** 2 + (a_lng - b_lng) ** 2) ** 0.5 * 111.0
+
+
+def _pick_near_bias(
+    candidates: list[tuple[float, float]],
+    bias: tuple[float, float] | None,
+) -> tuple[float, float] | None:
+    if not candidates:
+        return None
+    if bias is None:
+        return candidates[0]
+    ranked = sorted(
+        candidates,
+        key=lambda pair: _km_between(pair[0], pair[1], bias[0], bias[1]),
+    )
+    best = ranked[0]
+    if _km_between(best[0], best[1], bias[0], bias[1]) > _GEOCODE_MAX_BIAS_KM:
+        return None
+    return best
+
+
+def _http_json(url: str, timeout: float) -> Any | None:
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8", "replace"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+
+
+def _geocode_arcgis(query: str, timeout: float) -> list[tuple[float, float]]:
+    url = (
+        ARCGIS_GEOCODE_URL
+        + "?"
+        + urllib.parse.urlencode(
+            {
+                "SingleLine": query,
+                "f": "json",
+                "maxLocations": 3,
+                "countryCode": "IND",
+                "outFields": "none",
+            }
+        )
+    )
+    payload = _http_json(url, timeout)
+    if not isinstance(payload, dict):
+        return []
+    out: list[tuple[float, float]] = []
+    for row in payload.get("candidates") or []:
+        if not isinstance(row, dict):
+            continue
+        loc = row.get("location")
+        if not isinstance(loc, dict):
+            continue
+        try:
+            lat = float(loc["y"])
+            lng = float(loc["x"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.append((lat, lng))
+    return out
+
+
+def _geocode_open_meteo(query: str, timeout: float) -> list[tuple[float, float]]:
+    # Open-Meteo indexes short place names better than full "area, city, pin" strings.
+    name = query.split(",")[0].strip() or query
+    url = (
+        OPEN_METEO_URL
+        + "?"
+        + urllib.parse.urlencode({"name": name, "count": 5, "language": "en"})
+    )
+    payload = _http_json(url, timeout)
+    if not isinstance(payload, dict):
+        return []
+    out: list[tuple[float, float]] = []
+    for row in payload.get("results") or []:
+        if not isinstance(row, dict) or str(row.get("country_code") or "").upper() != "IN":
+            continue
+        try:
+            out.append((float(row["latitude"]), float(row["longitude"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _geocode_nominatim(query: str, timeout: float) -> list[tuple[float, float]]:
+    global _NOMINATIM_NEXT
+    with _NOMINATIM_LOCK:
+        wait = _NOMINATIM_NEXT - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _NOMINATIM_NEXT = time.monotonic() + NOMINATIM_MIN_INTERVAL
+    url = (
+        NOMINATIM_URL
+        + "?"
+        + urllib.parse.urlencode(
+            {"q": query, "format": "json", "limit": 3, "countrycodes": "in"}
+        )
+    )
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as error:
+        if error.code == 429:
+            with _NOMINATIM_LOCK:
+                _NOMINATIM_NEXT = max(_NOMINATIM_NEXT, time.monotonic() + 2.0)
+            _trace("    geocode nominatim 429 — backing off")
+        return []
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        return []
+    if not isinstance(payload, list):
+        return []
+    out: list[tuple[float, float]] = []
+    for row in payload:
+        if not isinstance(row, dict):
+            continue
+        try:
+            out.append((float(row["lat"]), float(row["lon"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def geocode_area(
+    area: str,
+    pincode: str,
+    city: str = "",
+    state: str = "",
+    timeout: float = 6,
+    bias_lat: float | None = None,
+    bias_lng: float | None = None,
+) -> tuple[float, float] | None:
+    """Resolve an area to lat/long. ArcGIS first (fast), then Open-Meteo, Nominatim last.
+
+    No memo / disk cache — callers should prefer seeded coords in the places file.
+    """
+    del state  # reserved for future admin filtering
+    bias: tuple[float, float] | None = None
+    if bias_lat is not None and bias_lng is not None:
+        try:
+            bias = (float(bias_lat), float(bias_lng))
+        except (TypeError, ValueError):
+            bias = None
+
+    providers = (
+        ("arcgis", _geocode_arcgis),
+        ("open-meteo", _geocode_open_meteo),
+        ("nominatim", _geocode_nominatim),
+    )
+    for query in _geocode_queries(area, pincode, city):
+        _trace(f"    geocode ? {query}")
+        for provider, fetch in providers:
+            try:
+                candidates = fetch(query, timeout)
+            except Exception as error:  # noqa: BLE001 — keep scan moving
+                _trace(f"    geocode {provider} miss ({type(error).__name__}): {query}")
+                continue
+            if not candidates:
+                continue
+            picked = _pick_near_bias(candidates, bias)
+            if picked is None:
+                _trace(f"    geocode {provider} too far from city bias: {query}")
+                continue
+            lat, lng = picked
+            _trace(f"    geocode ok ({provider}) {area} → {lat:.4f},{lng:.4f}")
+            return lat, lng
+    return None
+
+
+MAX_AREAS_PER_PIN = 3
+
+
+def maps_url(lat: float, lng: float, address: str = "") -> str:
+    """Google Maps pin for the exact lat/lng (not an area-name search).
+
+    address is ignored for the URL — area queries like "Balewadi, Pune" zoom to
+    a locality, not the store coordinate Flipkart was bound to.
+    """
+    del address  # kept for call-site compatibility
+    return f"https://www.google.com/maps?q={lat:.6f},{lng:.6f}"
+
+
+def verified_coord_key(pincode: str, area_name: str) -> str:
+    return f"{pincode.strip()}|{area_name.strip().casefold()}"
+
+
+def load_verified_coords(path: Path = VERIFIED_COORDS_PATH) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def save_verified_coords(data: dict[str, Any], path: Path = VERIFIED_COORDS_PATH) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def is_minutes_hit(row: dict[str, Any]) -> bool:
+    if row.get("status") != "deliverable":
+        return False
+    channel = str(row.get("channel") or "").casefold()
+    if channel == "flipkart":
+        return False
+    if row.get("shipment") == "minutes":
+        return True
+    return "minutes" in channel
+
+
+def remember_flipkart_verified_hit(row: dict[str, Any], path: Path = VERIFIED_COORDS_PATH) -> None:
+    """Persist lat/lng that Flipkart actually accepted for a Minutes hit."""
+    if not is_minutes_hit(row):
+        return
+    area = str(row.get("area") or "").strip()
+    pincode = str(row.get("pincode") or "").strip()
+    lat, lng = row.get("latitude"), row.get("longitude")
+    if not area or len(pincode) != 6 or lat is None or lng is None:
+        return
+    try:
+        lat_f = float(lat)
+        lng_f = float(lng)
+    except (TypeError, ValueError):
+        return
+    address = str(row.get("address") or area)
+    data = load_verified_coords(path)
+    data[verified_coord_key(pincode, area)] = {
+        "pincode": pincode,
+        "name": area,
+        "address": address,
+        "latitude": lat_f,
+        "longitude": lng_f,
+        "mapsUrl": maps_url(lat_f, lng_f, address),
+        "coordSource": "flipkart-verified",
+        "verifiedAt": datetime.now(timezone.utc).isoformat(),
+        "delivery": row.get("delivery"),
+    }
+    save_verified_coords(data, path)
+
+
+def apply_verified_coords_to_places(
+    places: list[dict[str, Any]],
+    path: Path = VERIFIED_COORDS_PATH,
+) -> list[dict[str, Any]]:
+    """Overlay Flipkart-verified lat/lng onto QCM areas (preferred next scan)."""
+    verified = load_verified_coords(path)
+    if not verified:
+        return places
+    out: list[dict[str, Any]] = []
+    for place in places:
+        row = dict(place)
+        pin = str(row.get("pincode") or "")
+        areas_out: list[Any] = []
+        for area in row.get("areas") or []:
+            if isinstance(area, dict):
+                item = dict(area)
+                name = str(item.get("name") or "").strip()
+            else:
+                name = str(area or "").strip()
+                item = {"name": name}
+            hit = verified.get(verified_coord_key(pin, name)) if name else None
+            if isinstance(hit, dict) and hit.get("latitude") is not None and hit.get("longitude") is not None:
+                try:
+                    item["latitude"] = float(hit["latitude"])
+                    item["longitude"] = float(hit["longitude"])
+                    item["coordSource"] = "flipkart-verified"
+                    if hit.get("address"):
+                        item["formattedAddress"] = str(hit["address"])
+                    item["mapsUrl"] = str(
+                        hit.get("mapsUrl")
+                        or maps_url(item["latitude"], item["longitude"], str(hit.get("address") or name))
+                    )
+                except (TypeError, ValueError):
+                    pass
+            areas_out.append(item)
+        row["areas"] = areas_out
+        out.append(row)
+    return out
+
+# QCM / postal junk that is not a real locality — Flipkart's picker maps these
+# elsewhere (e.g. "Bengaluru Central City Corporation" → Jayanagar).
+_AREA_NAME_SKIP = re.compile(
+    r"city\s*corporation|municipal\s*corporation|\bcmc\b|\bmc\b|nagar\s*nigam|"
+    r"^\s*india\s*$|^\s*unknown\s*$",
+    re.I,
+)
+
+
+def usable_area_name(name: str) -> bool:
+    cleaned = name.strip()
+    if len(cleaned) < 3:
+        return False
+    return not _AREA_NAME_SKIP.search(cleaned)
+
+
+def _area_sort_key(area: Any) -> tuple[int, int, str]:
+    """Prefer Flipkart-verified, then Google/ArcGIS-seeded areas."""
+    if not isinstance(area, dict):
+        return (2, 1, str(area or "").casefold())
+    source = str(area.get("coordSource") or "").casefold()
+    if source == "flipkart-verified":
+        rank = 0
+    elif source in {"google", "arcgis"} or (
+        area.get("latitude") is not None and area.get("longitude") is not None
+    ):
+        rank = 1
+    else:
+        rank = 2
+    has_maps = 0 if area.get("mapsUrl") else 1
+    return (rank, has_maps, str(area.get("name") or "").casefold())
+
+
+def area_points(place: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build concrete lat/long points to try for Minutes under one pin.
+
+    Prefer Flipkart-verified coords, then Google/ArcGIS seeds. Never fall back to
+    the city centroid — Minutes is hyperlocal, and a downtown centroid produces
+    false BUY_NOW hits that do not match Flipkart's address-picker result.
+    """
+    pincode = str(place.get("pincode") or "")
+    city = str(place.get("place") or "")
+    state = str(place.get("state") or "")
+    points: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    areas = sorted(list(place.get("areas") or []), key=_area_sort_key)
+
+    for area in areas:
+        if isinstance(area, dict):
+            name = str(area.get("name") or "").strip()
+            lat, lng = area.get("latitude"), area.get("longitude")
+            formatted = str(area.get("formattedAddress") or "").strip()
+            existing_maps = str(area.get("mapsUrl") or "").strip()
+            coord_source = str(area.get("coordSource") or "").strip()
+        else:
+            name = str(area).strip()
+            lat = lng = None
+            formatted = ""
+            existing_maps = ""
+            coord_source = ""
+        if not name or name.lower() in seen or not usable_area_name(name):
+            continue
+        seen.add(name.lower())
+        address = formatted or f"{name}, {city}, {state}".replace(" ,", ",").strip(", ") or name
+        try:
+            if lat is not None and lng is not None:
+                lat_f = float(lat)
+                lng_f = float(lng)
+                points.append(
+                    {
+                        "name": name,
+                        "addressLine": address,
+                        "latitude": lat_f,
+                        "longitude": lng_f,
+                        "mapsUrl": existing_maps or maps_url(lat_f, lng_f, address),
+                        "coordSource": coord_source or "seeded",
+                    }
+                )
+                if len(points) >= MAX_AREAS_PER_PIN:
+                    break
+                continue
+        except (TypeError, ValueError):
+            pass
+        bias_lat = place.get("latitude")
+        bias_lng = place.get("longitude")
+        try:
+            bias_lat_f = float(bias_lat) if bias_lat is not None else None
+            bias_lng_f = float(bias_lng) if bias_lng is not None else None
+        except (TypeError, ValueError):
+            bias_lat_f = bias_lng_f = None
+        geo = geocode_area(
+            name,
+            pincode,
+            city,
+            state,
+            bias_lat=bias_lat_f,
+            bias_lng=bias_lng_f,
+        )
+        if geo:
+            points.append(
+                {
+                    "name": name,
+                    "addressLine": address,
+                    "latitude": geo[0],
+                    "longitude": geo[1],
+                    "mapsUrl": maps_url(geo[0], geo[1], address),
+                    "coordSource": "runtime-geocode",
+                }
+            )
+        if len(points) >= MAX_AREAS_PER_PIN:
+            break
+
+    return points
+
+
+def location_body_for_place(place: dict[str, Any]) -> dict[str, Any] | None:
+    lat = place.get("latitude")
+    lng = place.get("longitude")
+    pincode = str(place.get("pincode") or "").strip()
+    if lat is None or lng is None or len(pincode) != 6:
+        return None
+    city = str(place.get("place") or "India").strip() or "India"
+    return {
+        "geoLocation": {"latitude": float(lat), "longitude": float(lng)},
+        "addressInfo": {
+            "addressLine1": str(place.get("addressLine") or city),
+            "city": city,
+            "state": str(place.get("state") or ""),
+            "pincode": pincode,
+        },
+        "redirectionUrl": "",
+        "marketplace": MARKET_FLIPKART,
+    }
 
 
 def pins_for_prefix(prefix: str) -> list[dict[str, str]]:
@@ -138,6 +909,18 @@ def _seller_rows(response: dict[str, Any]) -> list[dict[str, Any]]:
             if isinstance(value, dict) and isinstance(value.get("npsListing"), dict):
                 rows.append(value)
     return rows
+
+
+def _pincode_widget(response: dict[str, Any]) -> dict[str, Any] | None:
+    data = response.get("data")
+    if not isinstance(data, dict):
+        return None
+    widget = data.get("product_pincode_1")
+    entries = widget.get("data") if isinstance(widget, dict) else None
+    if not isinstance(entries, list) or not entries or not isinstance(entries[0], dict):
+        return None
+    value = entries[0].get("value")
+    return value if isinstance(value, dict) else None
 
 
 def interpret_sellers_payload(payload: dict[str, Any], pincode: str, place: str = "") -> dict[str, Any]:
@@ -187,6 +970,30 @@ def interpret_sellers_payload(payload: dict[str, Any], pincode: str, place: str 
             if isinstance(reason, str) and reason not in reasons:
                 reasons.append(reason)
 
+    pincode_status = _pincode_widget(response)
+    if pincode_status:
+        if not place and isinstance(pincode_status.get("city"), str):
+            place = pincode_status["city"]
+        error_code = pincode_status.get("errorCode")
+        error_message = pincode_status.get("errorMessage")
+        if isinstance(error_code, str) and error_code and error_code not in reasons:
+            reasons.append(error_code)
+        if isinstance(error_message, str) and error_message.strip() and not delivery:
+            delivery.append(error_message.strip())
+        # An accepted pincode widget has no error. Empty serviceability
+        # options must not hide that, and an explicit seller error must not
+        # be overridden by a generic tracking flag.
+        if not error_code:
+            serviceable = True
+        elif not any(
+            isinstance(option, dict)
+            and isinstance(option.get("isServiceable"), dict)
+            and option["isServiceable"].get("value") is True
+            for value in _seller_rows(response)
+            for option in ((value.get("npsListing") or {}).get("promise") or {}).get("serviceabilityOptions") or []
+        ):
+            serviceable = False
+
     price = final_price.get("value")
     if not isinstance(price, int):
         price = pricing.get("fsp") if isinstance(pricing.get("fsp"), int) else None
@@ -196,6 +1003,7 @@ def interpret_sellers_payload(payload: dict[str, Any], pincode: str, place: str 
         "place": place,
         "status": "deliverable" if serviceable else "not_deliverable",
         "serviceable": serviceable,
+        "channel": "flipkart",
         "availability": availability,
         "maxQuantity": max_quantity,
         "delivery": delivery[0] if delivery else None,
@@ -209,67 +1017,1242 @@ def interpret_sellers_payload(payload: dict[str, Any], pincode: str, place: str 
     }
 
 
-def fetch_pincode(pid: str, lid: str | None, pincode: str, place: str = "", timeout: float = 25, attempts: int = 3) -> dict[str, Any]:
-    context: dict[str, str] = {"productId": pid}
-    if lid:
-        context["listingId"] = lid
-    body = json.dumps({"requestContext": context, "locationContext": {"pincode": pincode}}).encode()
+def interpret_product_serviceability(
+    payload: dict[str, Any],
+    pid: str,
+    pincode: str,
+    place: str = "",
+    channel: str = "flipkart",
+) -> dict[str, Any]:
+    response = payload.get("RESPONSE") if isinstance(payload, dict) else None
+    if not isinstance(response, dict):
+        return {
+            "pincode": pincode,
+            "place": place,
+            "status": "error",
+            "serviceable": False,
+            "channel": channel,
+            "error": "serviceability response had no RESPONSE object",
+        }
+    product = response.get(pid)
+    if not isinstance(product, dict):
+        return {
+            "pincode": pincode,
+            "place": place,
+            "status": "not_deliverable",
+            "serviceable": False,
+            "channel": channel,
+            "availability": None,
+            "delivery": None,
+            "seller": None,
+            "listingId": None,
+            "title": None,
+            "price": None,
+            "mrp": None,
+            "reasons": ["NO_LISTING"],
+        }
+    summary = product.get("listingSummary") if isinstance(product.get("listingSummary"), dict) else {}
+    titles = product.get("titles") if isinstance(product.get("titles"), dict) else {}
+    pricing = summary.get("pricing") if isinstance(summary.get("pricing"), dict) else {}
+    final_price = pricing.get("finalPrice") if isinstance(pricing.get("finalPrice"), dict) else {}
+    seller_info = summary.get("sellerInfo") if isinstance(summary.get("sellerInfo"), dict) else {}
+    available = summary.get("available") is True or summary.get("isAvailable") is True
+    serviceable = summary.get("serviceable") is True or summary.get("isServiceable") is True
+    # A buyable listing for this pin needs both: in stock and serviceable to the pin.
+    # Available alone matches the always-on Add to cart payload and must not win.
+    can_buy = bool(summary) and available and serviceable
+    price = final_price.get("value") if isinstance(final_price.get("value"), int) else None
+    reasons: list[str] = []
+    if summary and not available:
+        reasons.append("UNAVAILABLE")
+    if summary and available and not serviceable:
+        reasons.append("NOT_SERVICEABLE")
+    if not summary:
+        reasons.append("NO_LISTING")
+    delivery = None
+    if can_buy:
+        delivery = "Flipkart Minutes" if channel == "minutes" else "Available for delivery"
+    return {
+        "pincode": pincode,
+        "place": place,
+        "status": "deliverable" if can_buy else "not_deliverable",
+        "serviceable": can_buy,
+        "channel": channel,
+        "availability": "AVAILABLE" if available else ("UNAVAILABLE" if summary else None),
+        "delivery": delivery,
+        "shipment": "minutes" if channel == "minutes" and can_buy else None,
+        "reasons": reasons,
+        "seller": seller_info.get("name") if isinstance(seller_info.get("name"), str) else None,
+        "listingId": summary.get("listingId") if isinstance(summary.get("listingId"), str) else None,
+        "title": titles.get("title") if isinstance(titles.get("title"), str) else None,
+        "price": price,
+        "mrp": None,
+    }
+
+
+def merge_pincode_results(rows: list[dict[str, Any]], pincode: str, place: str = "") -> dict[str, Any]:
+    usable = [row for row in rows if isinstance(row, dict)]
+    if not usable:
+        return {
+            "pincode": pincode,
+            "place": place,
+            "status": "error",
+            "serviceable": False,
+            "channel": None,
+            "error": "no channel responses",
+        }
+
+    # Sticky CTA decides deliverability for every pin. Other rows only enrich metadata.
+    cta_rows = [row for row in usable if isinstance(row.get("actionTypes"), list)]
+    decision_rows = cta_rows or usable
+    errors = [row for row in decision_rows if row.get("status") == "error"]
+    hits = [row for row in decision_rows if row.get("status") == "deliverable"]
+    rich_pool = usable
+
+    if not hits:
+        sample = next((row for row in decision_rows if row.get("status") != "error"), None)
+        if sample is None:
+            sample = errors[0] if errors else usable[0]
+        rich = next(
+            (row for row in rich_pool if row.get("title") or row.get("seller") or row.get("price") is not None),
+            sample,
+        )
+        out = dict(sample)
+        out["pincode"] = pincode
+        out["place"] = place or sample.get("place") or ""
+        out["channelsChecked"] = sorted({str(row.get("channel") or "") for row in usable if row.get("channel")})
+        out["seller"] = rich.get("seller") or out.get("seller")
+        out["listingId"] = rich.get("listingId") or out.get("listingId")
+        out["title"] = rich.get("title") or out.get("title")
+        out["price"] = rich.get("price") if rich.get("price") is not None else out.get("price")
+        out["mrp"] = rich.get("mrp") if rich.get("mrp") is not None else out.get("mrp")
+        if errors and sample.get("status") == "error":
+            out["error"] = sample.get("error") or "request failed"
+        return out
+
+    channels: list[str] = []
+    for row in hits:
+        channel = row.get("channel")
+        if isinstance(channel, str) and channel and channel not in channels:
+            channels.append(channel)
+    preferred = next((row for row in hits if row.get("channel") == "minutes"), hits[0])
+    rich = next(
+        (row for row in rich_pool if row.get("title") or row.get("seller") or row.get("price") is not None),
+        preferred,
+    )
+    delivery_bits = []
+    for row in hits:
+        text = row.get("delivery")
+        if isinstance(text, str) and text.strip() and text not in delivery_bits:
+            delivery_bits.append(text.strip())
+        elif row.get("channel") == "minutes" and "Flipkart Minutes" not in delivery_bits:
+            delivery_bits.append("Flipkart Minutes")
+    channel_label = "+".join(channels) if len(channels) > 1 else (channels[0] if channels else preferred.get("channel"))
+    maps = preferred.get("mapsUrl")
+    if not maps and preferred.get("latitude") is not None and preferred.get("longitude") is not None:
+        try:
+            maps = maps_url(
+                float(preferred["latitude"]),
+                float(preferred["longitude"]),
+                str(preferred.get("address") or preferred.get("area") or ""),
+            )
+        except (TypeError, ValueError):
+            maps = None
+    return {
+        "pincode": pincode,
+        "place": place or preferred.get("place") or "",
+        "area": preferred.get("area"),
+        "address": preferred.get("address"),
+        "latitude": preferred.get("latitude"),
+        "longitude": preferred.get("longitude"),
+        "mapsUrl": maps,
+        "coordSource": preferred.get("coordSource"),
+        "areasChecked": preferred.get("areasChecked"),
+        "status": "deliverable",
+        "serviceable": True,
+        "channel": channel_label,
+        "channelsChecked": sorted({str(row.get("channel") or "") for row in usable if row.get("channel")}),
+        "availability": preferred.get("availability") or rich.get("availability"),
+        "maxQuantity": preferred.get("maxQuantity") if preferred.get("maxQuantity") is not None else rich.get("maxQuantity"),
+        "delivery": " · ".join(delivery_bits) if delivery_bits else preferred.get("delivery"),
+        "shipment": preferred.get("shipment") or rich.get("shipment"),
+        "reasons": preferred.get("reasons") or [],
+        "seller": rich.get("seller") or preferred.get("seller"),
+        "listingId": rich.get("listingId") or preferred.get("listingId"),
+        "title": rich.get("title") or preferred.get("title"),
+        "price": rich.get("price") if rich.get("price") is not None else preferred.get("price"),
+        "mrp": rich.get("mrp") if rich.get("mrp") is not None else preferred.get("mrp"),
+        "actionTypes": preferred.get("actionTypes"),
+    }
+
+
+def interpret_action_buttons(
+    payload: dict[str, Any],
+    pincode: str,
+    place: str = "",
+    channel: str = "flipkart",
+) -> dict[str, Any]:
+    """Legacy CTA reader kept for tests; Flipkart channel uses sellers, Minutes uses interpret_minutes_page."""
+    raw = json.dumps(payload)
+    types = set(re.findall(r'"productActionButtonType"\s*:\s*"([^"]+)"', raw))
+    has_change = "CHANGE_ADDRESS" in types
+    has_buy_now = "BUY_NOW" in types
+    empty = {
+        "pincode": pincode,
+        "place": place,
+        "channel": channel,
+        "actionTypes": sorted(types),
+        "seller": None,
+        "listingId": None,
+        "title": None,
+        "price": None,
+        "mrp": None,
+    }
+    if has_change:
+        return {
+            **empty,
+            "status": "not_deliverable",
+            "serviceable": False,
+            "availability": "AVAILABLE" if "CART_ADD" in types else None,
+            "delivery": None,
+            "reasons": ["CHANGE_ADDRESS"],
+        }
+    if channel == "minutes":
+        return interpret_minutes_page(payload, pincode, place)
+    if has_buy_now:
+        delivery = "Delivery by Today" if ("by Today" in raw or "Today," in raw) else "Available for delivery"
+        return {
+            **empty,
+            "status": "deliverable",
+            "serviceable": True,
+            "availability": "AVAILABLE",
+            "delivery": delivery,
+            "shipment": None,
+            "reasons": [],
+            "seller": "XONIGHT E-Commerce" if "XONIGHT" in raw else None,
+        }
+    return {
+        **empty,
+        "status": "not_deliverable",
+        "serviceable": False,
+        "availability": None,
+        "delivery": None,
+        "reasons": ["NO_BUY_CTA"],
+    }
+
+
+def _parse_clock_token(token: str) -> tuple[int, int] | None:
+    match = re.match(r"^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)$", token.strip(), re.I)
+    if not match:
+        return None
+    hour = int(match.group(1))
+    minute = int(match.group(2) or 0)
+    ampm = match.group(3).upper()
+    if hour == 12:
+        hour = 0
+    if ampm == "PM":
+        hour += 12
+    if hour > 23 or minute > 59:
+        return None
+    return hour, minute
+
+
+def _india_now() -> datetime:
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("Asia/Kolkata"))
+    except Exception:
+        return datetime.now().astimezone()
+
+
+def minutes_promise_from_text(text: str, now: datetime | None = None) -> str | None:
+    """Return a Minutes delivery label when the promise is same-day and within 2 hours."""
+    if not text:
+        return None
+    cleaned = re.sub(r"\\n", " ", text)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    now = now or _india_now()
+
+    relative = re.search(
+        r"(?:delivery\s+in|in)\s+(\d+)\s*(minutes?|mins?|hours?|hrs?)",
+        cleaned,
+        re.I,
+    )
+    if relative:
+        amount = int(relative.group(1))
+        unit = relative.group(2).lower()
+        minutes = amount if unit.startswith("m") else amount * 60
+        if 0 < minutes <= 120:
+            return f"Delivery in {amount} {relative.group(2)}"
+
+    def within_two_hours(clock: tuple[int, int]) -> bool:
+        target = now.replace(hour=clock[0], minute=clock[1], second=0, microsecond=0)
+        delta_min = (target - now).total_seconds() / 60
+        # Allow a little past-due slack around midnight cutovers.
+        return -45 <= delta_min <= 120
+
+    faster = re.search(
+        r"faster delivery by\s+(\d{1,2}(?::\d{2})?\s*(?:AM|PM))\s*today",
+        cleaned,
+        re.I,
+    )
+    if faster:
+        clock = _parse_clock_token(faster.group(1))
+        if clock and within_two_hours(clock):
+            return f"Faster delivery by {faster.group(1).upper()} Today"
+
+    today = re.search(
+        r"by\s+today,?\s*(\d{1,2}(?::\d{2})?\s*(?:AM|PM))",
+        cleaned,
+        re.I,
+    )
+    if today:
+        clock = _parse_clock_token(today.group(1))
+        if clock and within_two_hours(clock):
+            return f"by Today, {today.group(1).upper()}"
+
+    # "Delivery by 2 AM" / "by 2 AM" on the same calendar day (Flipkart Minutes copy varies).
+    by_clock = re.search(
+        r"(?:delivery\s+)?by\s+(\d{1,2}(?::\d{2})?\s*(?:AM|PM))\b(?!\s*\d)",
+        cleaned,
+        re.I,
+    )
+    if by_clock and re.search(r"\btoday\b|\bminutes?\b|faster delivery", cleaned, re.I):
+        clock = _parse_clock_token(by_clock.group(1))
+        if clock and within_two_hours(clock):
+            return f"by {by_clock.group(1).upper()}"
+
+    if re.search(r"\b(?:flipkart\s+)?minutes\b", cleaned, re.I) and re.search(r"\btoday\b", cleaned, re.I):
+        if re.search(r"\b(?:minutes?|mins?|hour|hr|\d+\s*AM|\d+\s*PM)\b", cleaned, re.I):
+            return cleaned[:80]
+    return None
+
+
+def minutes_delivery_widget_present(raw: str) -> bool:
+    """True when page/fetch includes the Minutes SLA widget stubs."""
+    if "minutes_delivery_sla" in raw:
+        return True
+    if "default_fk_pp_delivery_widget_minutes_delivery" in raw:
+        return True
+    if "TruckIconMoped" in raw and '"text": "Delivery in"' in raw:
+        return True
+    return bool(re.search(r'"theme"\s*:\s*"Minutes"', raw))
+
+
+def minutes_express_signal(raw: str) -> bool:
+    """True when Flipkart marks the listing as express/Minutes-capable for this pin.
+
+    Informational only — ExpressIconBold + Minutes widget stubs appear even when
+    the UI shows Not deliverable / Select delivery location, so they must NOT be
+    enough on their own to count as a hit.
+    """
+    return "ExpressIconBold" in raw and minutes_delivery_widget_present(raw)
+
+
+def interpret_minutes_page(
+    payload: dict[str, Any],
+    pincode: str,
+    place: str = "",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Minutes = Buy now/Buy at AND a same-day ≤2h delivery promise in page text."""
+    raw = json.dumps(payload)
+    types = set(re.findall(r'"productActionButtonType"\s*:\s*"([^"]+)"', raw))
+    has_buy = "BUY_NOW" in types or bool(re.search(r'"text"\s*:\s*"Buy at', raw))
+    empty = {
+        "pincode": pincode,
+        "place": place,
+        "channel": "minutes",
+        "actionTypes": sorted(types),
+        "seller": "XONIGHT E-Commerce" if "XONIGHT" in raw else None,
+        "listingId": None,
+        "title": None,
+        "price": None,
+        "mrp": None,
+    }
+    if "CHANGE_ADDRESS" in types:
+        return {
+            **empty,
+            "status": "not_deliverable",
+            "serviceable": False,
+            "availability": None,
+            "delivery": None,
+            "shipment": None,
+            "reasons": ["CHANGE_ADDRESS"],
+        }
+    # Location/update often sticks the pin but not the hyperlocal address — page
+    # then shows this picker CTA with no Minutes SLA. Caller should re-set location.
+    # Only treat the visible text node as the soft-miss signal (not random HTML).
+    select_location = bool(re.search(r'"text"\s*:\s*"Select delivery location"', raw, re.I))
+    if not has_buy:
+        return {
+            **empty,
+            "status": "not_deliverable",
+            "serviceable": False,
+            "availability": None,
+            "delivery": None,
+            "shipment": None,
+            "reasons": ["NO_BUY_CTA"],
+        }
+
+    texts = re.findall(r'"text"\s*:\s*"([^"]{1,120})"', raw)
+    promise = None
+    for text in texts:
+        # Epoch / placeholder dates are never a Minutes promise.
+        if "1970" in text:
+            continue
+        promise = minutes_promise_from_text(text, now=now)
+        if promise:
+            break
+    if not promise:
+        # Sellers-style copy sometimes lands outside plain text nodes.
+        for match in re.finditer(r"Faster delivery by [^\"\\]{0,40}Today", raw, re.I):
+            promise = minutes_promise_from_text(match.group(0), now=now)
+            if promise:
+                break
+    if not promise:
+        return {
+            **empty,
+            "status": "not_deliverable",
+            "serviceable": False,
+            "availability": "AVAILABLE" if has_buy else None,
+            "delivery": None,
+            "shipment": None,
+            "reasons": ["SELECT_LOCATION"] if select_location else ["NO_MINUTES_PROMISE"],
+        }
+    return {
+        **empty,
+        "status": "deliverable",
+        "serviceable": True,
+        "availability": "AVAILABLE",
+        "delivery": (
+            promise
+            if "minute" in promise.lower() or "faster" in promise.lower() or promise == "Flipkart Minutes"
+            else f"Flipkart Minutes · {promise}"
+        ),
+        "shipment": "minutes",
+        "reasons": [],
+    }
+
+
+def _request_headers(*, json_body: bool = True) -> dict[str, str]:
     headers = {
         "Accept": "*/*",
-        "Content-Type": "application/json",
+        "Accept-Encoding": "identity",
         "User-Agent": USER_AGENT,
         "X-User-Agent": USER_AGENT + " FKUA/website/42/website/Desktop",
         "Origin": "https://www.flipkart.com",
         "Referer": "https://www.flipkart.com/",
     }
-    last_error = "request failed"
-    for attempt in range(attempts):
-        request = urllib.request.Request(SELLERS_URL, data=body, headers=headers)
+    if json_body:
+        headers["Content-Type"] = "application/json"
+    return headers
+
+
+def product_page_uri(pid: str, lid: str | None, marketplace: str, page_url: str | None = None) -> str:
+    path = "/a/p/itm"
+    if page_url:
+        parsed = urlparse(page_url)
+        if parsed.path:
+            path = parsed.path
+    query = f"pid={pid}&marketplace={marketplace}"
+    if lid:
+        query = f"pid={pid}&lid={lid}&marketplace={marketplace}"
+    return f"{path}?{query}"
+
+
+def _client_kwargs(proxy: str | None, timeout: float, max_connections: int) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "headers": _request_headers(),
+        "timeout": httpx.Timeout(timeout),
+        "follow_redirects": True,
+        "limits": httpx.Limits(
+            max_connections=max(4, max_connections),
+            max_keepalive_connections=max(2, min(max_connections, 20)),
+            keepalive_expiry=30.0,
+        ),
+    }
+    if proxy:
+        kwargs["proxy"] = proxy
+    return kwargs
+
+
+class FlipkartSession:
+    """One httpx client + cookie jar for the warm → location → page/fetch chain."""
+
+    def __init__(self, client: httpx.AsyncClient, gate: RateGate) -> None:
+        self.client = client
+        self.gate = gate
+        self.warmed_pid: str | None = None
+        self.bound_pincode: str | None = None
+
+    def reset_location(self) -> None:
+        """Drop cookies so a prior Minutes pin cannot bleed into the next pin.
+
+        Reusing a session after a real Minutes hit (e.g. BTM 560076) makes the
+        next pin (e.g. Balewadi 411045) falsely return BUY_NOW + Minutes SLA
+        until location cookies are cleared.
+        """
+        self.client.cookies.clear()
+        self.warmed_pid = None
+        self.bound_pincode = None
+
+    async def call(
+        self,
+        method: str,
+        url: str,
+        body: dict[str, Any] | None = None,
+        *,
+        expect_json: bool = True,
+        attempts: int = 3,
+    ) -> Any:
+        last_error = "request failed"
+        for attempt in range(attempts):
+            await self.gate.wait()
+            headers = _request_headers(json_body=body is not None)
+            try:
+                response = await self.client.request(method, url, json=body, headers=headers)
+            except httpx.HTTPError as error:
+                last_error = str(error)
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(0.4 * (attempt + 1))
+                continue
+            if response.status_code == 429:
+                await self.gate.trip(parse_retry_after(response.headers.get("Retry-After")), attempt)
+                last_error = "HTTP Error 429: Too Many Requests"
+                continue
+            if response.status_code >= 400:
+                last_error = f"HTTP Error {response.status_code}: {response.reason_phrase}"
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(0.4 * (attempt + 1))
+                continue
+            if not expect_json:
+                return response.text
+            try:
+                parsed = response.json()
+            except json.JSONDecodeError as error:
+                last_error = str(error)
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(0.4 * (attempt + 1))
+                continue
+            if not isinstance(parsed, dict):
+                last_error = "payload was not an object"
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(0.4 * (attempt + 1))
+                continue
+            return parsed
+        raise RuntimeError(last_error)
+
+    async def warm(self, pid: str, lid: str | None = None) -> None:
+        # Location cookies only stick after a product-page hit.
+        query = f"pid={pid}&marketplace=FLIPKART"
+        if lid:
+            query = f"pid={pid}&lid={lid}&marketplace=FLIPKART"
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-            if not isinstance(payload, dict):
-                raise ValueError("sellers payload was not an object")
-            return interpret_sellers_payload(payload, pincode, place)
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as error:
-            last_error = str(error)
-            if attempt + 1 < attempts:
-                time.sleep(0.4 * (attempt + 1))
-    return {
+            await self.call(
+                "GET",
+                f"https://www.flipkart.com/a/p/itmf4zggnqfxythw?{query}",
+                expect_json=False,
+            )
+            self.warmed_pid = pid
+        except RuntimeError:
+            pass
+
+    async def ensure_warm(self, pid: str, lid: str | None = None) -> None:
+        if self.warmed_pid != pid:
+            await self.warm(pid, lid)
+
+    async def set_location(self, place: dict[str, Any]) -> bool:
+        body = location_body_for_place(place)
+        if not body:
+            return False
+        try:
+            await self.call("POST", LOCATION_UPDATE_URL, body)
+            return True
+        except RuntimeError:
+            return False
+
+    async def bind_location(self, place: dict[str, Any], pid: str, lid: str | None = None) -> bool:
+        """Stick hyperlocal pin+area: one location/update, then product GET to seal cookies."""
+        pin = str(place.get("pincode") or "").strip()
+        # Switching pins on a hot jar keeps the previous Minutes SLA — always reset.
+        if self.bound_pincode and pin and pin != self.bound_pincode:
+            self.reset_location()
+        ok = await self.set_location(place)
+        if not ok:
+            return False
+        await self.warm(pid, lid)
+        self.bound_pincode = pin or self.bound_pincode
+        return True
+
+
+class SessionPool:
+    """Bounded pool of persistent Flipkart sessions (one cookie jar each)."""
+
+    def __init__(self, size: int, gate: RateGate, proxy: str | None, timeout: float) -> None:
+        self.gate = gate
+        self._queue: asyncio.Queue[FlipkartSession] = asyncio.Queue()
+        self._clients: list[httpx.AsyncClient] = []
+        for _ in range(max(1, size)):
+            client = httpx.AsyncClient(**_client_kwargs(proxy, timeout, max_connections=size * 2))
+            self._clients.append(client)
+            self._queue.put_nowait(FlipkartSession(client, gate))
+
+    async def checkout(self) -> FlipkartSession:
+        return await self._queue.get()
+
+    def checkin(self, session: FlipkartSession) -> None:
+        self._queue.put_nowait(session)
+
+    async def aclose(self) -> None:
+        for client in self._clients:
+            await client.aclose()
+
+
+async def fetch_sellers_channel(
+    session: FlipkartSession,
+    pid: str,
+    lid: str | None,
+    pincode: str,
+    place: str = "",
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> dict[str, Any]:
+    context: dict[str, str] = {"productId": pid}
+    if lid:
+        context["listingId"] = lid
+    location_context: dict[str, Any] = {"pincode": pincode}
+    if latitude is not None and longitude is not None:
+        location_context["geoLocation"] = {"latitude": float(latitude), "longitude": float(longitude)}
+    try:
+        payload = await session.call(
+            "POST",
+            SELLERS_URL,
+            {"requestContext": context, "locationContext": location_context},
+        )
+        row = interpret_sellers_payload(payload, pincode, place)
+        row["channel"] = "flipkart"
+        return row
+    except RuntimeError as error:
+        return {
+            "pincode": pincode,
+            "place": place,
+            "status": "error",
+            "serviceable": False,
+            "channel": "flipkart",
+            "error": str(error),
+        }
+
+
+async def fetch_minutes_channel(
+    session: FlipkartSession,
+    pid: str,
+    lid: str | None,
+    place: dict[str, Any],
+    page_url: str | None = None,
+) -> dict[str, Any]:
+    pincode = str(place.get("pincode") or "")
+    label = str(place.get("place") or "")
+    area = str(place.get("areaName") or label)
+    address = str(place.get("addressLine") or area or label)
+    location_context: dict[str, Any] = {"pincode": pincode}
+    if place.get("latitude") is not None and place.get("longitude") is not None:
+        location_context["geoLocation"] = {
+            "latitude": float(place["latitude"]),
+            "longitude": float(place["longitude"]),
+        }
+    try:
+        payload = await session.call(
+            "POST",
+            PAGE_FETCH_URL,
+            {
+                "pageUri": product_page_uri(pid, lid, MARKET_FLIPKART, page_url),
+                "locationContext": location_context,
+                "pageContext": {"trackingContext": {"context": {}}, "networkSpeed": 10000},
+            },
+        )
+        row = interpret_minutes_page(payload, pincode, label)
+        row["area"] = area
+        row["address"] = address
+        if place.get("latitude") is not None and place.get("longitude") is not None:
+            lat_f = float(place["latitude"])
+            lng_f = float(place["longitude"])
+            row["latitude"] = lat_f
+            row["longitude"] = lng_f
+            row["mapsUrl"] = str(place.get("mapsUrl") or maps_url(lat_f, lng_f, address))
+            if place.get("coordSource"):
+                row["coordSource"] = place.get("coordSource")
+        return row
+    except RuntimeError as error:
+        out: dict[str, Any] = {
+            "pincode": pincode,
+            "place": label,
+            "area": area,
+            "address": address,
+            "status": "error",
+            "serviceable": False,
+            "channel": "minutes",
+            "actionTypes": [],
+            "error": str(error),
+        }
+        if place.get("latitude") is not None and place.get("longitude") is not None:
+            try:
+                lat_f = float(place["latitude"])
+                lng_f = float(place["longitude"])
+                out["latitude"] = lat_f
+                out["longitude"] = lng_f
+                out["mapsUrl"] = str(place.get("mapsUrl") or maps_url(lat_f, lng_f, address))
+            except (TypeError, ValueError):
+                pass
+        return out
+
+
+def _trace(message: str) -> None:
+    """Always-on stderr progress (flush so pipes/tee show live)."""
+    print(message, file=sys.stderr, flush=True)
+
+
+async def fetch_minutes_for_pincode(
+    session: FlipkartSession,
+    pid: str,
+    lid: str | None,
+    place: dict[str, Any],
+    page_url: str | None = None,
+    bind_gate: asyncio.Semaphore | None = None,
+) -> dict[str, Any]:
+    """Try QCM-seeded areas under the pin; first Minutes hit wins.
+
+    Uses only places-file areas (no invented localities). One bind+fetch per area,
+    with a single short-address rebind when Flipkart returns Select delivery location.
+    Cookie jar is cleared before each pin so a prior Minutes hit cannot bleed.
+    """
+    pincode = str(place.get("pincode") or "")
+    label = str(place.get("place") or "")
+    state = str(place.get("state") or "")
+    # Critical: pooled workers reuse clients across pins. Without a reset,
+    # Bangalore Minutes cookies make Pune/Balewadi look deliverable.
+    session.reset_location()
+    _trace(f"  → {pincode} {label}: resolving areas…")
+    points = await asyncio.to_thread(area_points, place)
+    last: dict[str, Any] = {
         "pincode": pincode,
-        "place": place,
-        "status": "error",
+        "place": label,
+        "status": "not_deliverable",
         "serviceable": False,
-        "error": last_error,
+        "channel": "minutes",
+        "area": None,
+        "address": None,
+        "areasChecked": 0,
+        "reasons": ["NO_AREA_POINTS"] if not points else ["NO_MINUTES_AREA"],
+    }
+    if not points:
+        _trace(f"  → {pincode} {label}: no area points")
+        return last
+    _trace(f"  → {pincode} {label}: {len(points)} QCM areas")
+    gate = bind_gate or asyncio.Semaphore(4)
+    soft_rebind = {"CHANGE_ADDRESS", "SELECT_LOCATION"}
+
+    def short_address(name: str) -> str | None:
+        short = re.sub(r"\b(BDA Layout|Layout|Stage|Phase|Sector)\b", " ", name, flags=re.I)
+        short = re.sub(r"\s+", " ", short).strip(" ,")
+        if not short or short.casefold() == name.casefold():
+            return None
+        return f"{short}, {label}, {state}".replace(" ,", ",").strip(", ")
+
+    soft_candidates: list[dict[str, Any]] = []
+
+    async def try_area(point: dict[str, Any], index: int, total: int) -> dict[str, Any]:
+        name = str(point["name"])
+        address = str(point.get("addressLine") or name)
+        candidate = dict(place)
+        candidate["areaName"] = name
+        candidate["addressLine"] = address
+        candidate["latitude"] = point["latitude"]
+        candidate["longitude"] = point["longitude"]
+        if point.get("mapsUrl"):
+            candidate["mapsUrl"] = point["mapsUrl"]
+        if point.get("coordSource"):
+            candidate["coordSource"] = point["coordSource"]
+        _trace(
+            f"  → {pincode} {label}: area {index}/{total} "
+            f"{address} ({point['latitude']:.4f},{point['longitude']:.4f})"
+        )
+        async with gate:
+            ok = await session.bind_location(candidate, pid, lid)
+        if not ok:
+            _trace(f"  → {pincode}: location/update failed for {name}")
+        row = await fetch_minutes_channel(session, pid, lid, candidate, page_url)
+        reasons = set(row.get("reasons") or [])
+        # One recovery only: short QCM token + rebind when location did not stick.
+        if row.get("status") != "deliverable" and reasons & soft_rebind:
+            alt = short_address(name)
+            if alt and alt.casefold() != address.casefold():
+                _trace(f"  → {pincode}: re-bind short address {alt}")
+                candidate["addressLine"] = alt
+                async with gate:
+                    await session.bind_location(candidate, pid, lid)
+                row = await fetch_minutes_channel(session, pid, lid, candidate, page_url)
+                reasons = set(row.get("reasons") or [])
+        if row.get("status") == "error" and "429" in str(row.get("error") or ""):
+            _trace(f"  → {pincode}: 429 on area {name} — retry once")
+            async with gate:
+                await session.bind_location(candidate, pid, lid)
+            row = await fetch_minutes_channel(session, pid, lid, candidate, page_url)
+            reasons = set(row.get("reasons") or [])
+        if row.get("status") != "deliverable" and reasons & soft_rebind:
+            soft_candidates.append(dict(candidate))
+        detail = (
+            row.get("delivery")
+            or row.get("error")
+            or ",".join(row.get("reasons") or [])
+            or row.get("status")
+        )
+        _trace(f"  ← {pincode} area={name}  {row.get('status')}  {detail}")
+        return row
+
+    for index, point in enumerate(points, start=1):
+        row = await try_area(point, index, len(points))
+        row["areasChecked"] = (last.get("areasChecked") or 0) + 1
+        last = row
+        if row.get("status") == "deliverable":
+            remember_flipkart_verified_hit(row)
+            return row
+
+    # Priority pins: one quiet accuracy retry after SELECT_LOCATION / bind flake.
+    # Fresh warm+bind on the soft-miss candidates (Flipkart sometimes drops geo).
+    if (
+        last.get("status") != "deliverable"
+        and pincode in PRIORITY_RETRY_PINS
+        and soft_candidates
+        and set(last.get("reasons") or []) & soft_rebind
+    ):
+        _trace(f"  → {pincode}: soft-miss accuracy retry ({len(soft_candidates)} candidates)")
+        await session.warm(pid, lid)
+        for candidate in soft_candidates[:MAX_AREAS_PER_PIN]:
+            async with gate:
+                await session.bind_location(candidate, pid, lid)
+            row = await fetch_minutes_channel(session, pid, lid, candidate, page_url)
+            row["areasChecked"] = (last.get("areasChecked") or 0) + 1
+            last = row
+            detail = (
+                row.get("delivery")
+                or row.get("error")
+                or ",".join(row.get("reasons") or [])
+                or row.get("status")
+            )
+            _trace(
+                f"  ← {pincode} retry area={candidate.get('areaName')}  "
+                f"{row.get('status')}  {detail}"
+            )
+            if row.get("status") == "deliverable":
+                remember_flipkart_verified_hit(row)
+                return row
+    return last
+
+
+async def fetch_product_metadata(
+    session: FlipkartSession,
+    pid: str,
+    lid: str | None,
+) -> dict[str, Any]:
+    try:
+        return await fetch_sellers_channel(session, pid, lid, "110001", "Delhi")
+    except Exception:
+        return {}
+
+
+async def fetch_pincode(
+    *,
+    shared: FlipkartSession,
+    sessions: SessionPool | None,
+    pid: str,
+    lid: str | None,
+    place: dict[str, Any],
+    page_url: str | None,
+    channels: tuple[str, ...],
+    bind_gate: asyncio.Semaphore | None = None,
+) -> dict[str, Any]:
+    pincode = str(place.get("pincode") or "")
+    label = str(place.get("place") or "")
+    rows: list[dict[str, Any]] = []
+
+    if "flipkart" in channels:
+        lat = place.get("latitude")
+        lng = place.get("longitude")
+        rows.append(
+            await fetch_sellers_channel(
+                shared,
+                pid,
+                lid,
+                pincode,
+                label,
+                latitude=float(lat) if lat is not None else None,
+                longitude=float(lng) if lng is not None else None,
+            )
+        )
+
+    if "minutes" in channels:
+        if sessions is None:
+            raise RuntimeError("Minutes channel requires a session pool")
+        _trace(f"▶ start {pincode} {label} (minutes)")
+        session = await sessions.checkout()
+        try:
+            rows.append(
+                await fetch_minutes_for_pincode(
+                    session, pid, lid, place, page_url, bind_gate=bind_gate
+                )
+            )
+        finally:
+            sessions.checkin(session)
+
+    return merge_pincode_results(rows, pincode, label)
+
+
+def _emit_progress(event: dict[str, Any]) -> None:
+    """Machine-readable progress for the DealRadar UI (NDJSON over stderr)."""
+    payload = {"type": "progress", **event}
+    print("PROGRESS\t" + json.dumps(payload, separators=(",", ":")), file=sys.stderr, flush=True)
+
+
+def _log_progress(
+    done: int,
+    total: int,
+    hits: int,
+    errors: int,
+    started: float,
+    row: dict[str, Any],
+) -> None:
+    elapsed = time.monotonic() - started
+    area = row.get("area")
+    area_bit = f"  area={area}" if area else ""
+    checked = row.get("areasChecked")
+    areas_bit = f"  areas={checked}" if checked is not None else ""
+    delivery = row.get("delivery") or row.get("error") or row.get("status")
+    print(
+        f"[{done}/{total}  hits={hits}  err={errors}  {elapsed:5.1f}s]  "
+        f"{row.get('pincode')}  {row.get('place') or '-'}{area_bit}{areas_bit}  "
+        f"{row.get('status')}  {delivery}",
+        file=sys.stderr,
+        flush=True,
+    )
+    event: dict[str, Any] = {
+        "done": done,
+        "total": total,
+        "hits": hits,
+        "errors": errors,
+        "elapsedSec": round(elapsed, 1),
+        "pincode": row.get("pincode"),
+        "place": row.get("place") or "",
+        "area": area,
+        "status": row.get("status"),
+        "delivery": row.get("delivery"),
+    }
+    if row.get("status") == "deliverable":
+        event["hit"] = {
+            "pincode": row.get("pincode"),
+            "place": row.get("place") or "",
+            "area": row.get("area"),
+            "address": row.get("address"),
+            "latitude": row.get("latitude"),
+            "longitude": row.get("longitude"),
+            "mapsUrl": row.get("mapsUrl"),
+            "coordSource": row.get("coordSource"),
+            "delivery": row.get("delivery"),
+            "channel": row.get("channel") or "minutes",
+            "availability": row.get("availability"),
+            "shipment": row.get("shipment"),
+            "seller": row.get("seller"),
+            "price": row.get("price"),
+        }
+    _emit_progress(event)
+
+
+def _area_coord_count(place: dict[str, Any]) -> int:
+    count = 0
+    for area in place.get("areas") or []:
+        if not isinstance(area, dict):
+            continue
+        if area.get("latitude") is None or area.get("longitude") is None:
+            continue
+        count += 1
+    return count
+
+
+def prioritize_minutes_places(places: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Check dense metro store pins first so the UI can surface hits before deadline."""
+    boost = {
+        "bangalore": 120,
+        "bengaluru": 120,
+        "delhi": 110,
+        "mumbai": 110,
+        "hyderabad": 100,
+        "chennai": 100,
+        "kolkata": 95,
+        "pune": 95,
+        "gurgaon": 90,
+        "gurugram": 90,
+        "noida": 90,
+        "ghaziabad": 85,
+        "faridabad": 85,
+        "thane": 80,
+        "ahmedabad": 80,
+        "jaipur": 75,
+        "lucknow": 70,
+        "chandigarh": 70,
+    }
+    # Known Minutes-live pins for the Titan listing — surface early in the UI.
+    pin_boost = {
+        "560076": 50,
+        "560078": 45,
+        "560068": 20,
+        "560029": 10,
+        "560095": 10,
     }
 
+    def score(place: dict[str, Any]) -> tuple[int, int, int, str]:
+        city = str(place.get("place") or "").strip().casefold()
+        metro = next((value for key, value in boost.items() if key in city), 0)
+        pin = str(place.get("pincode") or "")
+        metro += pin_boost.get(pin, 0)
+        seeded = _area_coord_count(place)
+        areas = len(place.get("areas") or [])
+        return (-metro, -seeded, -areas, pin)
 
-def check_places(pid: str, lid: str | None, places: list[dict[str, str]], workers: int) -> list[dict[str, Any]]:
-    results: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = [
-            pool.submit(fetch_pincode, pid, lid, place["pincode"], place.get("place") or "")
+    return sorted(places, key=score)
+
+
+async def check_places_async(
+    pid: str,
+    lid: str | None,
+    places: list[dict[str, Any]],
+    workers: int,
+    page_url: str | None = None,
+    channels: tuple[str, ...] = ("flipkart", "minutes"),
+    max_seconds: float | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Return (rows, complete). complete=False when stopped by max_seconds."""
+    if "minutes" in channels:
+        places = apply_verified_coords_to_places(places)
+        places = prioritize_minutes_places(places)
+        verified_n = sum(
+            1
             for place in places
-        ]
-        for future in as_completed(futures):
-            results.append(future.result())
-    results.sort(key=lambda item: item["pincode"])
-    return results
+            for area in place.get("areas") or []
+            if isinstance(area, dict) and area.get("coordSource") == "flipkart-verified"
+        )
+        if verified_n:
+            _trace(f"Flipkart-verified area overlays: {verified_n}")
+    total = len(places)
+    concurrency = max(1, workers)
+    channel_label = "+".join(channels)
+    proxy = optional_proxy_url()
+    gate = RateGate()
+    deadline = (time.monotonic() + max_seconds) if max_seconds and max_seconds > 0 else None
+    print(
+        f"Scanning {total} pincodes  channel={channel_label}  concurrency={concurrency}"
+        + (f"  proxy={proxy}" if proxy else "  proxy=off")
+        + "  cache=off"
+        + (f"  max_seconds={int(max_seconds)}" if deadline else ""),
+        file=sys.stderr,
+        flush=True,
+    )
+    _emit_progress(
+        {
+            "done": 0,
+            "total": total,
+            "hits": 0,
+            "errors": 0,
+            "elapsedSec": 0,
+            "pincode": None,
+            "place": "",
+            "area": None,
+            "status": "starting",
+            "delivery": None,
+            "channel": channel_label,
+        }
+    )
+
+    results: list[dict[str, Any]] = []
+    done = 0
+    hits = 0
+    errors = 0
+    started = time.monotonic()
+    complete = True
+    sem = asyncio.Semaphore(concurrency)
+    timeout = 12.0
+
+    shared_client = httpx.AsyncClient(**_client_kwargs(proxy, timeout, max_connections=concurrency * 2))
+    shared = FlipkartSession(shared_client, gate)
+    sessions = (
+        SessionPool(concurrency, gate, proxy, timeout)
+        if "minutes" in channels
+        else None
+    )
+    # Cap concurrent location/update a bit so Flipkart does not drop binds,
+    # but keep it high enough that workers stay busy.
+    bind_gate = asyncio.Semaphore(4) if "minutes" in channels else None
+    in_flight = 0
+    in_flight_lock = asyncio.Lock()
+    stop_heartbeat = asyncio.Event()
+
+    async def heartbeat() -> None:
+        while not stop_heartbeat.is_set():
+            try:
+                await asyncio.wait_for(stop_heartbeat.wait(), timeout=10.0)
+                return
+            except asyncio.TimeoutError:
+                async with in_flight_lock:
+                    active = in_flight
+                elapsed = time.monotonic() - started
+                _trace(
+                    f"… heartbeat {elapsed:5.1f}s  done={done}/{total}  "
+                    f"in_flight={active}  hits={hits}  err={errors}  "
+                    f"rate_trips={gate.trips}"
+                )
+
+    try:
+        hb_task = asyncio.create_task(heartbeat())
+
+        async def one(place: dict[str, Any]) -> dict[str, Any]:
+            nonlocal in_flight
+            async with sem:
+                async with in_flight_lock:
+                    in_flight += 1
+                try:
+                    return await fetch_pincode(
+                        shared=shared,
+                        sessions=sessions,
+                        pid=pid,
+                        lid=lid,
+                        place=place,
+                        page_url=page_url,
+                        channels=channels,
+                        bind_gate=bind_gate,
+                    )
+                finally:
+                    async with in_flight_lock:
+                        in_flight -= 1
+
+        def accept(row: dict[str, Any]) -> None:
+            nonlocal done, hits, errors
+            results.append(row)
+            done += 1
+            status = str(row.get("status") or "?")
+            if status == "deliverable":
+                hits += 1
+            elif status == "error":
+                errors += 1
+            _log_progress(done, total, hits, errors, started, row)
+
+        # Fully parallel — metro pins are already first via prioritize_minutes_places.
+        tasks = [asyncio.create_task(one(place)) for place in places]
+        pending = set(tasks)
+        while pending:
+            if deadline is not None and time.monotonic() >= deadline:
+                complete = False
+                elapsed = time.monotonic() - started
+                _trace(
+                    f"⏱ deadline reached after {elapsed:.1f}s — "
+                    f"returning {done}/{total} partial results (hits={hits})"
+                )
+                _emit_progress(
+                    {
+                        "done": done,
+                        "total": total,
+                        "hits": hits,
+                        "errors": errors,
+                        "elapsedSec": round(elapsed, 1),
+                        "pincode": None,
+                        "place": "",
+                        "area": None,
+                        "status": "deadline",
+                        "delivery": None,
+                        "partial": True,
+                    }
+                )
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                break
+            wait_timeout = None
+            if deadline is not None:
+                wait_timeout = max(0.05, deadline - time.monotonic())
+            done_set, pending = await asyncio.wait(
+                pending,
+                timeout=wait_timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done_set and deadline is not None and time.monotonic() >= deadline:
+                continue
+            for task in done_set:
+                try:
+                    row = task.result()
+                except asyncio.CancelledError:
+                    continue
+                except Exception as error:  # noqa: BLE001 — keep scan alive
+                    row = {
+                        "pincode": "?",
+                        "place": "",
+                        "status": "error",
+                        "serviceable": False,
+                        "error": str(error),
+                    }
+                accept(row)
+        stop_heartbeat.set()
+        await hb_task
+    finally:
+        stop_heartbeat.set()
+        if sessions is not None:
+            await sessions.aclose()
+        await shared_client.aclose()
+        if gate.trips:
+            _trace(f"rate-limit pauses: {gate.trips}")
+
+    results.sort(key=lambda item: str(item.get("pincode") or ""))
+    return results, complete
 
 
-def summary(target: dict[str, str | None], results: list[dict[str, Any]]) -> dict[str, Any]:
+def check_places(
+    pid: str,
+    lid: str | None,
+    places: list[dict[str, Any]],
+    workers: int,
+    page_url: str | None = None,
+    channels: tuple[str, ...] = ("flipkart", "minutes"),
+    max_seconds: float | None = None,
+) -> list[dict[str, Any]]:
+    rows, _complete = asyncio.run(
+        check_places_async(pid, lid, places, workers, page_url, channels, max_seconds)
+    )
+    return rows
+
+
+def summary(
+    target: dict[str, str | None],
+    results: list[dict[str, Any]],
+    meta: dict[str, Any] | None = None,
+    channel: str = "both",
+    complete: bool = True,
+) -> dict[str, Any]:
     deliverable = [row for row in results if row.get("status") == "deliverable"]
     errors = [row for row in results if row.get("status") == "error"]
-    sample = next((row for row in results if row.get("title")), None)
+    sample = next((row for row in results if row.get("title")), None) or (meta or {})
+    phase = "complete" if channel == "both" else channel
+    if not complete:
+        phase = f"{phase}-partial"
     return {
         "checkedAt": datetime.now(timezone.utc).isoformat(),
         "pid": target["pid"],
         "lid": target.get("lid"),
         "url": target.get("url"),
-        "title": sample.get("title") if sample else None,
-        "seller": sample.get("seller") if sample else None,
-        "price": sample.get("price") if sample else None,
-        "mrp": sample.get("mrp") if sample else None,
+        "title": sample.get("title"),
+        "seller": sample.get("seller"),
+        "price": sample.get("price"),
+        "mrp": sample.get("mrp"),
+        "channel": channel,
+        "phase": phase,
+        "complete": complete,
         "checked": len(results),
         "deliverableCount": len(deliverable),
         "errorCount": len(errors),
@@ -277,11 +2260,23 @@ def summary(target: dict[str, str | None], results: list[dict[str, Any]]) -> dic
             {
                 "pincode": row["pincode"],
                 "place": row.get("place") or "",
+                "area": row.get("area"),
+                "address": row.get("address"),
+                "latitude": row.get("latitude"),
+                "longitude": row.get("longitude"),
+                "mapsUrl": row.get("mapsUrl")
+                or (
+                    maps_url(float(row["latitude"]), float(row["longitude"]), str(row.get("address") or ""))
+                    if row.get("latitude") is not None and row.get("longitude") is not None
+                    else None
+                ),
+                "coordSource": row.get("coordSource"),
                 "delivery": row.get("delivery"),
+                "channel": row.get("channel"),
                 "availability": row.get("availability"),
                 "shipment": row.get("shipment"),
-                "seller": row.get("seller"),
-                "price": row.get("price"),
+                "seller": row.get("seller") or sample.get("seller"),
+                "price": row.get("price") if row.get("price") is not None else sample.get("price"),
             }
             for row in deliverable
         ],
@@ -301,15 +2296,21 @@ def render(report: dict[str, Any]) -> str:
     lines.append("")
     for row in report["deliverable"]:
         place = f"  {row['place']}" if row.get("place") else ""
+        area = f" / {row['area']}" if row.get("area") else ""
+        address = f"  addr={row['address']}" if row.get("address") else ""
+        maps = f"  maps={row['mapsUrl']}" if row.get("mapsUrl") else ""
+        channel = f"  [{row['channel']}]" if row.get("channel") else ""
         delivery = f"  {row['delivery']}" if row.get("delivery") else ""
-        lines.append(f"{row['pincode']}{place}{delivery}")
+        lines.append(f"{row['pincode']}{place}{area}{address}{maps}{channel}{delivery}")
     return "\n".join(lines)
 
 
-def build_places(args: argparse.Namespace) -> list[dict[str, str]]:
-    places: list[dict[str, str]] = []
+def build_places(args: argparse.Namespace) -> list[dict[str, Any]]:
+    places: list[dict[str, Any]] = []
+    known = {row["pincode"]: row for row in load_places(Path(args.cities_file))}
     if args.pincode:
-        places.extend({"pincode": pin, "place": ""} for pin in args.pincode)
+        for pin in args.pincode:
+            places.append(dict(known.get(pin) or {"pincode": pin, "place": ""}))
     if args.prefix:
         for prefix in args.prefix:
             places.extend(pins_for_prefix(prefix))
@@ -318,17 +2319,24 @@ def build_places(args: argparse.Namespace) -> list[dict[str, str]]:
             columns = [column.strip() for column in line.split(",")]
             pin = columns[0] if columns else ""
             if pin and not pin.lower().startswith("pincode"):
-                places.append({"pincode": pin, "place": columns[1] if len(columns) > 1 else ""})
+                base = dict(known.get(pin) or {"pincode": pin, "place": columns[1] if len(columns) > 1 else ""})
+                if len(columns) > 1 and not base.get("place"):
+                    base["place"] = columns[1]
+                places.append(base)
     if not places or args.cities:
         places.extend(load_places(Path(args.cities_file)))
     seen: set[str] = set()
-    unique: list[dict[str, str]] = []
+    unique: list[dict[str, Any]] = []
     for place in places:
-        pin = place["pincode"].strip()
+        pin = str(place["pincode"]).strip()
         if len(pin) != 6 or not pin.isdigit() or pin in seen:
             continue
         seen.add(pin)
-        unique.append({"pincode": pin, "place": place.get("place") or ""})
+        row = dict(known.get(pin) or {})
+        row.update({key: value for key, value in place.items() if value not in (None, "")})
+        row["pincode"] = pin
+        row.setdefault("place", "")
+        unique.append(row)
     if not unique:
         raise ValueError("no pincodes to check")
     return unique
@@ -342,8 +2350,36 @@ def main() -> None:
     parser.add_argument("--file", help="text or csv file whose first column is a pincode")
     parser.add_argument("--cities", action="store_true", help="also check the built-in city list")
     parser.add_argument("--cities-file", default=str(DEFAULT_PLACES))
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=6,
+        help="bounded concurrent sessions (default 6)",
+    )
+    parser.add_argument(
+        "--channel",
+        choices=("flipkart", "minutes", "both"),
+        default="both",
+        help="scan Flipkart only, Minutes only, or both (default)",
+    )
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT))
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="ignored; caching is permanently disabled",
+    )
+    parser.add_argument(
+        "--cache-ttl",
+        type=int,
+        default=None,
+        help="ignored; caching is permanently disabled",
+    )
+    parser.add_argument(
+        "--max-seconds",
+        type=float,
+        default=None,
+        help="stop after N seconds and write partial results (UI Minutes budget)",
+    )
     args = parser.parse_args()
 
     try:
@@ -354,8 +2390,40 @@ def main() -> None:
     except ValueError as error:
         print(error, file=sys.stderr)
         raise SystemExit(2) from error
-    results = check_places(str(target["pid"]), target.get("lid"), places, args.workers)
-    report = summary(target, results)
+    channels: tuple[str, ...]
+    if args.channel == "flipkart":
+        channels = ("flipkart",)
+    elif args.channel == "minutes":
+        channels = ("minutes",)
+    else:
+        channels = ("flipkart", "minutes")
+
+    async def _run() -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
+        proxy = optional_proxy_url()
+        gate = RateGate()
+        client = httpx.AsyncClient(**_client_kwargs(proxy, 15.0, max_connections=4))
+        session = FlipkartSession(client, gate)
+        try:
+            meta_row = (
+                await fetch_product_metadata(session, str(target["pid"]), target.get("lid"))
+                if args.channel != "minutes"
+                else {}
+            )
+        finally:
+            await client.aclose()
+        rows, complete = await check_places_async(
+            str(target["pid"]),
+            target.get("lid"),
+            places,
+            args.workers,
+            page_url=target.get("url"),
+            channels=channels,
+            max_seconds=args.max_seconds,
+        )
+        return meta_row, rows, complete
+
+    meta, results, complete = asyncio.run(_run())
+    report = summary(target, results, meta, channel=args.channel, complete=complete)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

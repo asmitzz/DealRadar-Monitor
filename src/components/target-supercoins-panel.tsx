@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Coins, Loader2, MapPin, RefreshCw, Search, ShieldCheck, Watch, X } from 'lucide-react';
 
 type Deal = {
-  id: string; title: string; brand: string | null; url: string; price: number; coinAmount: number;
+  id: string; title: string; brand: string | null; url: string; imageUrl?: string | null; price: number; coinAmount: number;
   supercoinPercentage: number; bannerText: string; observedAt: string;
 };
 type Coverage = { total: number; checked: number; failed: number; deals: number };
@@ -27,7 +27,7 @@ type ResponseBody = {
   live?: LiveScan | null;
 };
 
-type Deliverable = { pincode: string; place: string; delivery: string | null };
+type Deliverable = { pincode: string; place: string; delivery: string | null; channel?: string | null };
 type StockReport = {
   title: string | null;
   pid: string;
@@ -35,7 +35,54 @@ type StockReport = {
   price: number | null;
   checked: number;
   deliverableCount: number;
+  errorCount?: number;
   deliverable: Deliverable[];
+  channel?: string;
+  phase?: string;
+};
+
+const splitChannel = (channel: string | null | undefined) =>
+  (channel ?? '').split('+').map(part => part.trim()).filter(Boolean);
+
+const mergeDelivery = (left: string | null | undefined, right: string | null | undefined) => {
+  const bits: string[] = [];
+  for (const text of [left, right]) {
+    if (!text?.trim()) continue;
+    for (const part of text.split(' · ')) {
+      const trimmed = part.trim();
+      if (trimmed && !bits.includes(trimmed)) bits.push(trimmed);
+    }
+  }
+  return bits.length ? bits.join(' · ') : null;
+};
+
+const mergeChannelReports = (flipkart: StockReport, minutes: StockReport): StockReport => {
+  const byPin = new Map<string, Deliverable>();
+  for (const row of flipkart.deliverable) byPin.set(row.pincode, { ...row });
+  for (const row of minutes.deliverable) {
+    const existing = byPin.get(row.pincode);
+    if (!existing) {
+      byPin.set(row.pincode, { ...row });
+      continue;
+    }
+    const channels = new Set([...splitChannel(existing.channel), ...splitChannel(row.channel)]);
+    const ordered = ['flipkart', 'minutes'].filter(name => channels.has(name));
+    for (const name of channels) if (!ordered.includes(name)) ordered.push(name);
+    existing.channel = ordered.join('+');
+    existing.delivery = mergeDelivery(existing.delivery, row.delivery);
+  }
+  const deliverable = [...byPin.values()].sort((left, right) => left.pincode.localeCompare(right.pincode));
+  return {
+    ...flipkart,
+    title: flipkart.title || minutes.title,
+    seller: flipkart.seller || minutes.seller,
+    price: flipkart.price ?? minutes.price,
+    checked: Math.max(flipkart.checked, minutes.checked),
+    deliverableCount: deliverable.length,
+    deliverable,
+    channel: 'both',
+    phase: 'complete',
+  };
 };
 
 const AUTO_KEY = 'dealradar-supercoin-auto';
@@ -214,22 +261,15 @@ export default function TargetSupercoinsPanel() {
     {error && <div className="gold-alert"><ShieldCheck size={17}/><span><b>Scan unavailable</b>{error}</span></div>}
     {data.message && !items.length && <div className="fk-watch-empty"><Coins size={28}/><b>{data.status === 'running' ? 'Scan in progress' : 'No deals yet'}</b><p>{data.message}</p></div>}
     {loading && !items.length && data.status !== 'not_started' ? <div className="fk-watch-empty"><RefreshCw size={24} className="spin"/><b>Loading deals…</b></div> : items.length > 0 && <div className="fk-watch-grid">
-      {items.map(deal => {
-        const stock = stockReports[deal.id];
-        return <article className="fk-watch-card" key={deal.id}>
-        <div className="fk-watch-body">
-          <div className="fk-watch-kicker"><small>{deal.brand ?? 'FLIPKART WATCH'}</small><span>{deal.supercoinPercentage > 50 ? <em className="fk-watch-eligible">SuperCoins eligible</em> : <em className="fk-watch-unavailable">Below 50%</em>}{stock && <em className={stock.deliverableCount > 0 ? 'fk-watch-available' : 'fk-watch-unavailable'}>{stock.deliverableCount > 0 ? 'Available' : 'Unavailable'}</em>}</span></div><h3>{deal.title}</h3>
-          <div className="fk-watch-price"><strong>{money(deal.price)}</strong><span>Product price</span></div>
-          <div className="fk-watch-coins"><Coins size={18}/><div><strong>{deal.coinAmount.toLocaleString('en-IN')} SuperCoins</strong><span>{deal.bannerText}</span></div></div>
-          <div className="fk-watch-math"><span>Cashback-to-price ratio</span><b>{deal.supercoinPercentage}%</b></div>
-        </div>
-        <footer>
-          <button type="button" className="fk-watch-availability" onClick={() => setAvailabilityDeal(deal)}><MapPin size={15}/>{stock ? 'Re-check' : 'Check availability'}</button>
-          <button disabled={converting !== null} onClick={() => void buy(deal)}>{converting === deal.id ? <><RefreshCw size={15} className="spin"/>Generating link…</> : <>Buy on Flipkart<ArrowUpRight size={16}/></>}</button>
-          {conversionErrors[deal.id] && <span>{conversionErrors[deal.id]}</span>}
-        </footer>
-      </article>;
-      })}
+      {items.map(deal => <DealCard
+        key={deal.id}
+        deal={deal}
+        stock={stockReports[deal.id]}
+        converting={converting}
+        conversionError={conversionErrors[deal.id]}
+        onAvailability={() => setAvailabilityDeal(deal)}
+        onBuy={() => void buy(deal)}
+      />)}
     </div>}
     {drawerOpen && data.live && <>
     <button className="fk-scan-backdrop" type="button" aria-label="Close latest results" onClick={() => setDrawerOpen(false)}/>
@@ -242,28 +282,58 @@ export default function TargetSupercoinsPanel() {
       {data.live.message && <p className="fk-watch-rescan-note">{data.live.message}</p>}
       {!liveItems.length && data.live.status === 'running' && <div className="fk-watch-empty"><RefreshCw size={24} className="spin"/><b>Checking the saved watch list</b><p>Deals found by this scan stay here until it finishes. The cards behind this drawer are the previous results.</p></div>}
       {liveItems.length > 0 && <div className="fk-scan-drawer-list">
-        {liveItems.map(deal => {
-          const stock = stockReports[deal.id];
-          return <article className="fk-watch-card" key={deal.id}>
-            <div className="fk-watch-body">
-              <div className="fk-watch-kicker"><small>{deal.brand ?? 'FLIPKART WATCH'}</small><span>{deal.supercoinPercentage > 50 ? <em className="fk-watch-eligible">SuperCoins eligible</em> : <em className="fk-watch-unavailable">Below 50%</em>}{stock && <em className={stock.deliverableCount > 0 ? 'fk-watch-available' : 'fk-watch-unavailable'}>{stock.deliverableCount > 0 ? 'Available' : 'Unavailable'}</em>}</span></div>
-              <h3>{deal.title}</h3>
-              <div className="fk-watch-price"><strong>{money(deal.price)}</strong><span>Product price</span></div>
-              <div className="fk-watch-coins"><Coins size={18}/><div><strong>{deal.coinAmount.toLocaleString('en-IN')} SuperCoins</strong><span>{deal.bannerText}</span></div></div>
-              <div className="fk-watch-math"><span>Cashback-to-price ratio</span><b>{deal.supercoinPercentage}%</b></div>
-            </div>
-            <footer>
-              <button type="button" className="fk-watch-availability" onClick={() => setAvailabilityDeal(deal)}><MapPin size={15}/>{stock ? 'Re-check' : 'Check availability'}</button>
-              <button disabled={converting !== null} onClick={() => void buy(deal)}>{converting === deal.id ? <><RefreshCw size={15} className="spin"/>Generating link…</> : <>Buy on Flipkart<ArrowUpRight size={16}/></>}</button>
-              {conversionErrors[deal.id] && <span>{conversionErrors[deal.id]}</span>}
-            </footer>
-          </article>;
-        })}
+        {liveItems.map(deal => <DealCard
+          key={deal.id}
+          deal={deal}
+          stock={stockReports[deal.id]}
+          converting={converting}
+          conversionError={conversionErrors[deal.id]}
+          onAvailability={() => setAvailabilityDeal(deal)}
+          onBuy={() => void buy(deal)}
+        />)}
       </div>}
     </aside>
     </>}
     {availabilityDeal && <AvailabilityDialog deal={availabilityDeal} onClose={() => setAvailabilityDeal(null)} onChecked={report => setStockReports(current => ({ ...current, [availabilityDeal.id]: report }))} />}
   </section>;
+}
+
+function DealCard({
+  deal, stock, converting, conversionError, onAvailability, onBuy,
+}: {
+  deal: Deal;
+  stock?: StockReport;
+  converting: string | null;
+  conversionError?: string;
+  onAvailability: () => void;
+  onBuy: () => void;
+}) {
+  return <article className="fk-watch-card">
+    <div className="fk-watch-media">
+      {deal.imageUrl
+        // eslint-disable-next-line @next/next/no-img-element
+        ? <img src={deal.imageUrl} alt={deal.title} loading="lazy" referrerPolicy="no-referrer"/>
+        : <Watch size={40}/>}
+      {deal.supercoinPercentage > 50 && <em className="fk-watch-eligible">SuperCoins eligible</em>}
+    </div>
+    <div className="fk-watch-body">
+      <div className="fk-watch-kicker">
+        <small>{deal.brand ?? 'FLIPKART WATCH'}</small>
+        <span>
+          {stock && <em className={stock.deliverableCount > 0 ? 'fk-watch-available' : 'fk-watch-unavailable'}>{stock.deliverableCount > 0 ? 'Available' : 'Unavailable'}</em>}
+        </span>
+      </div>
+      <h3>{deal.title}</h3>
+      <div className="fk-watch-price"><strong>{money(deal.price)}</strong><span>Product price</span></div>
+      <div className="fk-watch-coins"><Coins size={18}/><div><strong>{deal.coinAmount.toLocaleString('en-IN')} SuperCoins</strong><span>{deal.bannerText}</span></div></div>
+      <div className="fk-watch-math"><span>Cashback-to-price ratio</span><b>{deal.supercoinPercentage}%</b></div>
+    </div>
+    <footer>
+      <button type="button" className="fk-watch-availability" onClick={onAvailability}><MapPin size={15}/>{stock ? 'Re-check' : 'Check availability'}</button>
+      <button disabled={converting !== null} onClick={onBuy}>{converting === deal.id ? <><RefreshCw size={15} className="spin"/>Generating link…</> : <>Buy on Flipkart<ArrowUpRight size={16}/></>}</button>
+      {conversionError && <span>{conversionError}</span>}
+    </footer>
+  </article>;
 }
 
 function AvailabilityDialog({ deal, onClose, onChecked }: { deal: Deal; onClose: () => void; onChecked: (report: StockReport) => void }) {
@@ -272,6 +342,7 @@ function AvailabilityDialog({ deal, onClose, onChecked }: { deal: Deal; onClose:
   const [report, setReport] = useState<StockReport | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [minutesLoading, setMinutesLoading] = useState(false);
   const [query, setQuery] = useState('');
 
   useEffect(() => {
@@ -284,24 +355,47 @@ function AvailabilityDialog({ deal, onClose, onChecked }: { deal: Deal; onClose:
     const controller = new AbortController();
     const run = async () => {
       setLoading(true);
+      setMinutesLoading(false);
       setError('');
       setReport(null);
       try {
-        const response = await fetch('/api/flipkart-pincode-stock', {
+        const flipkartResponse = await fetch('/api/flipkart-pincode-stock', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: deal.url }),
+          body: JSON.stringify({ url: deal.url, channel: 'flipkart' }),
           signal: controller.signal,
         });
-        const body = await response.json() as StockReport & { error?: string };
-        if (!response.ok) throw new Error(body.error ?? 'Could not check this product');
-        setReport(body);
-        onCheckedRef.current(body);
+        const flipkartBody = await flipkartResponse.json() as StockReport & { error?: string };
+        if (!flipkartResponse.ok) throw new Error(flipkartBody.error ?? 'Could not check this product');
+        if (controller.signal.aborted) return;
+        setReport(flipkartBody);
+        onCheckedRef.current(flipkartBody);
+        setLoading(false);
+        setMinutesLoading(true);
+
+        const minutesResponse = await fetch('/api/flipkart-pincode-stock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: deal.url, channel: 'minutes' }),
+          signal: controller.signal,
+        });
+        const minutesBody = await minutesResponse.json() as StockReport & { error?: string };
+        if (controller.signal.aborted) return;
+        if (!minutesResponse.ok) {
+          setError(minutesBody.error ?? 'Minutes check failed; Flipkart results are still shown.');
+          return;
+        }
+        const merged = mergeChannelReports(flipkartBody, minutesBody);
+        setReport(merged);
+        onCheckedRef.current(merged);
       } catch (caught) {
         if (caught instanceof Error && caught.name === 'AbortError') return;
         setError(caught instanceof Error ? caught.message : 'Could not check this product');
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setMinutesLoading(false);
+        }
       }
     };
     void run();
@@ -329,7 +423,8 @@ function AvailabilityDialog({ deal, onClose, onChecked }: { deal: Deal; onClose:
         </div>
         <button className="icon-btn" type="button" onClick={onClose} aria-label="Close"><X size={16}/></button>
       </div>
-      {loading && <div className="pin-stock-status" role="status"><Loader2 size={18} className="spin"/><div><b>Checking delivery</b><span>Asking Flipkart about each city pincode. This usually takes about 15 seconds.</span></div></div>}
+      {loading && <div className="pin-stock-status" role="status"><Loader2 size={18} className="spin"/><div><b>Checking Flipkart</b><span>Scanning city pincodes on Flipkart first. Minutes follows right after.</span></div></div>}
+      {!loading && minutesLoading && <div className="pin-stock-status" role="status"><Loader2 size={18} className="spin"/><div><b>Checking Minutes</b><span>Flipkart results are ready. Updating Minutes delivery.</span></div></div>}
       {error && <div className="pin-stock-error" role="alert">{error}</div>}
       {report && <div className="pin-stock pin-stock-results">
         <header>
@@ -337,7 +432,7 @@ function AvailabilityDialog({ deal, onClose, onChecked }: { deal: Deal; onClose:
           <div className="pin-stock-count"><b>{report.deliverableCount}</b><span>of {report.checked} pincodes</span></div>
         </header>
         {places.length > 0 && <div className="pin-stock-places">{places.map(([place, count]) => <span key={place}>{place}<b>{count}</b></span>)}</div>}
-        {report.deliverableCount === 0 ? <div className="pin-stock-status"><MapPin size={18}/><div><b>Not deliverable</b><span>None of the checked city pincodes can receive this listing right now.</span></div></div> : <>
+        {report.deliverableCount === 0 ? <div className="pin-stock-status"><MapPin size={18}/><div><b>Not deliverable</b><span>{minutesLoading ? 'No Flipkart hits yet — still checking Minutes.' : 'None of the checked city pincodes can receive this listing right now.'}</span></div></div> : <>
           <div className="pin-stock-search"><Search size={15}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Filter by pincode, city or delivery date" aria-label="Filter pincode results"/></div>
           <div className="pin-stock-table-wrap">
             <table>

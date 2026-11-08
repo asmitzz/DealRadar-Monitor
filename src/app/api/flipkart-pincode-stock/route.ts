@@ -1,60 +1,251 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NextResponse } from 'next/server';
+import { killAllPincodeStockScripts, killChild } from '@/lib/flipkart-pincode-stock-process';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-export const maxDuration = 120;
+export const maxDuration = 360;
 
 const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
 
-function runCheck(url: string, output: string) {
+type Channel = 'flipkart' | 'minutes' | 'both';
+
+function buildArgs(url: string, output: string, channel: Channel) {
+  // Flipkart sellers-only ~15s; Minutes uses QuickCommerceMap store pin+area list.
+  // Area coords are pre-seeded in the QCM places file.
+  const workers = channel === 'flipkart' ? '8' : '8';
+  const qcmPlaces = path.join(process.cwd(), 'data', 'flipkart-minutes-qcm-places.json');
+  const args = [SCRIPT, url, '--workers', workers, '--channel', channel, '--output', output];
+  if (channel === 'minutes' || channel === 'both') {
+    // Minutes across ~766 QCM pins can exceed 6 minutes; stop early with partial hits.
+    args.push('--cities-file', qcmPlaces, '--max-seconds', '300');
+  }
+  return { args, limitMs: channel === 'flipkart' ? 20_000 : 360_000 };
+}
+
+function parseChannel(value: unknown): Channel {
+  if (value === 'flipkart' || value === 'minutes' || value === 'both') return value;
+  return 'both';
+}
+
+function runCheck(url: string, output: string, channel: Channel, signal?: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn('python3', [SCRIPT, url, '--workers', '4', '--output', output], { cwd: process.cwd() });
+    if (signal?.aborted) {
+      reject(new Error('Scan cancelled.'));
+      return;
+    }
+    // Clear orphaned scanners so this run is not starved by leftovers.
+    killAllPincodeStockScripts();
+    const { args, limitMs } = buildArgs(url, output, channel);
+    const child = spawn('python3', args, { cwd: process.cwd() });
     let stderr = '';
+    let settled = false;
+
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (error) reject(error);
+      else resolve();
+    };
+
+    const onAbort = () => {
+      killChild(child);
+      killAllPincodeStockScripts();
+      finish(new Error('Scan cancelled.'));
+    };
+
     const timer = setTimeout(() => {
-      child.kill('SIGTERM');
-      reject(new Error('The pincode check took too long. Try again.'));
-    }, 110_000);
+      killChild(child);
+      finish(new Error(channel === 'flipkart'
+        ? 'Flipkart check took too long. Try again.'
+        : 'The pincode check took too long. Try again.'));
+    }, limitMs);
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     child.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString();
     });
     child.on('error', (error) => {
-      clearTimeout(timer);
-      reject(error);
+      finish(error);
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
+      if (signal?.aborted) {
+        finish(new Error('Scan cancelled.'));
+        return;
+      }
       if (code === 0) {
-        resolve();
+        finish();
         return;
       }
       const message = stderr.trim().split('\n').filter(Boolean).at(-1) ?? '';
-      reject(new Error(message && !message.startsWith('Traceback') ? message : 'Flipkart did not return a pincode check.'));
+      finish(new Error(message && !message.startsWith('Traceback') ? message : 'Flipkart did not return a pincode check.'));
     });
   });
 }
 
+function streamCheck(url: string, output: string, channel: Channel, signal?: AbortSignal) {
+  killAllPincodeStockScripts();
+  const { args, limitMs } = buildArgs(url, output, channel);
+  const encoder = new TextEncoder();
+  let stderr = '';
+  let closed = false;
+  let child: ChildProcess | null = null;
+
+  const cleanup = () => {
+    killChild(child);
+    killAllPincodeStockScripts();
+  };
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (payload: unknown) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(payload)}\n`));
+        } catch {
+          // consumer already gone
+        }
+      };
+
+      if (signal?.aborted) {
+        closed = true;
+        controller.close();
+        void rm(path.dirname(output), { recursive: true, force: true });
+        return;
+      }
+
+      const proc = spawn('python3', args, { cwd: process.cwd() });
+      child = proc;
+      const timer = setTimeout(() => {
+        cleanup();
+      }, limitMs);
+
+      const onAbort = () => {
+        cleanup();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      let stderrBuffer = '';
+      proc.stderr?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString();
+        stderr += text;
+        stderrBuffer += text;
+        const lines = stderrBuffer.split('\n');
+        stderrBuffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.startsWith('PROGRESS\t')) continue;
+          try {
+            send(JSON.parse(line.slice('PROGRESS\t'.length)) as unknown);
+          } catch {
+            // ignore malformed progress lines
+          }
+        }
+      });
+
+      proc.on('error', (error) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        send({ type: 'error', error: error.message || 'Could not start pincode check.' });
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
+        void rm(path.dirname(output), { recursive: true, force: true });
+      });
+
+      proc.on('close', (code) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        void (async () => {
+          try {
+            if (signal?.aborted) {
+              // Client refreshed / cancelled — do not send a final error payload.
+              return;
+            }
+            if (code === 0) {
+              const report = JSON.parse(await readFile(output, 'utf8')) as unknown;
+              send({ type: 'done', report });
+            } else if (code === null) {
+              send({ type: 'error', error: 'Scan cancelled.' });
+            } else {
+              const message = stderr.trim().split('\n').filter(Boolean).at(-1) ?? '';
+              send({
+                type: 'error',
+                error: message && !message.startsWith('Traceback') && !message.startsWith('PROGRESS\t')
+                  ? message.replace(/^PROGRESS\t/, '')
+                  : 'Flipkart did not return a pincode check.',
+              });
+            }
+          } catch (error) {
+            if (!signal?.aborted) {
+              send({
+                type: 'error',
+                error: error instanceof Error ? error.message : 'Could not read pincode report.',
+              });
+            }
+          } finally {
+            closed = true;
+            try {
+              controller.close();
+            } catch {
+              // already closed
+            }
+            await rm(path.dirname(output), { recursive: true, force: true });
+          }
+        })();
+      });
+    },
+    cancel() {
+      closed = true;
+      cleanup();
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
+    },
+  });
+}
+
 export async function POST(request: Request) {
-  let body: { url?: unknown };
+  let body: { url?: unknown; channel?: unknown; stream?: unknown };
   try {
-    body = await request.json() as { url?: unknown };
+    body = await request.json() as { url?: unknown; channel?: unknown; stream?: unknown };
   } catch {
     return NextResponse.json({ error: 'Paste a Flipkart product URL.' }, { status: 400 });
   }
   const url = typeof body.url === 'string' ? body.url.trim() : '';
   if (!url || url.length > 2000) return NextResponse.json({ error: 'Paste a Flipkart product URL.' }, { status: 400 });
+  const channel = parseChannel(body.channel);
+  const wantStream = body.stream === true || channel === 'minutes';
 
   const directory = await mkdtemp(path.join(os.tmpdir(), 'fk-pin-'));
   const output = path.join(directory, 'report.json');
+
+  if (wantStream) {
+    return streamCheck(url, output, channel, request.signal);
+  }
+
   try {
-    await runCheck(url, output);
+    await runCheck(url, output, channel, request.signal);
     const report = JSON.parse(await readFile(output, 'utf8')) as unknown;
     return NextResponse.json(report, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Could not check pincodes.';
+    if (message === 'Scan cancelled.' || request.signal.aborted) {
+      return NextResponse.json({ error: 'Scan cancelled.' }, { status: 499 });
+    }
     const status = message.includes('pid') || message.includes('pincode') || message.includes('Paste') ? 400 : 502;
     return NextResponse.json({ error: message }, { status });
   } finally {

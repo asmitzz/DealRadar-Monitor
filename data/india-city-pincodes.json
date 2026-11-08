@@ -1,145 +1,2377 @@
 [
-  {"pincode": "110001", "place": "Delhi"},
-  {"pincode": "110017", "place": "Delhi"},
-  {"pincode": "110059", "place": "Delhi"},
-  {"pincode": "110085", "place": "Delhi"},
-  {"pincode": "110092", "place": "Delhi"},
-  {"pincode": "121001", "place": "Faridabad"},
-  {"pincode": "122001", "place": "Gurugram"},
-  {"pincode": "122018", "place": "Gurugram"},
-  {"pincode": "124001", "place": "Rohtak"},
-  {"pincode": "125001", "place": "Hisar"},
-  {"pincode": "132001", "place": "Karnal"},
-  {"pincode": "134003", "place": "Ambala"},
-  {"pincode": "140001", "place": "Rupnagar"},
-  {"pincode": "141001", "place": "Ludhiana"},
-  {"pincode": "143001", "place": "Amritsar"},
-  {"pincode": "144001", "place": "Jalandhar"},
-  {"pincode": "147001", "place": "Patiala"},
-  {"pincode": "151001", "place": "Bathinda"},
-  {"pincode": "160017", "place": "Chandigarh"},
-  {"pincode": "171001", "place": "Shimla"},
-  {"pincode": "175001", "place": "Mandi"},
-  {"pincode": "180001", "place": "Jammu"},
-  {"pincode": "190001", "place": "Srinagar"},
-  {"pincode": "194101", "place": "Leh"},
-  {"pincode": "201001", "place": "Ghaziabad"},
-  {"pincode": "201301", "place": "Noida"},
-  {"pincode": "208001", "place": "Kanpur"},
-  {"pincode": "211001", "place": "Prayagraj"},
-  {"pincode": "221001", "place": "Varanasi"},
-  {"pincode": "226001", "place": "Lucknow"},
-  {"pincode": "244001", "place": "Moradabad"},
-  {"pincode": "248001", "place": "Dehradun"},
-  {"pincode": "250001", "place": "Meerut"},
-  {"pincode": "263139", "place": "Nainital"},
-  {"pincode": "273001", "place": "Gorakhpur"},
-  {"pincode": "282001", "place": "Agra"},
-  {"pincode": "301001", "place": "Alwar"},
-  {"pincode": "302001", "place": "Jaipur"},
-  {"pincode": "305001", "place": "Ajmer"},
-  {"pincode": "311001", "place": "Bhilwara"},
-  {"pincode": "313001", "place": "Udaipur"},
-  {"pincode": "324001", "place": "Kota"},
-  {"pincode": "326001", "place": "Jhalawar"},
-  {"pincode": "334001", "place": "Bikaner"},
-  {"pincode": "335001", "place": "Sri Ganganagar"},
-  {"pincode": "342001", "place": "Jodhpur"},
-  {"pincode": "344001", "place": "Barmer"},
-  {"pincode": "360001", "place": "Rajkot"},
-  {"pincode": "361001", "place": "Jamnagar"},
-  {"pincode": "364001", "place": "Bhavnagar"},
-  {"pincode": "380001", "place": "Ahmedabad"},
-  {"pincode": "380015", "place": "Ahmedabad"},
-  {"pincode": "382010", "place": "Gandhinagar"},
-  {"pincode": "390001", "place": "Vadodara"},
-  {"pincode": "395003", "place": "Surat"},
-  {"pincode": "396191", "place": "Vapi"},
-  {"pincode": "400001", "place": "Mumbai"},
-  {"pincode": "400050", "place": "Mumbai"},
-  {"pincode": "400053", "place": "Mumbai"},
-  {"pincode": "400601", "place": "Thane"},
-  {"pincode": "400705", "place": "Navi Mumbai"},
-  {"pincode": "403001", "place": "Panaji"},
-  {"pincode": "403512", "place": "Mapusa"},
-  {"pincode": "411001", "place": "Pune"},
-  {"pincode": "411014", "place": "Pune"},
-  {"pincode": "412207", "place": "Pune"},
-  {"pincode": "413001", "place": "Solapur"},
-  {"pincode": "414001", "place": "Ahilyanagar"},
-  {"pincode": "416001", "place": "Kolhapur"},
-  {"pincode": "421301", "place": "Kalyan"},
-  {"pincode": "422001", "place": "Nashik"},
-  {"pincode": "431001", "place": "Chhatrapati Sambhajinagar"},
-  {"pincode": "440001", "place": "Nagpur"},
-  {"pincode": "444001", "place": "Akola"},
-  {"pincode": "452001", "place": "Indore"},
-  {"pincode": "456001", "place": "Ujjain"},
-  {"pincode": "462001", "place": "Bhopal"},
-  {"pincode": "474001", "place": "Gwalior"},
-  {"pincode": "482001", "place": "Jabalpur"},
-  {"pincode": "492001", "place": "Raipur"},
-  {"pincode": "495001", "place": "Bilaspur"},
-  {"pincode": "500001", "place": "Hyderabad"},
-  {"pincode": "500032", "place": "Hyderabad"},
-  {"pincode": "500081", "place": "Hyderabad"},
-  {"pincode": "503001", "place": "Nizamabad"},
-  {"pincode": "506001", "place": "Warangal"},
-  {"pincode": "515001", "place": "Anantapur"},
-  {"pincode": "517501", "place": "Tirupati"},
-  {"pincode": "518001", "place": "Kurnool"},
-  {"pincode": "520001", "place": "Vijayawada"},
-  {"pincode": "522001", "place": "Guntur"},
-  {"pincode": "524001", "place": "Nellore"},
-  {"pincode": "530001", "place": "Visakhapatnam"},
-  {"pincode": "533101", "place": "Rajahmundry"},
-  {"pincode": "560001", "place": "Bengaluru"},
-  {"pincode": "560038", "place": "Bengaluru"},
-  {"pincode": "560066", "place": "Bengaluru"},
-  {"pincode": "560100", "place": "Bengaluru"},
-  {"pincode": "570001", "place": "Mysuru"},
-  {"pincode": "575001", "place": "Mangaluru"},
-  {"pincode": "580001", "place": "Hubballi"},
-  {"pincode": "590001", "place": "Belagavi"},
-  {"pincode": "600001", "place": "Chennai"},
-  {"pincode": "600028", "place": "Chennai"},
-  {"pincode": "600100", "place": "Chennai"},
-  {"pincode": "605001", "place": "Puducherry"},
-  {"pincode": "620001", "place": "Tiruchirappalli"},
-  {"pincode": "625001", "place": "Madurai"},
-  {"pincode": "641001", "place": "Coimbatore"},
-  {"pincode": "670001", "place": "Kannur"},
-  {"pincode": "673001", "place": "Kozhikode"},
-  {"pincode": "682001", "place": "Kochi"},
-  {"pincode": "695001", "place": "Thiruvananthapuram"},
-  {"pincode": "700001", "place": "Kolkata"},
-  {"pincode": "700091", "place": "Kolkata"},
-  {"pincode": "711101", "place": "Howrah"},
-  {"pincode": "737101", "place": "Gangtok"},
-  {"pincode": "744101", "place": "Port Blair"},
-  {"pincode": "751001", "place": "Bhubaneswar"},
-  {"pincode": "752001", "place": "Puri"},
-  {"pincode": "753001", "place": "Cuttack"},
-  {"pincode": "756001", "place": "Balasore"},
-  {"pincode": "757001", "place": "Baripada"},
-  {"pincode": "759001", "place": "Angul"},
-  {"pincode": "760001", "place": "Berhampur"},
-  {"pincode": "766001", "place": "Bhawanipatna"},
-  {"pincode": "768001", "place": "Sambalpur"},
-  {"pincode": "769001", "place": "Rourkela"},
-  {"pincode": "781001", "place": "Guwahati"},
-  {"pincode": "784001", "place": "Tezpur"},
-  {"pincode": "788001", "place": "Silchar"},
-  {"pincode": "791111", "place": "Itanagar"},
-  {"pincode": "793001", "place": "Shillong"},
-  {"pincode": "795001", "place": "Imphal"},
-  {"pincode": "796001", "place": "Aizawl"},
-  {"pincode": "797001", "place": "Kohima"},
-  {"pincode": "799001", "place": "Agartala"},
-  {"pincode": "800001", "place": "Patna"},
-  {"pincode": "823001", "place": "Gaya"},
-  {"pincode": "826001", "place": "Dhanbad"},
-  {"pincode": "831001", "place": "Jamshedpur"},
-  {"pincode": "834001", "place": "Ranchi"},
-  {"pincode": "842001", "place": "Muzaffarpur"}
+  {
+    "pincode": "110001",
+    "place": "Delhi",
+    "areas": [
+      "New Delhi",
+      "Baroda House",
+      "Bengali Market",
+      "Bhagat Singh Market",
+      "Connaught Place",
+      "Constitution House",
+      "Election Commission",
+      "Janpath",
+      "Krishi Bhawan",
+      "Lady Harding Medical College",
+      "North Avenue",
+      "Parliament House",
+      "Patiala House",
+      "Pragati Maidan",
+      "Pragati Maidan Camp",
+      "Rail Bhawan",
+      "Sansad Marg",
+      "Sansadiya Soudh",
+      "Secretariat North",
+      "Shastri Bhawan",
+      "Supreme Court"
+    ],
+    "state": "Delhi"
+  },
+  {
+    "pincode": "110017",
+    "place": "Delhi",
+    "areas": [
+      "Malviya Nagar (South Delhi)",
+      "Distt. Court Complex, Saket",
+      "MMTC/STC Colony",
+      "Panchsheel Enclave",
+      "Pushp Vihar",
+      "Saket (South Delhi)",
+      "Sarvodya Enclave",
+      "South Malviya Nagar"
+    ],
+    "state": "Delhi"
+  },
+  {
+    "pincode": "110059",
+    "place": "Delhi",
+    "areas": [
+      "D. K. Mohan Garden",
+      "Hastal Village",
+      "Jeevan Park",
+      "Matiala",
+      "Uttam Nagar"
+    ],
+    "state": "Delhi"
+  },
+  {
+    "pincode": "110085",
+    "place": "Delhi",
+    "areas": [
+      "Naharpur",
+      "Rohini Sector-7",
+      "Avantika",
+      "Prashant Vihar",
+      "Rithala",
+      "Rohini Courts",
+      "Rohini sec-11",
+      "Rohini Sector 5"
+    ],
+    "state": "Delhi"
+  },
+  {
+    "pincode": "110092",
+    "place": "Delhi",
+    "areas": [
+      "Laxmi Nagar (East Delhi)",
+      "Anand Vihar",
+      "IP Extension",
+      "Mandawali Fazalpur",
+      "Nirman Vihar",
+      "Shakarpur",
+      "Surajmal Vihar",
+      "Yozna Vihar"
+    ],
+    "state": "Delhi"
+  },
+  {
+    "pincode": "121001",
+    "place": "Faridabad",
+    "areas": [
+      "Faridabad NIT",
+      "Factory Area Faridabad",
+      "Feroz Gandhi Nagar Faridabad",
+      "Industrial Area Faridabad",
+      "N.I.F.M. Faridabad",
+      "Nh-2 Faridabad",
+      "Nh-3 Faridabad",
+      "Nh-4 Faridabad"
+    ],
+    "state": "Haryana"
+  },
+  {
+    "pincode": "122001",
+    "place": "Gurugram",
+    "areas": [
+      "Gurgaon",
+      "Arjun Nagar",
+      "Basai Road",
+      "Gurgaon Kty.",
+      "Gurgaon Sector 17",
+      "Gurgaon South City I",
+      "Khandsa Road",
+      "Mini Sectt.",
+      "New Colony (Gurgaon)",
+      "Shivaji Nagar (Gurgaon)",
+      "Sohna Adda",
+      "Urban Estate (Gurgaon)"
+    ],
+    "state": "Haryana"
+  },
+  {
+    "pincode": "122018",
+    "place": "Gurugram",
+    "areas": [
+      "Gurgaon South City II"
+    ],
+    "state": "Haryana"
+  },
+  {
+    "pincode": "124001",
+    "place": "Rohtak",
+    "areas": [
+      "Rohtak",
+      "Bus Stand",
+      "DLF Colony Rohtak",
+      "Gandhi Camp",
+      "Gohana Road (Rohtak)",
+      "Janta Colony Rohtak",
+      "Jhajjar Road Rohtak",
+      "M.D. University Rohtak",
+      "Medical College (Rohtak)",
+      "Model Town (Rohtak)",
+      "Rohtak Sector I",
+      "Rohtak Town",
+      "Sector-4 Rohtak",
+      "Shivaji Colony"
+    ],
+    "state": "Haryana"
+  },
+  {
+    "pincode": "125001",
+    "place": "Hisar",
+    "areas": [
+      "Hisar",
+      "Auto Market Hisar",
+      "Gju Hisar",
+      "H;t;m;hisar",
+      "Hisar  Nai Mandi",
+      "Hisar City",
+      "Hisar Kty",
+      "M.C.Hisar",
+      "Mini. Sectt,hisar",
+      "N A M Hisar",
+      "Patel Nager Hisar"
+    ],
+    "state": "Haryana"
+  },
+  {
+    "pincode": "132001",
+    "place": "Karnal",
+    "areas": [
+      "Canal Colony",
+      "Cssri",
+      "Karnal",
+      "Jundla",
+      "Kanral Industrial Area",
+      "Karnal City",
+      "Karnal GBS",
+      "Karnal HBC",
+      "Karnal Kutchery",
+      "Karnal Model Town",
+      "Karnal NDRI",
+      "Karnal New Prem Nagar",
+      "Karnal Partap Pura",
+      "Karnal Railway Road",
+      "Karnal Ram Nagar",
+      "Karnal Sadar Bazar",
+      "Karnal Sector-6",
+      "Mini sectt- sector-12 Kanral",
+      "Sector 4 Karnal",
+      "Sector-8 Karnal"
+    ],
+    "state": "Haryana"
+  },
+  {
+    "pincode": "134003",
+    "place": "Ambala",
+    "areas": [
+      "Ambala City",
+      "Adarsh Nagar",
+      "Ambala  City Kucthery",
+      "Anaj Mandi (Ambala)",
+      "Bazar Basti Ram",
+      "D.A.V.College",
+      "Model Town Ambala City",
+      "Motor Stand",
+      "Preet Nagar (Ambala)",
+      "Prem Nagar (Ambala)",
+      "Railway Road Ambala City",
+      "Subzi  Mandi"
+    ],
+    "state": "Haryana"
+  },
+  {
+    "pincode": "140001",
+    "place": "Rupnagar",
+    "areas": [
+      "Ropar",
+      "Minisectt Ropar",
+      "Thermal Plant Colony Ropar"
+    ],
+    "state": "Punjab"
+  },
+  {
+    "pincode": "141001",
+    "place": "Ludhiana",
+    "areas": [
+      "Ludhiana",
+      "Bharat Nagar (Ludhiana)",
+      "Durgapuri",
+      "Ludhiana Kty",
+      "New Courts",
+      "P&t Colony (Ludhiana)",
+      "Sarabha Nagar",
+      "Satsang Road",
+      "Sidhpeeth"
+    ],
+    "state": "Punjab"
+  },
+  {
+    "pincode": "143001",
+    "place": "Amritsar",
+    "areas": [
+      "Amritsar",
+      "Amritsar Kty",
+      "Chowk Rattan Singh",
+      "Durgiana Mandir",
+      "Hide Market",
+      "Kangra Colony",
+      "Lawrence Road",
+      "Medical College (Amritsar)",
+      "Nawan Kot",
+      "NRL Workshop",
+      "SpeedPost Centre BDC",
+      "Sultan Wind Gate",
+      "Vijaya Nagar"
+    ],
+    "state": "Punjab"
+  },
+  {
+    "pincode": "144001",
+    "place": "Jalandhar",
+    "areas": [
+      "Jalandhar City",
+      "Bazar Shahidan",
+      "Fentonganj",
+      "General Bus Stand (Jalandhar)",
+      "Lajpat Nagar (Jalandhar)",
+      "N R Colony",
+      "Railway Road (Jalandhar)",
+      "Rasta Mohalla",
+      "S U S Nagar",
+      "Sant Nagar (Jalandhar)",
+      "Session Court (Jalandhar)",
+      "Shakti Nagar (Jalandhar)"
+    ],
+    "state": "Punjab"
+  },
+  {
+    "pincode": "147001",
+    "place": "Patiala",
+    "areas": [
+      "Patiala",
+      "Bahera Road Patiala",
+      "Civil Lines Patiala",
+      "Dukhniwaran Sahib",
+      "Jaurian Bhattian",
+      "Law Court",
+      "Medical College (Patiala)",
+      "Patiala City",
+      "Ragho Majra Patiala",
+      "Sheran Wala Gate Patiala"
+    ],
+    "state": "Punjab"
+  },
+  {
+    "pincode": "151001",
+    "place": "Bathinda",
+    "areas": [
+      "Bathinda",
+      "Ind. Estate Bathinda",
+      "Kamla Nehru Colony Bathinda",
+      "Nai Basti Bathinda"
+    ],
+    "state": "Punjab"
+  },
+  {
+    "pincode": "160017",
+    "place": "Chandigarh",
+    "areas": [
+      "Chandigarh"
+    ],
+    "state": "Chandigarh"
+  },
+  {
+    "pincode": "171001",
+    "place": "Shimla",
+    "areas": [
+      "Shimla",
+      "Busstand",
+      "Combermere",
+      "CPRI",
+      "IGMC",
+      "Shimla High Court"
+    ],
+    "state": "Himachal Pradesh"
+  },
+  {
+    "pincode": "175001",
+    "place": "Mandi",
+    "areas": [
+      "Alathu",
+      "Bari Gumanu",
+      "Bijni",
+      "Bir",
+      "Drang",
+      "Dudar",
+      "Kotmorse",
+      "Majhwar",
+      "Mandi",
+      "Marathu",
+      "Padhiun",
+      "Pali",
+      "Randhara",
+      "Rehardhar",
+      "Sadyana",
+      "Talyahar",
+      "Tandu",
+      "Tarnoh",
+      "Tilli",
+      "Jail Road (Mandi)",
+      "Khaliar",
+      "Mangwain Mohalla",
+      "Paddal",
+      "Purani Mandi"
+    ],
+    "state": "Himachal Pradesh"
+  },
+  {
+    "pincode": "180001",
+    "place": "Jammu",
+    "areas": [
+      "Jammu",
+      "Bakshinagar",
+      "Dhounthly Bazar",
+      "Jammu Market",
+      "Kachi Chowni",
+      "Mubarak Mandi",
+      "New Secretariat Jammu",
+      "O.H.Road",
+      "Peermitha",
+      "R.N.Bazar",
+      "Shaheedi Chowk Jammu",
+      "Shaktinagar Jammu"
+    ],
+    "state": "Jammu & Kashmir"
+  },
+  {
+    "pincode": "190001",
+    "place": "Srinagar",
+    "areas": [
+      "Srinagar",
+      "Badyar Balla",
+      "Court Road",
+      "Lal Chowk",
+      "Nehru Park",
+      "S.K.Sectrate",
+      "Sathu"
+    ],
+    "state": "Jammu & Kashmir"
+  },
+  {
+    "pincode": "194101",
+    "place": "Leh",
+    "areas": [
+      "Bazgo",
+      "Chuchot Gongma",
+      "Chuchot Shama",
+      "Chuchot Yokma",
+      "Chuchul",
+      "Durbuk",
+      "Faing",
+      "Horzey",
+      "Leh",
+      "Matho",
+      "Ney",
+      "Nomoo",
+      "Nyoma",
+      "Spituk",
+      "Stok",
+      "Leh City"
+    ],
+    "state": "Jammu & Kashmir"
+  },
+  {
+    "pincode": "201001",
+    "place": "Ghaziabad",
+    "areas": [
+      "Ghaziabad",
+      "Ashok Nagar (Ghaziabad)",
+      "Nehru Nagar (Ghaziabad)",
+      "Ramte Ram Road"
+    ],
+    "state": "Uttar Pradesh"
+  },
+  {
+    "pincode": "201301",
+    "place": "Noida",
+    "areas": [
+      "Noida",
+      "Noida Sector 12",
+      "Noida Sector 16",
+      "Noida Sector 27"
+    ],
+    "state": "Uttar Pradesh"
+  },
+  {
+    "pincode": "208001",
+    "place": "Kanpur",
+    "areas": [
+      "Aanupur",
+      "Baripal",
+      "Bhandauli",
+      "Bibipur",
+      "Hathika",
+      "Kanpur",
+      "Kodwa",
+      "Lalpur Shivrajpur",
+      "Maitha",
+      "Maitha R.S.",
+      "Sajeti",
+      "Sambhuai",
+      "B N Shukla & Sons",
+      "Birhana Raod",
+      "Colonelganj (Kanpur Nagar)",
+      "Cotton Mill",
+      "Dhankutti",
+      "Elgin Mills",
+      "Fahimabad",
+      "Farrashkhana",
+      "Gwaltoli",
+      "Hatia (Kanpur Nagar)",
+      "K M Street",
+      "Kanpur Court",
+      "Kanpur West",
+      "Naveen Market",
+      "Nayaganj",
+      "Oe Factory",
+      "Philkhana"
+    ],
+    "state": "Uttar Pradesh"
+  },
+  {
+    "pincode": "211001",
+    "place": "Prayagraj",
+    "areas": [
+      "Allahabad",
+      "Allahabad New Cantt",
+      "K N Marg",
+      "Kayastha Pathshala",
+      "Leader",
+      "M G Marg",
+      "Malaka",
+      "S N Marg"
+    ],
+    "state": "Uttar Pradesh"
+  },
+  {
+    "pincode": "221001",
+    "place": "Varanasi",
+    "areas": [
+      "Varanasi",
+      "Bengalitola",
+      "Bunker Market",
+      "Chaukhamba",
+      "Chetganj",
+      "Daranagar (Varanasi)",
+      "Dasaswmedh",
+      "Gaighat",
+      "Hanuman Phathak",
+      "Hanumanghat",
+      "Iswargangi",
+      "Jaitpura",
+      "Kabirchaura",
+      "Kashi Viswnath Mandir",
+      "Kasi Rs",
+      "Kedarghat",
+      "Madanpura",
+      "Mahamandal",
+      "Ramapura",
+      "Rani Bhawani Katra",
+      "Sarva Seva Sangh",
+      "Shivala",
+      "Varanasi City",
+      "Vijay Sirohi Nagar"
+    ],
+    "state": "Uttar Pradesh"
+  },
+  {
+    "pincode": "226001",
+    "place": "Lucknow",
+    "areas": [
+      "Lucknow",
+      "A P Sabha",
+      "Canal Colony",
+      "CPMG Campus",
+      "Darul Safa",
+      "Gokhley Marg",
+      "H C Bench",
+      "Jawahar Bhawan",
+      "Lalbagh (Lucknow)",
+      "Secretariat (Lucknow)"
+    ],
+    "state": "Uttar Pradesh"
+  },
+  {
+    "pincode": "244001",
+    "place": "Moradabad",
+    "areas": [
+      "Beejna",
+      "Bhaisian",
+      "Devapur Mustkam Pur",
+      "Faredi",
+      "Godhi",
+      "Hasanpur Katia",
+      "Hathala Colony",
+      "Husainpur Hamir",
+      "Jahangirpur",
+      "Lakri Fazalpur",
+      "Macharria",
+      "Moradabad",
+      "Mughal Pura",
+      "Mukarrabpur",
+      "Noorpur",
+      "Rajpur Kesaria",
+      "Sitapuri",
+      "Sonakpur",
+      "Sultanpur Dost",
+      "Tumaria Kalan",
+      "Uncha Gaon",
+      "24bn Pac Mbd",
+      "Faij Ganj Bazar",
+      "Galshaheed",
+      "Gandhi Nagar (Moradabad)",
+      "Katghar (Moradabad)",
+      "Mandi Naj",
+      "Moradabad City",
+      "Moradabad Kutchery",
+      "Moradabad R.S.",
+      "Nai Basti (Moradabad)",
+      "Nawabpura",
+      "P.A.C. Moradabad",
+      "P.T.C. Moradabad",
+      "R N . Area",
+      "R.T.S. Moradabad",
+      "S.P.F. Mrd",
+      "Stationroad",
+      "Town Hall (Moradabad)"
+    ],
+    "state": "Uttar Pradesh"
+  },
+  {
+    "pincode": "248001",
+    "place": "Dehradun",
+    "areas": [
+      "Balawala",
+      "Bhaniawala",
+      "Dehradun",
+      "Harrawala",
+      "K.P.Kshetra",
+      "Kanwali",
+      "Mothrowala",
+      "Araghar",
+      "Arahat Bazar",
+      "Ballupur",
+      "Cannaught Place",
+      "CDA(A.F)",
+      "Dalanwala",
+      "Dehradun City",
+      "Dehradun Kty",
+      "Dilaram Bazar",
+      "Govindgarh (Dehradun)",
+      "Hathi Barkala",
+      "Kanwali Road",
+      "Karanpur",
+      "Neshvilla Road",
+      "Nivh",
+      "Patel Nagar (Dehradun)",
+      "Rispana",
+      "Sachivalaya Parisar",
+      "Sayedwala"
+    ],
+    "state": "Uttarakhand"
+  },
+  {
+    "pincode": "250001",
+    "place": "Meerut",
+    "areas": [
+      "Abdullapur",
+      "Bana",
+      "Bhatipura",
+      "Dabka",
+      "Gurukul Dorli",
+      "Incholi",
+      "Jatauli",
+      "Kastla Shamshernagar",
+      "Kayastha Badha",
+      "Mainthna Inder Singh",
+      "Maukhas",
+      "Meerut Cantt",
+      "Mundali",
+      "Muzaffarnagar Saini",
+      "Phalauda",
+      "Rajpura",
+      "Rasulpur Aurangabad",
+      "Rukanpur Morna",
+      "Sikhera",
+      "Abulane",
+      "Begum Bagh",
+      "Belvedere",
+      "Boundary Road",
+      "Defence Colony (Meerut)",
+      "Ganganagar",
+      "Kanker Khera",
+      "Kaseru Khera",
+      "Krishana Nagar",
+      "P. R. C.",
+      "R.A.Bazar",
+      "Sardhana Road",
+      "Victoria Park"
+    ],
+    "state": "Uttar Pradesh"
+  },
+  {
+    "pincode": "263139",
+    "place": "Nainital",
+    "areas": [
+      "Anandpur",
+      "Arjunpur",
+      "Bail Parao",
+      "Bari Mukhani",
+      "Chakalua",
+      "Chausala",
+      "Chorgalia",
+      "Daulatpur",
+      "Dewalchaur",
+      "Fathepur",
+      "Haldwani",
+      "Haripura Naik",
+      "Indranagar",
+      "Industrial Estate",
+      "Kathgharia",
+      "Kishanpur",
+      "Lamachaur",
+      "Manpur Paschim",
+      "Mota Haldu",
+      "Bareilly Road",
+      "Bhotia Parao",
+      "Haldu Chaur",
+      "Kaladhungi Road",
+      "Kunwarpur",
+      "Kusumkhera",
+      "Painth Parao"
+    ],
+    "state": "Uttarakhand"
+  },
+  {
+    "pincode": "273001",
+    "place": "Gorakhpur",
+    "areas": [
+      "Gorakhpur",
+      "Ilahibagh",
+      "Jafra Bazar",
+      "Alinagar",
+      "Allahadadpur",
+      "Bank Road (Gorakhpur)",
+      "Betia Hata",
+      "Bilandpur",
+      "Buxipur",
+      "Civil Court (Gorakhpur)",
+      "Daudpur",
+      "Dharamshala",
+      "Golghar",
+      "Gorakhpur Kutchery",
+      "Kazipur Kalan",
+      "Labour Camp"
+    ],
+    "state": "Uttar Pradesh"
+  },
+  {
+    "pincode": "282001",
+    "place": "Agra",
+    "areas": [
+      "Agra",
+      "15 Btn PAC Agra",
+      "509 Command",
+      "Agra Barrcks",
+      "Balu Ganj",
+      "Deori Road",
+      "G. L. Emporiaumi",
+      "Hotal Clarkshiraj",
+      "Idgha Colony",
+      "Indrapuram",
+      "Namner",
+      "P.R.R",
+      "Rakabganj",
+      "Sadar Bazar (Agra)",
+      "Sarai Khawaja",
+      "Seola Jat",
+      "Sultan Pura",
+      "Taj",
+      "Tajganj"
+    ],
+    "state": "Uttar Pradesh"
+  },
+  {
+    "pincode": "301001",
+    "place": "Alwar",
+    "areas": [
+      "Akbarpur",
+      "Alwar",
+      "Bagarrajput",
+      "Bamboli",
+      "Bhoggore",
+      "Burja",
+      "Diwakari",
+      "Ghat",
+      "Itarana Alwar",
+      "Khuteta Kalan",
+      "Machari",
+      "Madhogarh",
+      "Mahuakhurd",
+      "Nangli Megha",
+      "Raisis",
+      "Siliserh",
+      "Toolera",
+      "Umren",
+      "Alwar Bus Stand",
+      "Aryanagar Alwar",
+      "Delhi Gate Alwar",
+      "H.B.Colony Alwar",
+      "Malakhera Gate Alwar",
+      "Railway Station Alwar",
+      "Ranjeet Nager",
+      "Sectt. Alwar",
+      "Shivajee Park Alwar",
+      "Tripoliya Alwar"
+    ],
+    "state": "Rajasthan"
+  },
+  {
+    "pincode": "302001",
+    "place": "Jaipur",
+    "areas": [
+      "Jaipur",
+      "Ashok Nagar (Jaipur)",
+      "Bhura Tiba",
+      "C.P.M.G",
+      "Chandpole Bazar",
+      "Indra Bazar",
+      "M.I.Road",
+      "Purani Basti (Jaipur)",
+      "Rajasthan State Hotel"
+    ],
+    "state": "Rajasthan"
+  },
+  {
+    "pincode": "305001",
+    "place": "Ajmer",
+    "areas": [
+      "Ajmer",
+      "Alwar Gate Ajmer",
+      "Ashok Marg Ajmer",
+      "Bhajan Ganj Ajmer",
+      "Dargha Shareef Ajmer",
+      "Dhan Mandi Ajmer",
+      "Ganj Ajmer",
+      "Gujar Dharti Ajmer",
+      "Jln Hospital Ajmer",
+      "Jones Ganj Ajmer",
+      "Kaiser Ganj Ajmer",
+      "Kutchery (Ajmer)",
+      "Loco Work Shop Ajmer",
+      "Nagra Ajmer",
+      "Naya Bazar (Ajmer)",
+      "Raj. Edu. Board Ajmer",
+      "RPSC Ajmer",
+      "Session Court Ajmer",
+      "Shastri Nagar (Ajmer)"
+    ],
+    "state": "Rajasthan"
+  },
+  {
+    "pincode": "311001",
+    "place": "Bhilwara",
+    "areas": [
+      "Bhilwara",
+      "Azad Nagar (Bhilwara)",
+      "Bapunagar Bhilwara",
+      "Bhilwara City",
+      "Bhilwara Court",
+      "Bhilwara Rly Station",
+      "Indra Market",
+      "Kashipuri Bhilwara",
+      "Krisi Upaj Mandi Bwa",
+      "Labour Colony (Bhilwara)",
+      "Subhash Nagar-Bhilwara"
+    ],
+    "state": "Rajasthan"
+  },
+  {
+    "pincode": "313001",
+    "place": "Udaipur",
+    "areas": [
+      "Balicha",
+      "Bhuwana",
+      "Dakan Kotra",
+      "Dhinkli",
+      "Dhundi",
+      "Fatehpur",
+      "Karda",
+      "Kathar",
+      "Kewda Khurd",
+      "Palodara",
+      "Paner",
+      "Piladhar",
+      "Royda",
+      "Saveena",
+      "Titardi",
+      "Udaipur Shastri Circle",
+      "Udaipur City",
+      "Udaipur Fatehpura",
+      "Udaipur Macchala Magra",
+      "Udaipur Naya Sarafa",
+      "Udaipur Palace Road",
+      "Udaipur Pratapnagar",
+      "Udaipur Railway Station",
+      "Udaipur Rani Road",
+      "Udaipur Station Road",
+      "Udaipur Surajpole",
+      "Udaipur University Campus"
+    ],
+    "state": "Rajasthan"
+  },
+  {
+    "pincode": "324001",
+    "place": "Kota",
+    "areas": [
+      "Borabas",
+      "Borkheda",
+      "Dolya",
+      "Kota",
+      "Naya Nohra",
+      "Kota Kutchery",
+      "Nayapura Kota",
+      "Subhash Marg Kota"
+    ],
+    "state": "Rajasthan"
+  },
+  {
+    "pincode": "326001",
+    "place": "Jhalawar",
+    "areas": [
+      "Bagher",
+      "Bhimsagar Dam",
+      "Borda Mau",
+      "Duragpura",
+      "Gagron",
+      "Gordhanpura",
+      "Harigarh",
+      "Jhalawar",
+      "Laiphal",
+      "Mandawar",
+      "Mundla",
+      "Collectorate Jhalawar"
+    ],
+    "state": "Rajasthan"
+  },
+  {
+    "pincode": "334001",
+    "place": "Bikaner",
+    "areas": [
+      "Akasar",
+      "Amarpura",
+      "Bachasar",
+      "Bholasar Budhan",
+      "Bikaner",
+      "Gadhwala",
+      "Gajner Palace",
+      "Gusainsar",
+      "Jaimalsar",
+      "Jalwali",
+      "Kalasar",
+      "Kanasar",
+      "Karmisar",
+      "Kawani",
+      "Kelan",
+      "Khari Charnan",
+      "Kolasar",
+      "Lakhusar",
+      "Makrasar",
+      "Nal Bari",
+      "Norangdesar",
+      "Rajasar Bhatiyan",
+      "Shiv Bari",
+      "Sujandeser",
+      "Surdhana Chauhanan",
+      "Surjara",
+      "Bikaner City",
+      "Bikaner Kutchery",
+      "D.ffice",
+      "Dungar College",
+      "Jassusar Gate",
+      "Kotegate",
+      "Lalgarh Road",
+      "Lalkar",
+      "M.G.Road",
+      "Mohta Chowk",
+      "Pabubari",
+      "Rani Bazar",
+      "Sadul Colony",
+      "Sitla Gate",
+      "Station Road (Bikaner)"
+    ],
+    "state": "Rajasthan"
+  },
+  {
+    "pincode": "335001",
+    "place": "Sri Ganganagar",
+    "areas": [
+      "12z",
+      "Chakbhagsar",
+      "Sriganganagar",
+      "15 Z",
+      "3 Y",
+      "Block Area",
+      "Chak 20 GG",
+      "Chak 5 E Chhoti",
+      "Chak 5 Ll",
+      "Fathui",
+      "Goushala Road",
+      "Kalian",
+      "Khatlabana",
+      "Maderan",
+      "Mandi Sriganganagar",
+      "Mohanpura",
+      "Mukarjee Nagar",
+      "Purani Abadi",
+      "Rohiranwali Rathan",
+      "Rohirawali Suthran",
+      "Sadhuwali",
+      "Sahuwala",
+      "Sriganganagar Rs"
+    ],
+    "state": "Rajasthan"
+  },
+  {
+    "pincode": "342001",
+    "place": "Jodhpur",
+    "areas": [
+      "Agolai",
+      "Bambore Darjiyan",
+      "Barli",
+      "Bavarli",
+      "Chokhan",
+      "Dhandhaniya",
+      "Dhandhaniya Bhayalan",
+      "Jodhpur",
+      "Joliyali",
+      "Lodi Daijran",
+      "Surani",
+      "Jodhpur Bhagat Ki Kothi",
+      "Jodhpur City",
+      "Jodhpur Cloth Market",
+      "Jodhpur Girdikot",
+      "Jodhpur University Campus",
+      "Kabutaron Ka Chowk",
+      "Railway Office",
+      "Siwanchi Gate"
+    ],
+    "state": "Rajasthan"
+  },
+  {
+    "pincode": "344001",
+    "place": "Barmer",
+    "areas": [
+      "Atimalani",
+      "Barmer",
+      "Barmer Agore",
+      "Bhadkha",
+      "Bhanwarlai",
+      "Bola",
+      "Derasar",
+      "Gangala",
+      "Garal",
+      "Gehun",
+      "Hapon Ki Dhani",
+      "Hathma",
+      "Indroi",
+      "Jalipa",
+      "Jasai",
+      "Jaydu",
+      "Kagau",
+      "Kapurdi",
+      "Khadeen",
+      "Khara Rathodan",
+      "Kharia Tala",
+      "Khudasa",
+      "Kurla",
+      "Langera",
+      "Magne Ki Dhani",
+      "Mahabar",
+      "Malpura",
+      "Marudi",
+      "Mithra Khurd",
+      "Nokh",
+      "Para",
+      "Redana",
+      "Shivkar",
+      "Sinyani",
+      "Uttarl R.S.",
+      "Barmer Coll",
+      "Barmer DB",
+      "Barmer PR",
+      "Barmer RS"
+    ],
+    "state": "Rajasthan"
+  },
+  {
+    "pincode": "360001",
+    "place": "Rajkot",
+    "areas": [
+      "Rajkot",
+      "Rajkot City",
+      "Rajkot Collectorate",
+      "Rajkot D H College",
+      "Rajkot Jairaj Plot",
+      "Rajkot Jn. Plot",
+      "Rajkot Kalavad Road",
+      "Rajkot Mandvi Chowk",
+      "Rajkot Mochi Bazar",
+      "Rajkot Municipal Corporation",
+      "Rajkot New Jagnath Plot",
+      "Rajkot Parsi Agiyari Chowk",
+      "Rajkot Popatpara",
+      "Rajkot Race Course Road"
+    ],
+    "state": "Gujarat"
+  },
+  {
+    "pincode": "361001",
+    "place": "Jamnagar",
+    "areas": [
+      "Jamnagar",
+      "Grain Market (Jamnagar)",
+      "Khambhalia Gate",
+      "Lal Bunglow",
+      "Mandvi Chowk",
+      "New Super Market",
+      "Pancheshwar Tower Chowk",
+      "Station Road (Jamnagar)"
+    ],
+    "state": "Gujarat"
+  },
+  {
+    "pincode": "364001",
+    "place": "Bhavnagar",
+    "areas": [
+      "Bhavnagar",
+      "Bhavnagar Collectorate",
+      "Bhavnagar Gogha Circle",
+      "Bhavnagar K Nagar",
+      "Bhavnagar Khargate",
+      "Bhavnagar M K Road",
+      "Bhavnagar Nirmalnagar",
+      "Bhavnagar Shivaji Circle Area",
+      "Bhavnagar Vora Bazar",
+      "Bhavnagar Wadva"
+    ],
+    "state": "Gujarat"
+  },
+  {
+    "pincode": "380001",
+    "place": "Ahmedabad",
+    "areas": [
+      "Ahmedabad",
+      "Dariapur (Ahmedabad)",
+      "District Court (Ahmedabad)",
+      "Gandhi Road (Ahmedabad)",
+      "Gheekanta Road",
+      "Jamalpur (Ahmedabad)",
+      "Kalupur Chakla",
+      "Khadia",
+      "Khanpur (Ahmedabad)",
+      "Lal Darwaja",
+      "Manek Chowk",
+      "Municipal Corporation",
+      "Raikhad",
+      "Raipur (Ahmedabad)"
+    ],
+    "state": "Gujarat"
+  },
+  {
+    "pincode": "380015",
+    "place": "Ahmedabad",
+    "areas": [
+      "Manekbag",
+      "Azad Society",
+      "I I M",
+      "Jodhpur Char Rasta",
+      "Polytechnic (Ahmedabad)",
+      "S A C"
+    ],
+    "state": "Gujarat"
+  },
+  {
+    "pincode": "382010",
+    "place": "Gandhinagar",
+    "areas": [
+      "Gandhinagar (Gujarat)",
+      "New Sachivalaya Complex",
+      "Vibrant Gujarat",
+      "Vidhansabha"
+    ],
+    "state": "Gujarat"
+  },
+  {
+    "pincode": "390001",
+    "place": "Vadodara",
+    "areas": [
+      "Vadodara",
+      "Baranpura",
+      "Khanderao Market",
+      "Madanzampa",
+      "Mandvi (Vadodara)",
+      "SRP Group I"
+    ],
+    "state": "Gujarat"
+  },
+  {
+    "pincode": "395003",
+    "place": "Surat",
+    "areas": [
+      "Surat",
+      "Aganovad",
+      "Bhagal",
+      "Bhavanivad",
+      "Jhampa",
+      "Mahidharpura",
+      "Muglisara",
+      "Nawabwadi",
+      "Surat City",
+      "Surat RS",
+      "Variavi Bhagal"
+    ],
+    "state": "Gujarat"
+  },
+  {
+    "pincode": "396191",
+    "place": "Vapi",
+    "areas": [
+      "Ambheti",
+      "Balitha",
+      "Chala",
+      "Chandor",
+      "Chhiri",
+      "Karaya",
+      "Koparli",
+      "Morai",
+      "Mota Pondha",
+      "Namdha",
+      "Ozar",
+      "Pandor",
+      "Rata",
+      "Salvav",
+      "Vapi",
+      "Vatar"
+    ],
+    "state": "Gujarat"
+  },
+  {
+    "pincode": "400001",
+    "place": "Mumbai",
+    "areas": [
+      "Elephanta Caves Po",
+      "Mumbai",
+      "Bazargate",
+      "M.P.T.",
+      "Stock Exchange",
+      "Tajmahal",
+      "Town Hall (Mumbai)"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "400050",
+    "place": "Mumbai",
+    "areas": [
+      "Bandra West"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "400053",
+    "place": "Mumbai",
+    "areas": [
+      "Azad Nagar (Mumbai)",
+      "Andheri"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "400601",
+    "place": "Thane",
+    "areas": [
+      "Thane",
+      "Thane Bazar",
+      "Thane R.S."
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "400705",
+    "place": "Navi Mumbai",
+    "areas": [
+      "Sanpada"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "403001",
+    "place": "Panaji",
+    "areas": [
+      "Panaji",
+      "C.C.Altinho",
+      "Miramar",
+      "St Inez"
+    ],
+    "state": "Goa"
+  },
+  {
+    "pincode": "403512",
+    "place": "Mapusa",
+    "areas": [
+      "Agarwada",
+      "Cansarvornem",
+      "Corgao",
+      "Morjim",
+      "Nagzar",
+      "Parxem",
+      "Pernem",
+      "Tamboxem",
+      "Torxem",
+      "Tuem",
+      "Tuem I E",
+      "Varconda",
+      "Virnora",
+      "Poroscodem"
+    ],
+    "state": "Goa"
+  },
+  {
+    "pincode": "411001",
+    "place": "Pune",
+    "areas": [
+      "Pune",
+      "C D A (O)",
+      "Dr.B.A. Chowk",
+      "Ghorpuri Bazar",
+      "N.W. College",
+      "Pune Cantt East",
+      "Pune New Bazar",
+      "Sachapir Street"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "411014",
+    "place": "Pune",
+    "areas": [
+      "Dukirkline",
+      "9 DRD",
+      "Vadgaon Sheri",
+      "Viman nagar"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "412207",
+    "place": "Pune",
+    "areas": [
+      "Ashtapur",
+      "Dahitane",
+      "Kesnand",
+      "Koregaon Bhivar",
+      "Rahu",
+      "Telewadi",
+      "Vadebholhai",
+      "Vagholi",
+      "Walki"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "413001",
+    "place": "Solapur",
+    "areas": [
+      "Solapur",
+      "Jawaharlal Nehru Vastigrah",
+      "Navi Peth Solapur",
+      "Sidheswar Peth"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "414001",
+    "place": "Ahilyanagar",
+    "areas": [
+      "Ahmednagar",
+      "Ac.Depot",
+      "Ahmednagar City",
+      "Anandibazar",
+      "M.G.Udyan",
+      "Mintolines",
+      "Sarjepura"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "416001",
+    "place": "Kolhapur",
+    "areas": [
+      "Are",
+      "Bachani",
+      "Ghanavade",
+      "Haldi",
+      "Hasur Dumala",
+      "Kolhapur RS",
+      "Kothali",
+      "Kurukali",
+      "Malyachi Shiroli",
+      "Mhalsavade",
+      "Sadoli Khalsa",
+      "Savarde Dumala",
+      "Shahupuri"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "421301",
+    "place": "Kalyan",
+    "areas": [
+      "Kalyan D.C.",
+      "Kalyan City",
+      "Kalyan Rs",
+      "Subhash Road (Thane)"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "422001",
+    "place": "Nashik",
+    "areas": [
+      "Nashik",
+      "Budhwar Peth",
+      "Nashik City",
+      "Nashik Main Road"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "431001",
+    "place": "Chhatrapati Sambhajinagar",
+    "areas": [
+      "Aurangabad (MH)",
+      "Aurangabad City",
+      "Fazalpura",
+      "Medical College (Aurangabad)",
+      "Samarthnagar",
+      "Saraswati Colony",
+      "Shahaganj (Aurangabad)"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "440001",
+    "place": "Nagpur",
+    "areas": [
+      "Nagpur GPO",
+      "Bureau Of Mines",
+      "Coal Estate",
+      "Kasturchand Park",
+      "Mohan Nagar (Nagpur)",
+      "Ravi Nagar",
+      "Sadar Bazar (Nagpur)"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "444001",
+    "place": "Akola",
+    "areas": [
+      "Akola",
+      "Ramdaspeth Akola",
+      "Ranpisenagar Akola",
+      "Tilak Road Akola"
+    ],
+    "state": "Maharashtra"
+  },
+  {
+    "pincode": "452001",
+    "place": "Indore",
+    "areas": [
+      "Indore",
+      "Indore CGO Complex",
+      "Indore Manorama Ganj",
+      "Indore Takshashila",
+      "Indore Tukoganj",
+      "Indore Uchchanyayalay",
+      "Radio Colony Indore"
+    ],
+    "state": "Madhya Pradesh"
+  },
+  {
+    "pincode": "456001",
+    "place": "Ujjain",
+    "areas": [
+      "Ujjain",
+      "Ujjain Daulatganj"
+    ],
+    "state": "Madhya Pradesh"
+  },
+  {
+    "pincode": "462001",
+    "place": "Bhopal",
+    "areas": [
+      "Bhopal",
+      "Bazaria Shahajahanabad",
+      "Berasia Road",
+      "Chhola Road",
+      "Chouk",
+      "Gandhi Medical College",
+      "Hamidia Road",
+      "Itwara",
+      "Jumerati",
+      "Old Secretriate",
+      "S.I. Line",
+      "Shahajahanabad"
+    ],
+    "state": "Madhya Pradesh"
+  },
+  {
+    "pincode": "474001",
+    "place": "Gwalior",
+    "areas": [
+      "Ajaypur",
+      "I.P.S Gwalior",
+      "Itm",
+      "Lashkar",
+      "Collectorate (Gwalior)",
+      "Janak Ganj",
+      "Janaktal",
+      "Jiwaji Ganj",
+      "Kampoo",
+      "Lala Ka Bazar",
+      "Mudia Pahad",
+      "Naya Sarafa",
+      "Shinde Ki Chhawani",
+      "Tighra",
+      "Tilak Nagar",
+      "V.N. Marg"
+    ],
+    "state": "Madhya Pradesh"
+  },
+  {
+    "pincode": "482001",
+    "place": "Jabalpur",
+    "areas": [
+      "Baghraji",
+      "Dehri Khurd",
+      "Dhanwahi",
+      "Gangai Padaria",
+      "Imlai",
+      "Jabalpur",
+      "Luhkari",
+      "Piparia",
+      "Temarbhita",
+      "Tilsani",
+      "Bai Ka Bagicha",
+      "Gupteshwar",
+      "H.R.Lines",
+      "Hathital",
+      "High Court (Jabalpur)",
+      "Howbagh",
+      "Jabalpur Cantt",
+      "Jeewan Bima Nigam",
+      "Kasturba Nagar (Jabalpur)",
+      "Kutchery (Jabalpur)",
+      "Lac Lines",
+      "Napier Lines",
+      "Napier Town",
+      "Prem Nagar (Jabalpur)",
+      "Regimental Bazar",
+      "Roberts Line (Jabalpur)",
+      "Sarswati Vihar",
+      "T.T.C."
+    ],
+    "state": "Madhya Pradesh"
+  },
+  {
+    "pincode": "492001",
+    "place": "Raipur",
+    "areas": [
+      "Raipur",
+      "Byron Bazar",
+      "Chhotapara",
+      "Dayanand Nagar",
+      "Kalibadi",
+      "Purani Basti (Raipur)",
+      "Raipur Kutchery",
+      "Rajendra Nagar (Raipur)",
+      "Ravigram",
+      "Vivekanand Ashram"
+    ],
+    "state": "Chattisgarh"
+  },
+  {
+    "pincode": "495001",
+    "place": "Bilaspur",
+    "areas": [
+      "Bilaspur (Bilaspur-CGH)",
+      "Bilaspur Kutchery (Bilaspur-CGH)",
+      "Gole Bazar Bilaspur",
+      "Juna Bilaspur",
+      "Kilaward Bilaspur",
+      "Mangla"
+    ],
+    "state": "Chattisgarh"
+  },
+  {
+    "pincode": "500001",
+    "place": "Hyderabad",
+    "areas": [
+      "Hyderabad",
+      "Gandhi Bhawan (Hyderabad)",
+      "Moazzampura",
+      "Seetharampet",
+      "State Bank Of Hyderabad"
+    ],
+    "state": "Telangana"
+  },
+  {
+    "pincode": "500032",
+    "place": "Hyderabad",
+    "areas": [
+      "Manuu",
+      "Gachibowli"
+    ],
+    "state": "Telangana"
+  },
+  {
+    "pincode": "500081",
+    "place": "Hyderabad",
+    "areas": [
+      "Cyberabad",
+      "Madhapur"
+    ],
+    "state": "Telangana"
+  },
+  {
+    "pincode": "503001",
+    "place": "Nizamabad",
+    "areas": [
+      "Nizamabad",
+      "Gajulpet",
+      "Gandhi Gunj",
+      "Jawahar Road",
+      "Kotagalli",
+      "Phullong",
+      "Shivajinagar (Nizamabad)"
+    ],
+    "state": "Telangana"
+  },
+  {
+    "pincode": "506001",
+    "place": "Warangal",
+    "areas": [
+      "Hanamkonda",
+      "Lashkar Bazar",
+      "Subedari"
+    ],
+    "state": "Telangana"
+  },
+  {
+    "pincode": "515001",
+    "place": "Anantapur",
+    "areas": [
+      "Anantapur",
+      "Anantapur Collectorate",
+      "Aravindanagar",
+      "Kamalanagar (Ananthapur)",
+      "Patel Road",
+      "Ramachandra Nagar",
+      "Sainagar",
+      "Satyanandanagar"
+    ],
+    "state": "Andhra Pradesh"
+  },
+  {
+    "pincode": "517501",
+    "place": "Tirupati",
+    "areas": [
+      "Tirupati",
+      "Bhavani Nagar",
+      "D.N.Choultry",
+      "Jagannathapuram",
+      "Kapilateertham Road",
+      "Korlagunta",
+      "R.T.C.Bus Stand",
+      "Tiruchanoor Road",
+      "Tirupati Bazar",
+      "Tirupati East",
+      "Tirupati South",
+      "Tirupati West"
+    ],
+    "state": "Andhra Pradesh"
+  },
+  {
+    "pincode": "518001",
+    "place": "Kurnool",
+    "areas": [
+      "Kurnool",
+      "Knl-osmaniacollege",
+      "Kurnool Bazar",
+      "Kurnool Dt Court",
+      "Kurnool-chowk"
+    ],
+    "state": "Andhra Pradesh"
+  },
+  {
+    "pincode": "520001",
+    "place": "Vijayawada",
+    "areas": [
+      "Vijayawada",
+      "Chittinagar",
+      "Vijayawada Municipal Offi",
+      "Vja Railway Junction",
+      "Vja Rly Divl Office",
+      "Wnchipet"
+    ],
+    "state": "Andhra Pradesh"
+  },
+  {
+    "pincode": "522001",
+    "place": "Guntur",
+    "areas": [
+      "Kothapeta(Guntur)",
+      "Bus Stand(Guntur)",
+      "College Road(Guntur)",
+      "Govt. General Hospital",
+      "Nehru Nagar(Guntur)",
+      "Old Guntur",
+      "Railpet(Guntur)",
+      "Tobacco Colony(Guntur)"
+    ],
+    "state": "Andhra Pradesh"
+  },
+  {
+    "pincode": "524001",
+    "place": "Nellore",
+    "areas": [
+      "Nellore",
+      "Nellore Bazar",
+      "Nellore Z.P",
+      "Pogathota",
+      "Ranganayakulapeta",
+      "Trunk Road (Nellore)"
+    ],
+    "state": "Andhra Pradesh"
+  },
+  {
+    "pincode": "530001",
+    "place": "Visakhapatnam",
+    "areas": [
+      "Visakhapatnam",
+      "Fortward",
+      "Kurupam Market"
+    ],
+    "state": "Andhra Pradesh"
+  },
+  {
+    "pincode": "533101",
+    "place": "Rajahmundry",
+    "areas": [
+      "Rajahmundry",
+      "Alcot Gardens",
+      "Fort Gate",
+      "Ramakrishna Nagar",
+      "Syamalamba Temple",
+      "Vullithota"
+    ],
+    "state": "Andhra Pradesh"
+  },
+  {
+    "pincode": "560001",
+    "place": "Bengaluru",
+    "areas": [
+      "Bangalore",
+      "Bangalore Bazaar",
+      "CMM Court Complex",
+      "Dr. Ambedkar Veedhi",
+      "HighCourt",
+      "Legislators Home",
+      "Mahatma Gandhi Road",
+      "Rajbhavan (Bangalore)",
+      "Vasanthanagar",
+      "Vidhana Soudha"
+    ],
+    "state": "Karnataka"
+  },
+  {
+    "pincode": "560038",
+    "place": "Bengaluru",
+    "areas": [
+      "Indiranagar (Bangalore)"
+    ],
+    "state": "Karnataka"
+  },
+  {
+    "pincode": "560066",
+    "place": "Bengaluru",
+    "areas": [
+      "Whitefield",
+      "EPIP"
+    ],
+    "state": "Karnataka"
+  },
+  {
+    "pincode": "560076",
+    "place": "Bengaluru",
+    "areas": [
+      "Bannerghatta Road",
+      "Hulimavu",
+      "JP Nagar VIII phase",
+      "Mico Layout",
+      "Mount St Joseph"
+    ],
+    "state": "Karnataka"
+  },
+  {
+    "pincode": "560100",
+    "place": "Bengaluru",
+    "areas": [
+      "Electronics City",
+      "Wipro Limited"
+    ],
+    "state": "Karnataka"
+  },
+  {
+    "pincode": "570001",
+    "place": "Mysuru",
+    "areas": [
+      "Mysore",
+      "Krishna Rajendra Circle",
+      "Mandimohalla"
+    ],
+    "state": "Karnataka"
+  },
+  {
+    "pincode": "575001",
+    "place": "Mangaluru",
+    "areas": [
+      "Mangalore",
+      "Falnir",
+      "Hampankatta",
+      "Leewell",
+      "Mangalore Collectorate"
+    ],
+    "state": "Karnataka"
+  },
+  {
+    "pincode": "580001",
+    "place": "Hubballi",
+    "areas": [
+      "Dharwad",
+      "Dharwad City",
+      "Dharwad Kutchery",
+      "Dharwad Line Bazar",
+      "Dharwad Market",
+      "Dharwad Saptapur"
+    ],
+    "state": "Karnataka"
+  },
+  {
+    "pincode": "590001",
+    "place": "Belagavi",
+    "areas": [
+      "Belgaum",
+      "Belgaum Camp",
+      "Belgaum City",
+      "Belgaum College Road",
+      "Belgaum Kapileshwar Road",
+      "Belgaum Kutchery",
+      "Belgaum Vishweswaraih Nagar"
+    ],
+    "state": "Karnataka"
+  },
+  {
+    "pincode": "600001",
+    "place": "Chennai",
+    "areas": [
+      "Chennai",
+      "Flower Bazaar",
+      "Govt Stanley Hospital",
+      "Mannady (Chennai)",
+      "Mint Building",
+      "MPT AO",
+      "Sowcarpet"
+    ],
+    "state": "Tamil Nadu"
+  },
+  {
+    "pincode": "600028",
+    "place": "Chennai",
+    "areas": [
+      "Raja Annamalaipuram",
+      "Ramakrishna Nagar (Chennai)"
+    ],
+    "state": "Tamil Nadu"
+  },
+  {
+    "pincode": "600100",
+    "place": "Chennai",
+    "areas": [
+      "Medavakkam",
+      "Pallikaranai"
+    ],
+    "state": "Tamil Nadu"
+  },
+  {
+    "pincode": "605001",
+    "place": "Puducherry",
+    "areas": [
+      "Pondicherry"
+    ],
+    "state": "Pondicherry"
+  },
+  {
+    "pincode": "620001",
+    "place": "Tiruchirappalli",
+    "areas": [
+      "Tiruchirappalli",
+      "Bheemanagar",
+      "Ponnagar",
+      "Ponniah School Buildings",
+      "Pushpanagar",
+      "Tiruchirappalli Cantonment",
+      "Tiruchirappalli Collectorate",
+      "Tiruchirappalli R.S."
+    ],
+    "state": "Tamil Nadu"
+  },
+  {
+    "pincode": "625001",
+    "place": "Madurai",
+    "areas": [
+      "Madurai",
+      "Keerathurai",
+      "Ma Periyar Bus Stand",
+      "Ma West Masi Street",
+      "Madurai Bazaar",
+      "Madurai Palace",
+      "Madurai West",
+      "Petchiamman Paditurai",
+      "Simmakkal",
+      "South Gate",
+      "Town Hall Road",
+      "Vilakkuthoon",
+      "Yanaikkal"
+    ],
+    "state": "Tamil Nadu"
+  },
+  {
+    "pincode": "641001",
+    "place": "Coimbatore",
+    "areas": [
+      "Coimbatore",
+      "Coimbatore Bazaar",
+      "Coimbatore Fort",
+      "Coimbatore West",
+      "Sukrawarpettai"
+    ],
+    "state": "Tamil Nadu"
+  },
+  {
+    "pincode": "670001",
+    "place": "Kannur",
+    "areas": [
+      "Kannur",
+      "Kannur Railway Station",
+      "Payyambalam"
+    ],
+    "state": "Kerala"
+  },
+  {
+    "pincode": "673001",
+    "place": "Kozhikode",
+    "areas": [
+      "Calicut",
+      "Calicut R.S.",
+      "Parappil"
+    ],
+    "state": "Kerala"
+  },
+  {
+    "pincode": "682001",
+    "place": "Kochi",
+    "areas": [
+      "Kochi"
+    ],
+    "state": "Kerala"
+  },
+  {
+    "pincode": "695001",
+    "place": "Thiruvananthapuram",
+    "areas": [
+      "Thiruvananthapuram",
+      "Thiruvananthapuram  AG's",
+      "Thiruvananthapuram  Govt Press"
+    ],
+    "state": "Kerala"
+  },
+  {
+    "pincode": "700001",
+    "place": "Kolkata",
+    "areas": [
+      "Kolkatta",
+      "Council House Street",
+      "Customs House",
+      "Khengrapatti",
+      "Lalbazar (Kolkata)",
+      "New Secretariat Bldg.",
+      "Pollock Street",
+      "R.N. Mukherjee Road",
+      "Radha Bazar",
+      "Reserve Bank Building",
+      "Telephone Bhawan",
+      "Treasury Building",
+      "W.B.Assembly House",
+      "Writer's Building"
+    ],
+    "state": "West Bengal"
+  },
+  {
+    "pincode": "700091",
+    "place": "Kolkata",
+    "areas": [
+      "Sech Bhawan",
+      "Bidhan Nagar CK Market",
+      "Nabadiganta IT"
+    ],
+    "state": "West Bengal"
+  },
+  {
+    "pincode": "711101",
+    "place": "Howrah",
+    "areas": [
+      "Howrah",
+      "Belgachia Mansatala",
+      "Howrah R.S",
+      "Kadamtala (Howrah)",
+      "Khurut Rd",
+      "Pachalbazar",
+      "Panchanantala Road",
+      "Ramkrishnapur",
+      "Ross Road"
+    ],
+    "state": "West Bengal"
+  },
+  {
+    "pincode": "737101",
+    "place": "Gangtok",
+    "areas": [
+      "Gangtok",
+      "Gangtok Bazar",
+      "Sichey Gaon"
+    ],
+    "state": "Sikkim"
+  },
+  {
+    "pincode": "744101",
+    "place": "Port Blair",
+    "areas": [
+      "Port Blair",
+      "Marine Jetty",
+      "N.S.Building"
+    ],
+    "state": "Andaman & Nicobar"
+  },
+  {
+    "pincode": "751001",
+    "place": "Bhubaneswar",
+    "areas": [
+      "Bhubaneswar",
+      "A G",
+      "Bhubaneswar Secretariate",
+      "Kharavela Nagar",
+      "Orissa  Assembly"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "752001",
+    "place": "Puri",
+    "areas": [
+      "Puri",
+      "Balisahi",
+      "Baselisahi",
+      "Jagannath Ballav",
+      "Kalikadevisahi",
+      "Kundhebentasahi",
+      "Labanikhiachhak",
+      "Manikarnika",
+      "Puri Seabeach",
+      "S C S College",
+      "Singhadwar",
+      "Swargadwar"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "753001",
+    "place": "Cuttack",
+    "areas": [
+      "Cuttack",
+      "Bajrakabari Road",
+      "Cantonment Road",
+      "Choudhury Bazar",
+      "Dargha Bazar",
+      "Gandhi Bhawan (Cuttack)",
+      "Kazibazar",
+      "Mangalabag",
+      "Meria Bazar",
+      "Nimasahi",
+      "Pattapole"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "756001",
+    "place": "Balasore",
+    "areas": [
+      "Balasore",
+      "Azimabad",
+      "Balasore Court",
+      "Balasore RS",
+      "Fakirmohan College",
+      "Issannagar",
+      "Nayabazar Balasore",
+      "Sahadevkhunta",
+      "Sovarampur",
+      "Srikanthapur"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "757001",
+    "place": "Baripada",
+    "areas": [
+      "Baripada",
+      "Ambikasahi",
+      "Baripada Bazar",
+      "Baripada Court",
+      "Baripada Hospital",
+      "Baripada Municipal Market",
+      "Baripada R.S.",
+      "Deulasahi",
+      "Palabani Chhak",
+      "Tulasichoura"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "759001",
+    "place": "Angul",
+    "areas": [
+      "Dhenkanal",
+      "Dhenkanal College",
+      "Jubuli Town"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "760001",
+    "place": "Berhampur",
+    "areas": [
+      "Berhampur(GM)",
+      "Badakhemundi Street",
+      "Bhapur Bazar",
+      "Bijipur",
+      "Brajanagar",
+      "Gandhinagar (Ganjam)",
+      "Gatebazar",
+      "Godavarishanagar",
+      "Khallikote College",
+      "Military Lines"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "766001",
+    "place": "Bhawanipatna",
+    "areas": [
+      "Bhawanipatna",
+      "Bhawanipatna B.B.Pada",
+      "Bhawanipatna Collectorate",
+      "Bhawanipatna CollegeSquare",
+      "Bhawanipatna Naktiguda",
+      "Bhawanipatna Stadium"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "768001",
+    "place": "Sambalpur",
+    "areas": [
+      "Sambalpur",
+      "Bss Nagar",
+      "Golebazar",
+      "Jharuapara",
+      "Sambalpur Court"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "769001",
+    "place": "Rourkela",
+    "areas": [
+      "Rourkela",
+      "Bisra Road",
+      "Daily Market"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "781001",
+    "place": "Guwahati",
+    "areas": [
+      "Guwahati",
+      "Fancy Bazar",
+      "Uzanbazar"
+    ],
+    "state": "Assam"
+  },
+  {
+    "pincode": "784001",
+    "place": "Tezpur",
+    "areas": [
+      "Tezpur",
+      "Hazarapar",
+      "Kacharigaon",
+      "Mahabhairab",
+      "Sonitpur",
+      "Tezpur Bazar"
+    ],
+    "state": "Assam"
+  },
+  {
+    "pincode": "788001",
+    "place": "Silchar",
+    "areas": [
+      "Silchar",
+      "Dewanji Bazar",
+      "Madhurbond",
+      "Silchar Court"
+    ],
+    "state": "Assam"
+  },
+  {
+    "pincode": "791111",
+    "place": "Itanagar",
+    "areas": [
+      "Itanagar",
+      "Arunachal Pradesh Secretariat"
+    ],
+    "state": "Arunachal Pradesh"
+  },
+  {
+    "pincode": "793001",
+    "place": "Shillong",
+    "areas": [
+      "Shillong",
+      "Meghalaya Secretariat",
+      "Oakland"
+    ],
+    "state": "Meghalaya"
+  },
+  {
+    "pincode": "795001",
+    "place": "Imphal",
+    "areas": [
+      "Imphal",
+      "D.M College",
+      "Imphal Bazar",
+      "Khoyathong",
+      "Manipur High Court",
+      "Soibam Leikai"
+    ],
+    "state": "Manipur"
+  },
+  {
+    "pincode": "796001",
+    "place": "Aizawl",
+    "areas": [
+      "Aizawl"
+    ],
+    "state": "Mizoram"
+  },
+  {
+    "pincode": "797001",
+    "place": "Kohima",
+    "areas": [
+      "Kohima"
+    ],
+    "state": "Nagaland"
+  },
+  {
+    "pincode": "799001",
+    "place": "Agartala",
+    "areas": [
+      "Agartala",
+      "Agartala Bazar",
+      "Agartala Court",
+      "Jaganath Bari Road"
+    ],
+    "state": "Tripura"
+  },
+  {
+    "pincode": "800001",
+    "place": "Patna",
+    "areas": [
+      "Patna",
+      "B.C. Road",
+      "B.P.S.C.",
+      "Bank Road (Patna)",
+      "C.R. Building",
+      "Chiraiyatand",
+      "Darul Mallick",
+      "Gardanibagh",
+      "Hotel Republic",
+      "Indian Nation",
+      "Jamal Road",
+      "Kidwaipuri",
+      "L.I.C",
+      "Mithapur (Patna)",
+      "Navshakti",
+      "New Jakkanpur",
+      "Patna Collectoriate",
+      "Postal Park",
+      "Punaichak",
+      "R.Block",
+      "Rajapur Mainpura",
+      "Sri Krishnapuri"
+    ],
+    "state": "Bihar"
+  },
+  {
+    "pincode": "823001",
+    "place": "Gaya",
+    "areas": [
+      "Gaya",
+      "A.P.Colony (Gaya)",
+      "Chand Chourah",
+      "Chandouti",
+      "Chowk",
+      "Civil Lines (Gaya)",
+      "Gaya D.B",
+      "Gaya Jail",
+      "Gewal Bigha",
+      "Karimganj",
+      "New Godown",
+      "Purani Godown"
+    ],
+    "state": "Bihar"
+  },
+  {
+    "pincode": "826001",
+    "place": "Dhanbad",
+    "areas": [
+      "Dhanbad",
+      "Cmpf",
+      "Cmrs",
+      "D.S.E.",
+      "Dhanbad Bazar",
+      "Dhanbad Hirapur",
+      "Manaitand",
+      "Naya Bazar Wasseypur"
+    ],
+    "state": "Jharkhand"
+  },
+  {
+    "pincode": "831001",
+    "place": "Jamshedpur",
+    "areas": [
+      "Jamshedpur",
+      "Bistupur Bazar",
+      "Bistupur Gate",
+      "Civil Court",
+      "Co-Op  College",
+      "Sakchi",
+      "Sakchi Court"
+    ],
+    "state": "Jharkhand"
+  },
+  {
+    "pincode": "834001",
+    "place": "Ranchi",
+    "areas": [
+      "Ranchi",
+      "Church Road",
+      "Chutia",
+      "Hindpiri",
+      "Indrapuri Colony",
+      "Kantatoli",
+      "Kokar",
+      "Lalpur (Ranchi)",
+      "Lower Bazar",
+      "Ncdc",
+      "Old Commissioner Compound",
+      "Ranchi Court"
+    ],
+    "state": "Jharkhand"
+  },
+  {
+    "pincode": "842001",
+    "place": "Muzaffarpur",
+    "areas": [
+      "Muzaffarpur",
+      "Amgola",
+      "B.M.P-VI",
+      "Bihar University",
+      "Chhata Bazar (Muzaffarpur)",
+      "Imlichatti",
+      "Kalyani",
+      "Malighat Maniari",
+      "Motijheel (Muzaffarpur)",
+      "Muz. Collectorate",
+      "Muzaffarpur Court",
+      "Pakki Sarai",
+      "Purani Bazar",
+      "S.S.K.Bhawan",
+      "Saraiyaganj",
+      "Sikandarpur (Muzaffarpur)"
+    ],
+    "state": "Bihar"
+  }
 ]

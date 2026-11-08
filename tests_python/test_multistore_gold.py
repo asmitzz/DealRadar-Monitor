@@ -169,12 +169,63 @@ class MultiStoreGoldTests(unittest.TestCase):
         page = Selector('<div><a href="/myki-24kt-gold-solitaire-zirconia-plated-ring/p/x?pid=RNG1">MYKI 24KT Gold Solitaire Ring ₹332</a></div>')
         self.assertEqual(scanner.extract_dom_products(page, scanner.SITES["flipkart"], 1, "412207"), [])
 
+    def test_buy_box_stock_ignores_other_cards_and_stale_schema(self):
+        title = "Kalyan Jewellers Flower 24 Karat Gold Coin (0.5 g)"
+        body = f"Currently unavailable {title} 39% OFF 0.5 g 7919 13000 ADD Similar Products Sold out"
+        self.assertEqual(scanner.rendered_stock_status(body, title, "https://schema.org/OutOfStock"), "in_stock")
+        sold = f"{title} Sold out Notify me Similar Products ADD"
+        self.assertEqual(scanner.rendered_stock_status(sold, title, "https://schema.org/InStock"), "out_of_stock")
+        amazon = f"{title} In stock Ships from Amazon Currently unavailable on similar items"
+        self.assertEqual(scanner.rendered_stock_status(amazon, title), "in_stock")
+        self.assertEqual(scanner.rendered_stock_status(f"{title} Sold out", title, buy_box="Add to Cart"), "in_stock")
+
+    def test_network_stock_uses_the_matching_product_only(self):
+        self.assertEqual(
+            scanner.network_product_stock("instamart", {"inStock": True, "isAvail": True, "variations": [{"skuId": "SKU1", "inventory": {"inStock": True}}]}),
+            "in_stock",
+        )
+        self.assertEqual(
+            scanner.network_product_stock("zepto", {"outOfStock": False, "availableQuantity": 4, "discountedSellingPrice": 791900}),
+            "in_stock",
+        )
+        self.assertTrue(scanner.candidate_matches_product({"productId": "PARENT", "variations": [{"skuId": "OTHER"}, {"skuId": "SKU1"}]}, "SKU1", None))
+        self.assertEqual(
+            scanner.network_product_stock(
+                "instamart",
+                {"inStock": False, "variations": [{"skuId": "OTHER", "inventory": {"inStock": False}}, {"skuId": "SKU1", "inventory": {"inStock": True}}]},
+                "SKU1",
+            ),
+            "in_stock",
+        )
+        product = {"@type": "Product", "offers": [{"availability": "https://schema.org/OutOfStock"}, {"availability": "https://schema.org/InStock", "price": "7919"}]}
+        self.assertEqual(scanner.normalize_stock_status(scanner.structured_offer(product).get("availability"), ""), "in_stock")
+
     def test_normalizes_schema_stock_urls(self):
         self.assertEqual(scanner.normalize_stock_status("https://schema.org/InStock"), "in_stock")
         self.assertEqual(scanner.normalize_stock_status("https://schema.org/OutOfStock"), "out_of_stock")
 
     def test_milligram_weight_is_converted_to_grams(self):
         self.assertEqual(scanner.gold_weight("Earthmint 24k Gold Rakhi 50mg", "50 mg"), 0.05)
+
+    def test_mislabeled_milligram_as_gram_is_corrected_with_price(self):
+        # Myntra titles like "500 g" for a ₹8,800 coin mean 500 mg / 0.5 g.
+        self.assertEqual(scanner.gold_weight("24KT Gold Goddess Lakshmi Coin - 500 g", ""), 500.0)
+        self.assertEqual(scanner.sanitize_gold_weight(500.0, 8800.0), 0.5)
+        self.assertEqual(scanner.sanitize_gold_weight(10.0, 159_920.0), 10.0)
+        self.assertEqual(scanner.sanitize_gold_weight(0.5, 8800.0), 0.5)
+
+    def test_normalizes_image_objects_and_protocol_relative_urls(self):
+        self.assertEqual(
+            scanner.normalize_image_url({"@type": "ImageObject", "url": "//rukminim2.flixcart.com/image/416/416/gold.jpg"}),
+            "https://rukminim2.flixcart.com/image/416/416/gold.jpg",
+        )
+        self.assertEqual(
+            scanner.collect_image_urls(["https://m.media-amazon.com/images/I/abc.jpg", {"url": "//cdn.example/x.png"}]),
+            ["https://m.media-amazon.com/images/I/abc.jpg", "https://cdn.example/x.png"],
+        )
+        self.assertIsNone(
+            scanner.normalize_image_url("https://m.media-amazon.com/images/G/31/gno/sprites/nav-sprite-global-1x-reorg-privacy._CB546381437_.png")
+        )
 
     def test_zepto_federator_prices_are_rupees_and_silver_is_excluded(self):
         payload = {"layout": [

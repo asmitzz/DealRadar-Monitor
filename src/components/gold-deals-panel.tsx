@@ -115,7 +115,7 @@ export default function GoldDealsPanel() {
     <div className="gold-toolbar">
       <div>
         <span className="gold-kicker"><Sparkles size={13}/> Live multi-store catalogue</span>
-        <h2>Gold deals across the market</h2>
+        <h2>Wealthydimes gold deal</h2>
         <p>{total.toLocaleString('en-IN')} products · prices are fetched live and never stored in DealRadar</p>
       </div>
       <div className="gold-controls">

@@ -18,13 +18,14 @@ test('does not claim 100 percent when the observed amount is lower than price', 
 });
 
 test('reads the SuperCoins banner and price from logged-in product HTML', () => {
-  const html = '{"isLoggedIn":true}<script type="application/ld+json">{"@type":"Product","offers":{"price":"2592"}}</script>2567 SuperCoins cashback on this product';
+  const html = '{"isLoggedIn":true}<meta property="og:image" content="//rukminim1.flixcart.com/image/300/300/watch.jpeg"/><script type="application/ld+json">{"@type":"Product","offers":{"price":"2592"}}</script>2567 SuperCoins cashback on this product';
   assert.deepEqual(readProductHtmlOffer(html), {
     loggedIn: true,
     session: 'in',
     coinAmount: 2567,
     bannerText: '2567 SuperCoins cashback on this product',
     price: 2592,
+    imageUrl: 'https://rukminim1.flixcart.com/image/300/300/watch.jpeg',
   });
   assert.equal(readProductHtmlOffer('<html>{"isLoggedIn":false}</html>').session, 'out');
   assert.equal(readProductHtmlOffer('<html>blocked page</html>').session, 'unknown');
@@ -33,12 +34,17 @@ test('reads the SuperCoins banner and price from logged-in product HTML', () => 
   assert.equal(sellingOffer.coinAmount, 7719);
   assert.equal(sellingOffer.price, 7796);
   assert.equal(sellingOffer.bannerText, '7719 SuperCoins cashback on this product');
+  assert.equal(sellingOffer.imageUrl, null);
 });
 
 test('normalizes a product URL without retaining affiliate tracking', () => {
   assert.equal(
     normalizeFlipkartProductUrl('https://www.flipkart.com/watch/p/itm123?pid=WATCH1&affid=private'),
     'https://www.flipkart.com/watch/p/itm123?pid=WATCH1',
+  );
+  assert.equal(
+    normalizeFlipkartProductUrl('https://www.flipkart.com/x/p/x?pid=WATHF4D5ZTD4RXBZ&affid=rohanpouri&affExtParam1=ENKR'),
+    'https://www.flipkart.com/x/p/x?pid=WATHF4D5ZTD4RXBZ',
   );
   assert.equal(normalizeFlipkartProductUrl('https://example.com/watch/p/itm123'), null);
 });

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { NextResponse } from 'next/server';
-import { deriveSuperCoinPercentage, readProductHtmlOffer } from '@/lib/flipkart-supercoins';
+import { deriveSuperCoinPercentage, normalizeFlipkartProductUrl, readProductHtmlOffer } from '@/lib/flipkart-supercoins';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -10,15 +10,14 @@ const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
 const PROFILE = path.resolve(process.env.FLIPKART_SCRAPLING_PROFILE_DIR ?? '.scrapling/flipkart-profile');
 
 function productUrl(input: string) {
-  const url = new URL(input);
-  const host = url.hostname.toLowerCase().replace(/^www\./, '');
-  if (host !== 'flipkart.com' || !/\/p\/itm[a-z0-9]+/i.test(url.pathname)) throw new Error('Paste a Flipkart product URL.');
-  const next = new URL(`https://www.flipkart.com${url.pathname}`);
+  const normalized = normalizeFlipkartProductUrl(input);
+  if (!normalized) throw new Error('Paste a Flipkart product URL.');
+  const url = new URL(normalized);
   const pid = (url.searchParams.get('pid') ?? '').trim().toUpperCase();
-  if (/^[A-Z0-9]{16}$/.test(pid)) next.searchParams.set('pid', pid);
-  const lid = url.searchParams.get('lid');
-  if (lid && /^[A-Z0-9]{16}$/.test(pid) && lid.toUpperCase().includes(pid)) next.searchParams.set('lid', lid);
-  return next.toString();
+  const hasItemPath = /\/p\/itm[a-z0-9]+/i.test(url.pathname);
+  if (!hasItemPath && !/^[A-Z0-9]{16}$/.test(pid)) throw new Error('Paste a Flipkart product URL with pid.');
+  if (/^[A-Z0-9]{16}$/.test(pid)) url.searchParams.set('pid', pid);
+  return url.toString();
 }
 
 async function cookieHeader() {

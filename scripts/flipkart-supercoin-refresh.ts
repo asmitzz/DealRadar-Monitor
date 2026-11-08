@@ -34,6 +34,7 @@ type CheckResult = {
   deal: boolean;
   bannerText: string | null;
   url: string;
+  imageUrl: string | null;
 };
 
 function argValue(flag: string) {
@@ -103,6 +104,7 @@ type SnapshotItem = {
   title: string;
   brand: string | null;
   url: string;
+  imageUrl: string | null;
   price: number;
   coinAmount: number;
   supercoinPercentage: number;
@@ -111,7 +113,25 @@ type SnapshotItem = {
 };
 type SnapshotCoverage = { total: number; checked: number; failed: number; deals: number };
 
+function priorImageIndex() {
+  try {
+    const existing = JSON.parse(readFileSync(TARGET_SNAPSHOT, 'utf8')) as {
+      items?: SnapshotItem[];
+      publishedItems?: SnapshotItem[];
+      live?: { items?: SnapshotItem[] } | null;
+    };
+    const index = new Map<string, string>();
+    for (const item of [...(existing.publishedItems ?? []), ...(existing.items ?? []), ...(existing.live?.items ?? [])]) {
+      if (item?.id && item.imageUrl) index.set(item.id, item.imageUrl);
+    }
+    return index;
+  } catch {
+    return new Map<string, string>();
+  }
+}
+
 function snapshotItems(deals: CheckResult[]): SnapshotItem[] {
+  const priorImages = priorImageIndex();
   return deals
     .filter(deal => deal.price !== null && deal.coinAmount !== null && deal.percentage !== null && deal.bannerText)
     .map(deal => ({
@@ -119,6 +139,7 @@ function snapshotItems(deals: CheckResult[]): SnapshotItem[] {
       title: deal.title,
       brand: deal.brand,
       url: deal.url,
+      imageUrl: deal.imageUrl ?? priorImages.get(deal.productId) ?? null,
       price: deal.price as number,
       coinAmount: deal.coinAmount as number,
       supercoinPercentage: deal.percentage as number,
@@ -252,10 +273,12 @@ async function checkProduct(product: ProductRow, cookieHeader: string, persist: 
   const percentage = deriveSuperCoinPercentage(offer.coinAmount, price);
   const deal = Boolean(offer.bannerText && price !== null && price >= MIN_PRICE && percentage !== null && percentage > DEAL_PERCENT);
   const url = productUrl(product.canonical_url, product.product_id);
-  if (!persist) return { productId: product.product_id, title: product.title, brand: product.brand, price, coinAmount: offer.coinAmount, percentage, deal, bannerText: offer.bannerText, url };
+  const imageUrl = offer.imageUrl;
+  if (!persist) return { productId: product.product_id, title: product.title, brand: product.brand, price, coinAmount: offer.coinAmount, percentage, deal, bannerText: offer.bannerText, url, imageUrl };
   await db.query(
     `UPDATE flipkart_catalog_products
      SET price = COALESCE($2, price), supercoin_amount = $3, supercoin_percentage = $4, supercoin_applicable = $5,
+         image_urls = CASE WHEN $7::text IS NULL THEN image_urls ELSE jsonb_build_array($7::text) END,
          evidence = $6::jsonb, last_scanned_at = now(), last_seen_at = now()
      WHERE product_id = $1`,
     [
@@ -265,6 +288,7 @@ async function checkProduct(product: ProductRow, cookieHeader: string, persist: 
       percentage,
       offer.coinAmount !== null,
       JSON.stringify({ type: 'http_html', endpoint: null, jsonPath: null, bannerText: offer.bannerText }),
+      imageUrl,
     ],
   );
   await db.query(
@@ -273,7 +297,7 @@ async function checkProduct(product: ProductRow, cookieHeader: string, persist: 
      VALUES ($1, $2, $3, $4, $5)`,
     [product.product_id, price, offer.coinAmount, percentage, offer.coinAmount !== null],
   );
-  return { productId: product.product_id, title: product.title, brand: product.brand, price, coinAmount: offer.coinAmount, percentage, deal, bannerText: offer.bannerText, url };
+  return { productId: product.product_id, title: product.title, brand: product.brand, price, coinAmount: offer.coinAmount, percentage, deal, bannerText: offer.bannerText, url, imageUrl };
 }
 
 async function scanTargets(file: string, workers: number) {

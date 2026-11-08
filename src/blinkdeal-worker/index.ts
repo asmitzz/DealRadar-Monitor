@@ -41,8 +41,26 @@ const log = (
   );
 };
 
-const sleep = (ms: number) =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+let stopRequested = false;
+process.on('SIGTERM', () => { stopRequested = true; });
+process.on('SIGINT', () => { stopRequested = true; });
+
+const sleep = (ms: number) => {
+  const step = 500;
+  let remaining = ms;
+  return new Promise<void>((resolve) => {
+    const tick = () => {
+      if (stopRequested || remaining <= 0) {
+        resolve();
+        return;
+      }
+      const wait = Math.min(step, remaining);
+      remaining -= wait;
+      setTimeout(tick, wait);
+    };
+    tick();
+  });
+};
 
 function summarizeJsonShape(value: unknown): Record<string, unknown> {
   if (Array.isArray(value)) {
@@ -295,7 +313,7 @@ async function main() {
   // Keep a pending activation alert until ntfy successfully accepts it.
   let pendingNtfyAlert: string | null = null;
 
-  while (true) {
+  while (!stopRequested) {
     const started = Date.now();
 
     let interval = env.BLINKDEAL_POLL_INTERVAL_MS;
@@ -530,8 +548,11 @@ async function main() {
       }
     }
 
+    if (stopRequested) break;
     await sleep(interval);
   }
+
+  log('blinkdeal_worker_stopped', { reason: stopRequested ? 'signal' : 'failures' });
 
   lockClient.release();
   await db.end();

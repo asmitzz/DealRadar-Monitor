@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -92,6 +94,42 @@ class FlipkartPincodeStockTests(unittest.TestCase):
         self.assertEqual(row["availability"], "AVAILABLE")
         self.assertEqual(row["shipment"], "intra_city")
 
+    def test_bengaluru_list_includes_560076(self):
+        places = {item["pincode"]: item["place"] for item in checker.load_places(checker.DEFAULT_PLACES)}
+        self.assertEqual(places["560076"], "Bengaluru")
+
+    def test_pincode_widget_without_an_error_is_deliverable(self):
+        payload = sellers_payload(False, "NO_MATCHING_PLAN_FOUND")
+        payload["RESPONSE"]["pageContext"]["trackingDataV2"]["serviceable"] = False
+        payload["RESPONSE"]["data"]["product_pincode_1"] = {
+            "data": [{"value": {"type": "PincodeValue", "city": "Bangalore", "pincode": 560076}}]
+        }
+        row = checker.interpret_sellers_payload(payload, "560076", "Bengaluru")
+        self.assertEqual(row["status"], "deliverable")
+        self.assertEqual(row["place"], "Bengaluru")
+
+    def test_pincode_widget_seller_error_stays_undeliverable(self):
+        payload = sellers_payload(True)
+        payload["RESPONSE"]["data"]["product_pincode_1"] = {
+            "data": [{"value": {
+                "type": "PincodeValue",
+                "city": "Bangalore",
+                "pincode": 560076,
+                "errorCode": "NO_SERVICEABLE_SELLER",
+                "errorMessage": "Currently out of stock for",
+            }}]
+        }
+        # The explicit pincode error wins over a stale tracking flag when no
+        # forward option is actually serviceable.
+        payload["RESPONSE"]["data"]["product_seller_detail_1"]["data"][0]["value"]["npsListing"]["serviceable"] = False
+        payload["RESPONSE"]["data"]["product_seller_detail_1"]["data"][0]["value"]["npsListing"]["promise"]["serviceabilityOptions"][0]["isServiceable"] = {
+            "value": False,
+            "cause": {"type": "NO_MATCHING_PLAN_FOUND"},
+        }
+        payload["RESPONSE"]["pageContext"]["trackingDataV2"]["serviceable"] = True
+        row = checker.interpret_sellers_payload(payload, "560076", "Bengaluru")
+        self.assertEqual(row["status"], "not_deliverable")
+
     def test_marks_unserviceable_pincode(self):
         row = checker.interpret_sellers_payload(sellers_payload(False, "NS_NO_SERVICEABLE_VENDOR"), "560001", "Bengaluru")
         self.assertEqual(row["status"], "not_deliverable")
@@ -114,6 +152,382 @@ class FlipkartPincodeStockTests(unittest.TestCase):
         )
         self.assertEqual([row["pincode"] for row in report["deliverable"]], ["751001"])
         self.assertEqual(report["checked"], 2)
+
+    def test_product_serviceability_needs_available_and_serviceable(self):
+        payload = {
+            "RESPONSE": {
+                "WATF4ZHHZXCSNGP4": {
+                    "titles": {"title": "Titan Automatic Analog Watch"},
+                    "listingSummary": {
+                        "available": True,
+                        "serviceable": False,
+                        "listingId": "LSTWATF4ZHHZXCSNGP4JHWVJF",
+                        "sellerInfo": {"name": "RetailNet"},
+                        "pricing": {"finalPrice": {"value": 7993}},
+                    },
+                }
+            }
+        }
+        row = checker.interpret_product_serviceability(payload, "WATF4ZHHZXCSNGP4", "560076", "Bengaluru")
+        self.assertEqual(row["status"], "not_deliverable")
+        self.assertIn("NOT_SERVICEABLE", row["reasons"])
+
+    def test_minutes_serviceability_is_deliverable_when_buyable(self):
+        payload = {
+            "RESPONSE": {
+                "WATF4ZHHZXCSNGP4": {
+                    "titles": {"title": "Titan Automatic Analog Watch"},
+                    "listingSummary": {
+                        "available": True,
+                        "serviceable": True,
+                        "listingId": "LSTMINUTESWATCH0001",
+                        "sellerInfo": {"name": "XONIGHT E-Commerce"},
+                        "pricing": {"finalPrice": {"value": 7993}},
+                    },
+                }
+            }
+        }
+        row = checker.interpret_product_serviceability(
+            payload, "WATF4ZHHZXCSNGP4", "560076", "Bengaluru", channel="minutes"
+        )
+        self.assertEqual(row["status"], "deliverable")
+        self.assertEqual(row["channel"], "minutes")
+        self.assertEqual(row["delivery"], "Flipkart Minutes")
+
+    def test_merge_prefers_minutes_when_both_channels_hit(self):
+        flipkart = checker.interpret_sellers_payload(sellers_payload(True), "560076", "Bengaluru")
+        minutes = {
+            "pincode": "560076",
+            "place": "Bengaluru",
+            "status": "deliverable",
+            "serviceable": True,
+            "channel": "minutes",
+            "delivery": "Flipkart Minutes",
+            "seller": "XONIGHT E-Commerce",
+            "title": "Titan Automatic Analog Watch",
+            "price": 7993,
+        }
+        merged = checker.merge_pincode_results([flipkart, minutes], "560076", "Bengaluru")
+        self.assertEqual(merged["status"], "deliverable")
+        self.assertEqual(merged["channel"], "flipkart+minutes")
+        self.assertIn("Flipkart Minutes", merged["delivery"])
+
+    def test_change_address_cta_means_not_deliverable(self):
+        payload = {"RESPONSE": {"slots": [{"widget": {"data": {
+            "productActionButtonData_0": {"value": {"productActionButtonType": "CART_ADD", "text": "Add to cart"}},
+            "productActionButtonData_1": {"value": {"productActionButtonType": "CHANGE_ADDRESS", "text": "Change Address"}},
+        }}}]}}
+        row = checker.interpret_action_buttons(payload, "110001", "Delhi")
+        self.assertEqual(row["status"], "not_deliverable")
+        self.assertIn("CHANGE_ADDRESS", row["reasons"])
+
+    def test_buy_now_cta_without_change_address_is_deliverable(self):
+        payload = {"RESPONSE": {"slots": [{"widget": {"data": {
+            "productActionButtonData_0": {"value": {"productActionButtonType": "CART_ADD", "text": "Add to cart"}},
+            "productActionButtonData_1": {"value": {"productActionButtonType": "BUY_NOW", "text": "Buy now"}},
+        }}}]}}
+        payload["RESPONSE"]["note"] = "Fulfilled by XONIGHT E-Commerce by Today, 12 AM"
+        row = checker.interpret_action_buttons(payload, "400001", "Mumbai")
+        self.assertEqual(row["status"], "deliverable")
+        self.assertEqual(row["delivery"], "Delivery by Today")
+
+    def test_minutes_needs_buy_now_and_two_hour_promise(self):
+        payload = {"RESPONSE": {"slots": [{"widget": {"data": {
+            "productActionButtonData_0": {"value": {"productActionButtonType": "BUY_NOW", "text": "Buy now"}},
+            "label_0": {"value": {"text": "Delivery in 45 mins"}},
+        }}}]}}
+        row = checker.interpret_minutes_page(payload, "560001", "Bengaluru")
+        self.assertEqual(row["status"], "deliverable")
+        self.assertEqual(row["channel"], "minutes")
+        self.assertIn("45", row["delivery"] or "")
+
+    def test_buy_now_without_fast_promise_is_not_minutes(self):
+        payload = {"RESPONSE": {"slots": [{"widget": {"data": {
+            "productActionButtonData_0": {"value": {"productActionButtonType": "BUY_NOW", "text": "Buy now"}},
+            "label_0": {"value": {"text": "by 11 Nov, Wed"}},
+        }}}]}}
+        row = checker.interpret_minutes_page(payload, "560001", "Bengaluru")
+        self.assertEqual(row["status"], "not_deliverable")
+        self.assertIn("NO_MINUTES_PROMISE", row.get("reasons") or [])
+
+    def test_blank_minutes_widget_alone_is_not_enough(self):
+        # Widget stubs appear even when UI shows Not deliverable / far-away SLA.
+        payload = {
+            "RESPONSE": {
+                "slots": [
+                    {
+                        "widget": {
+                            "data": {
+                                "productActionButtonData_0": {
+                                    "value": {"productActionButtonType": "BUY_NOW", "text": "Buy now"}
+                                },
+                                "trackerData_1": {
+                                    "tracking": {"contentTitle": "minutes_delivery_sla"}
+                                },
+                                "label_far": {"value": {"text": "by 11 Nov, Wed"}},
+                                "default_fk_pp_delivery_widget_minutes_delivery_0": {
+                                    "value": {
+                                        "tagData_0": {"value": {"text": " "}},
+                                        "icon_0": {"value": {"name": "TruckIconMoped"}},
+                                        "label_0": {"value": {"text": "Delivery in"}},
+                                    }
+                                },
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+        row = checker.interpret_minutes_page(payload, "560011", "Bengaluru")
+        self.assertEqual(row["status"], "not_deliverable")
+        self.assertIn("NO_MINUTES_PROMISE", row.get("reasons") or [])
+
+    def test_express_icon_alone_is_not_minutes(self):
+        # Express + Minutes widget stubs appear even when Flipkart shows Not deliverable.
+        payload = {
+            "RESPONSE": {
+                "slots": [
+                    {
+                        "widget": {
+                            "data": {
+                                "productActionButtonData_0": {
+                                    "value": {"productActionButtonType": "BUY_NOW", "text": "Buy now"}
+                                },
+                                "trackerData_1": {
+                                    "tracking": {"contentTitle": "minutes_delivery_sla"}
+                                },
+                                "icon_express": {"value": {"name": "ExpressIconBold"}},
+                                "default_fk_pp_delivery_widget_minutes_delivery_0": {
+                                    "value": {
+                                        "tagData_0": {"value": {"text": " "}},
+                                        "icon_0": {"value": {"name": "TruckIconMoped"}},
+                                        "label_0": {"value": {"text": "Delivery in"}},
+                                    }
+                                },
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+        row = checker.interpret_minutes_page(payload, "560076", "Bengaluru")
+        self.assertEqual(row["status"], "not_deliverable")
+        self.assertIn("NO_MINUTES_PROMISE", row.get("reasons") or [])
+
+    def test_select_delivery_location_is_soft_miss(self):
+        payload = {
+            "RESPONSE": {
+                "slots": [
+                    {
+                        "widget": {
+                            "data": {
+                                "productActionButtonData_0": {
+                                    "value": {"productActionButtonType": "BUY_NOW", "text": "Buy now"}
+                                },
+                                "label_0": {"value": {"text": "Select delivery location"}},
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+        row = checker.interpret_minutes_page(payload, "560076", "Bengaluru")
+        self.assertEqual(row["status"], "not_deliverable")
+        self.assertIn("SELECT_LOCATION", row.get("reasons") or [])
+
+    def test_junk_corporation_area_is_skipped(self):
+        points = checker.area_points(
+            {
+                "pincode": "560011",
+                "place": "Bangalore",
+                "state": "Karnataka",
+                "source": "quickcommercemap",
+                "latitude": 12.9716,
+                "longitude": 77.5946,
+                "areas": ["Bengaluru Central City Corporation"],
+            }
+        )
+        self.assertEqual(points, [])
+
+    def test_sellers_miss_stays_flipkart_not_deliverable(self):
+        sellers = checker.interpret_sellers_payload(sellers_payload(False), "302001", "Jaipur")
+        sellers["channel"] = "flipkart"
+        self.assertEqual(sellers["status"], "not_deliverable")
+        self.assertEqual(sellers["channel"], "flipkart")
+
+    def test_city_pins_use_shared_centroids(self):
+        places = {item["pincode"]: item for item in checker.load_places(checker.DEFAULT_PLACES)}
+        row = places["560076"]
+        self.assertEqual(row["place"], "Bengaluru")
+        self.assertIn("latitude", row)
+        self.assertIn("longitude", row)
+        body = checker.location_body_for_place(row)
+        self.assertEqual(body["addressInfo"]["pincode"], "560076")
+        self.assertEqual(body["addressInfo"]["city"], "Bengaluru")
+
+    def test_city_pins_include_seeded_postal_areas(self):
+        places = {item["pincode"]: item for item in checker.load_places(checker.DEFAULT_PLACES)}
+        row = places["560076"]
+        self.assertIn("areas", row)
+        self.assertGreaterEqual(len(row["areas"]), 1)
+        names = [
+            area if isinstance(area, str) else str(area.get("name") or "")
+            for area in row["areas"]
+        ]
+        self.assertTrue(any("Bannerghatta" in name or "Hulimavu" in name for name in names))
+
+    def test_area_names_include_seeded_localities(self):
+        place = {
+            "pincode": "560076",
+            "place": "Bengaluru",
+            "areas": ["Hulimavu", {"name": "Mico Layout"}, "Hulimavu"],
+        }
+        names = checker.area_names(place)
+        self.assertEqual(names[:2], ["Hulimavu", "Mico Layout"])
+        self.assertIn("Bengaluru", names)
+
+    def test_proxy_pool_round_robin_and_normalize(self):
+        self.assertEqual(
+            checker._normalize_proxy_url("http://user:pass@1.2.3.4:8080"),
+            "http://user:pass@1.2.3.4:8080",
+        )
+        self.assertEqual(checker._normalize_proxy_url("10.0.0.1:3128"), "http://10.0.0.1:3128")
+        self.assertIsNone(checker._normalize_proxy_url("# comment"))
+        pool = checker.ProxyPool(["http://a:1", "http://b:2", "http://a:1"])
+        self.assertEqual(len(pool), 2)
+        self.assertEqual(pool.next(), "http://a:1")
+        self.assertEqual(pool.next(), "http://b:2")
+        self.assertEqual(pool.next(), "http://a:1")
+
+    def test_load_proxy_list_from_env_string(self):
+        proxies = checker.load_proxy_list(
+            env_value="http://a:1, http://b:2\nhttp://a:1",
+            file_path="/tmp/dealradar-missing-proxies.txt",
+        )
+        self.assertEqual(proxies, ["http://a:1", "http://b:2"])
+
+    def test_parse_retry_after_seconds_and_missing(self):
+        self.assertEqual(checker.parse_retry_after("12"), 12.0)
+        self.assertIsNone(checker.parse_retry_after(None))
+        self.assertIsNone(checker.parse_retry_after(""))
+
+    def test_result_cache_removed(self):
+        self.assertFalse(hasattr(checker, "ResultCache"))
+
+    def test_maps_url_uses_exact_coordinates(self):
+        url = checker.maps_url(12.902059, 77.601189, "Bilekahalli, Bangalore")
+        self.assertEqual(url, "https://www.google.com/maps?q=12.902059,77.601189")
+        self.assertNotIn("Bilekahalli", url)
+
+    def test_apply_verified_coords_overlays_areas(self):
+        places = [
+            {
+                "pincode": "560076",
+                "place": "Bangalore",
+                "state": "Karnataka",
+                "areas": [
+                    {"name": "Bilekahalli", "latitude": 1.0, "longitude": 2.0},
+                    {"name": "Hulimavu"},
+                ],
+            }
+        ]
+        verified = {
+            checker.verified_coord_key("560076", "Bilekahalli"): {
+                "pincode": "560076",
+                "name": "Bilekahalli",
+                "address": "Bilekahalli, Bangalore",
+                "latitude": 12.9021,
+                "longitude": 77.6012,
+                "mapsUrl": "https://www.google.com/maps?q=12.902100,77.601200",
+                "coordSource": "flipkart-verified",
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "verified.json"
+            path.write_text(json.dumps(verified), encoding="utf-8")
+            out = checker.apply_verified_coords_to_places(places, path)
+        area = out[0]["areas"][0]
+        self.assertEqual(area["coordSource"], "flipkart-verified")
+        self.assertAlmostEqual(area["latitude"], 12.9021)
+        self.assertAlmostEqual(area["longitude"], 77.6012)
+        self.assertTrue(area["mapsUrl"])
+
+    def test_area_points_prefer_flipkart_verified(self):
+        points = checker.area_points(
+            {
+                "pincode": "560076",
+                "place": "Bangalore",
+                "state": "Karnataka",
+                "areas": [
+                    {
+                        "name": "Hulimavu",
+                        "latitude": 12.8793,
+                        "longitude": 77.5958,
+                        "coordSource": "arcgis",
+                        "mapsUrl": "https://www.google.com/maps?q=12.879300,77.595800",
+                    },
+                    {
+                        "name": "Bilekahalli",
+                        "latitude": 12.9021,
+                        "longitude": 77.6012,
+                        "coordSource": "flipkart-verified",
+                        "mapsUrl": "https://www.google.com/maps?q=12.902100,77.601200",
+                    },
+                ],
+            }
+        )
+        self.assertEqual(points[0]["name"], "Bilekahalli")
+        self.assertEqual(points[0]["coordSource"], "flipkart-verified")
+        self.assertTrue(points[0]["mapsUrl"])
+
+    def test_remember_flipkart_verified_hit_writes_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "remembered.json"
+            checker.remember_flipkart_verified_hit(
+                {
+                    "status": "deliverable",
+                    "channel": "minutes",
+                    "shipment": "minutes",
+                    "pincode": "560076",
+                    "area": "BTM",
+                    "address": "BTM, Bangalore",
+                    "latitude": 12.91,
+                    "longitude": 77.60,
+                    "delivery": "Delivery in 45 mins",
+                },
+                path,
+            )
+            data = json.loads(path.read_text(encoding="utf-8"))
+        key = checker.verified_coord_key("560076", "BTM")
+        self.assertIn(key, data)
+        self.assertEqual(data[key]["coordSource"], "flipkart-verified")
+        self.assertIn("mapsUrl", data[key])
+
+    def test_summary_includes_maps_url(self):
+        report = checker.summary(
+            {"pid": "WATF4ZHHZXCSNGP4", "lid": None, "url": None},
+            [
+                {
+                    "status": "deliverable",
+                    "pincode": "560076",
+                    "place": "Bangalore",
+                    "area": "Bilekahalli",
+                    "address": "Bilekahalli, Bangalore",
+                    "latitude": 12.9021,
+                    "longitude": 77.6012,
+                    "delivery": "Delivery in 30 mins",
+                    "channel": "minutes",
+                    "shipment": "minutes",
+                    "availability": "AVAILABLE",
+                    "seller": "XONIGHT",
+                    "price": 1999,
+                }
+            ],
+            channel="minutes",
+        )
+        hit = report["deliverable"][0]
+        self.assertTrue(hit["mapsUrl"])
+        self.assertIn("google.com/maps", hit["mapsUrl"])
 
 
 if __name__ == "__main__":
