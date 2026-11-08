@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { filterAndSortItems, mergeLiveItems, recomputeDeals, type GoldCatalogueItem } from '../src/lib/gold-catalogue-watch';
+import {
+  INDEPENDENT_LANES,
+  QC_LANES,
+  filterAndSortItems,
+  isIndependentLane,
+  isQcLane,
+  mergeLiveItems,
+  recomputeDeals,
+  type GoldCatalogueItem,
+} from '../src/lib/gold-catalogue-watch';
 
 const sample = (overrides: Partial<GoldCatalogueItem> = {}): GoldCatalogueItem => ({
   id: 'flipkart:1',
@@ -66,4 +75,12 @@ test('filterAndSortItems sorts by rate and filters brand/stock', () => {
     sample({ id: 'c', brand: 'Augmont', ratePerGram: 9_500, price: 9_500 }),
   ], { brands: ['Augmont'], stock: 'in_stock', sort: 'rate-asc' });
   assert.deepEqual(rows.map(item => item.id), ['c', 'a']);
+});
+
+test('large catalogues are independent from the QC scan group', () => {
+  assert.deepEqual(QC_LANES, ['blinkit', 'zepto', 'instamart']);
+  assert.deepEqual(INDEPENDENT_LANES, ['myntra', 'flipkart', 'amazon']);
+  assert.equal(isQcLane('blinkit'), true);
+  assert.equal(isIndependentLane('flipkart'), true);
+  assert.equal(isIndependentLane('blinkit'), false);
 });

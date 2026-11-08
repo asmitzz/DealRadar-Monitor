@@ -64,10 +64,6 @@ type Eligibility = { state: 'checking' | 'eligible' | 'ineligible' | 'unknown'; 
 
 const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
 
-const deliveryLabel = (delivery: string | null) => delivery?.trim() || 'Available for delivery';
-
-const deliveryTone = (delivery: string | null) => /minute|tomorrow|today|\bin 1 day\b|\bin 2 days\b/i.test(delivery ?? '') ? 'soon' : 'later';
-
 const isAbort = (caught: unknown) =>
   (caught instanceof DOMException && caught.name === 'AbortError')
   || (caught instanceof Error && /aborted|cancelled/i.test(caught.message));
@@ -501,29 +497,6 @@ export default function FlipkartPincodeStockPanel() {
       </>)}
     </div>}
 
-    {activeReport && !minutesLoading && <ShareCard report={activeReport} channel={tab} />}
     {activeReport && postOpen && <XPostModal report={activeReport} productUrl={url} onClose={() => setPostOpen(false)} />}
   </section>;
-}
-
-function ShareCard({ report, channel }: { report: Report; channel: TabId }) {
-  const rows = report.deliverable;
-  return <div className="pin-share-wrap">
-    <p>Post preview</p>
-    <article className="pin-share">
-      <header>
-        <span>{rows.length ? 'Available for delivery' : 'Delivery update'}</span>
-        {report.price != null && <strong>{money(report.price)}</strong>}
-      </header>
-      <h3>{report.title || 'Flipkart product'}</h3>
-      {report.seller && <p className="pin-share-seller">Sold by {report.seller}</p>}
-      {rows.length === 0 ? <p className="pin-share-empty">Not available for delivery right now.</p> : <ul>
-        {rows.map(row => <li key={row.pincode}>
-          <div className="pin-share-place"><b>{row.place || 'Pincode'}</b><em>{row.pincode}{row.area ? ` · ${row.area}` : ''}{row.address ? ` · ${row.address}` : ''}</em></div>
-          <span className={'pin-share-when ' + deliveryTone(row.delivery)}>{deliveryLabel(row.delivery)}</span>
-        </li>)}
-      </ul>}
-      <footer>{channel === 'minutes' ? 'Flipkart Minutes' : 'Flipkart delivery'}</footer>
-    </article>
-  </div>;
 }

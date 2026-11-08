@@ -2,11 +2,14 @@
 """Scan data/gold-catalogue.json for live price, stock, and ₹/g deal alerts.
 
 Independent auto-loops (none blocks another):
-  - Myntra, Blinkit, Zepto, Instamart: each sync alone, every 1 minute
-  - Flipkart: sync alone, every 5 minutes
-  - Amazon: sync alone, every 5 minutes
+  - Blinkit / Zepto / Instamart: shared QC group, every 1 minute
+  - Myntra: own Start/Stop, every 1 minute
+  - Flipkart: own Start/Stop, every 5 minutes
+  - Amazon: own Start/Stop, every 5 minutes
 
-Stop only when the stop file / SIGTERM is set (UI Stop scan).
+Hard stop: STOP_FILE / SIGTERM ends the process.
+Soft stop: .dealradar/gold-catalogue-watch.lanes.json disables a lane while
+others keep running (UI per-lane Stop for Myntra / Flipkart / Amazon).
 """
 
 from __future__ import annotations
@@ -31,7 +34,10 @@ from scrapling.fetchers import StealthySession  # noqa: E402
 
 SNAPSHOT = ROOT / ".dealradar" / "gold-catalogue-watch.json"
 STOP_FILE = ROOT / ".dealradar" / "gold-catalogue-watch.stop"
+LANE_CONTROL_FILE = ROOT / ".dealradar" / "gold-catalogue-watch.lanes.json"
 CATALOGUE = ROOT / "data" / "gold-catalogue.json"
+QC_LANES = ("blinkit", "zepto", "instamart")
+INDEPENDENT_LANES = ("myntra", "flipkart", "amazon")
 PROFILE = ROOT / ".scrapling" / "gold-catalogue-watch-profile"
 DEFAULT_PINCODE = os.getenv("GOLD_CATALOGUE_PINCODE") or os.getenv("MULTISTORE_GOLD_PINCODE") or "412207"
 DEFAULT_LOCATION = os.getenv("GOLD_CATALOGUE_LOCATION") or os.getenv("MULTISTORE_GOLD_LOCATION") or "Kharadi, Pune"
@@ -109,8 +115,46 @@ def emit(event: str, **payload: Any) -> None:
     print(json.dumps({"event": event, **payload}, ensure_ascii=False), flush=True)
 
 
-def should_stop() -> bool:
+def default_lane_controls() -> dict[str, bool]:
+    return {name: False for name in LANE_NAMES}
+
+
+def read_lane_controls() -> dict[str, bool]:
+    controls = default_lane_controls()
+    if not LANE_CONTROL_FILE.exists():
+        return controls
+    try:
+        payload = json.loads(LANE_CONTROL_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return controls
+    enabled = payload.get("enabled") if isinstance(payload, dict) else None
+    if not isinstance(enabled, dict):
+        enabled = payload if isinstance(payload, dict) else {}
+    for name in LANE_NAMES:
+        if name in enabled:
+            controls[name] = bool(enabled[name])
+    return controls
+
+
+def write_lane_controls(controls: dict[str, bool]) -> None:
+    normalized = {name: bool(controls.get(name, False)) for name in LANE_NAMES}
+    atomic_write(LANE_CONTROL_FILE, {"enabled": normalized, "updatedAt": now_iso()})
+
+
+def lane_enabled(lane: str) -> bool:
+    return bool(read_lane_controls().get(lane, False))
+
+
+def global_stop() -> bool:
     return stop_signal or STOP_FILE.exists()
+
+
+def should_stop(lane: str | None = None) -> bool:
+    if global_stop():
+        return True
+    if lane is not None and not lane_enabled(lane):
+        return True
+    return False
 
 
 def atomic_write(path: Path, payload: dict[str, Any]) -> None:
@@ -205,6 +249,7 @@ def persist(settings: dict[str, float], message: str | None = None) -> None:
         for name, meta in lane_state.items()
     }
     next_runs = [meta.get("nextRunAt") for meta in lane_state.values() if meta.get("status") == "waiting" and meta.get("nextRunAt")]
+    controls = read_lane_controls()
     payload = {
         "status": status if status != "not_started" else ("complete" if published else "not_started"),
         "checkedAt": now_iso(),
@@ -218,6 +263,7 @@ def persist(settings: dict[str, float], message: str | None = None) -> None:
         "publishedItems": published,
         "publishedCoverage": published_coverage,
         "lanes": lanes_payload,
+        "controls": {"enabled": controls},
         "live": None
         if not active
         else {
@@ -375,7 +421,7 @@ def scan_site_products(
     site_profile.mkdir(parents=True, exist_ok=True)
     emit("gold_catalogue_watch_site_start", lane=lane, site=catalogue_site, total=len(site_products))
     pending = list(site_products)
-    while pending and not should_stop():
+    while pending and not should_stop(lane):
         batch = pending[:BROWSER_BATCH]
         pending = pending[BROWSER_BATCH:]
         with lock:
@@ -409,7 +455,7 @@ def scan_site_products(
                             page_action=multi.authenticated_location_action(site, DEFAULT_PINCODE, DEFAULT_LOCATION, headless),
                         )
                     for product in batch:
-                        if should_stop():
+                        if should_stop(lane):
                             break
                         prior = published_by_id.get(f"{catalogue_site}:{product.get('id')}")
                         prior_image = multi.normalize_image_url((prior or {}).get("image") if isinstance(prior, dict) else None)
@@ -487,7 +533,7 @@ def scan_parallel_lane(lane: str, products: list[dict[str, Any]], settings: dict
                 future.result()
             except Exception as error:
                 emit("gold_catalogue_watch_worker_failed", lane=lane, error=str(error))
-    if should_stop():
+    if should_stop(lane):
         set_lane(lane, settings, status="failed", live_items=live_items, total=total, message=f"{lane} scan stopped.", publish=True)
         return
     set_lane(lane, settings, status="complete", live_items=live_items, total=total, message=None, publish=True)
@@ -505,10 +551,10 @@ def scan_sync_lane(lane: str, products: list[dict[str, Any]], settings: dict[str
         set_lane(lane, settings, status="complete", live_items=[], total=0, message=None, publish=True)
         return
     for site, rows in by_site.items():
-        if should_stop():
+        if should_stop(lane):
             break
         scan_site_products(lane, site, rows, settings, headless, delay, total, live_items, lock)
-    if should_stop():
+    if should_stop(lane):
         set_lane(lane, settings, status="failed", live_items=live_items, total=total, message=f"{lane} scan stopped.", publish=True)
         return
     set_lane(lane, settings, status="complete", live_items=live_items, total=total, message=None, publish=True)
@@ -528,10 +574,27 @@ def wait_lane(lane: str, settings: dict[str, float], seconds: int) -> bool:
     )
     deadline = time.time() + seconds
     while time.time() < deadline:
-        if should_stop():
+        if should_stop(lane):
             return True
         time.sleep(min(1.0, deadline - time.time()))
-    return should_stop()
+    return should_stop(lane)
+
+
+def park_lane(lane: str, settings: dict[str, float], label: str) -> bool:
+    """Idle until this lane is re-enabled. True = process should exit."""
+    set_lane(
+        lane,
+        settings,
+        status="idle",
+        live_items=[],
+        message=f"{label} stopped. Press Scan to start again.",
+        next_run_at=None,
+    )
+    while not lane_enabled(lane):
+        if global_stop():
+            return True
+        time.sleep(1.0)
+    return global_stop()
 
 
 def lane_loop(
@@ -549,31 +612,54 @@ def lane_loop(
         scan_sync_lane(lane, products, settings, headless, delay, f"Scanning {label}…")
 
     while True:
-        if should_stop():
+        if global_stop():
             return
+        if not lane_enabled(lane):
+            if park_lane(lane, settings, label):
+                return
+            continue
         emit("gold_catalogue_watch_lane_pass_start", lane=lane, total=len(products), waitSeconds=wait_seconds)
         scanner()
-        if once or should_stop():
+        if once:
             return
+        if global_stop():
+            return
+        if not lane_enabled(lane):
+            if park_lane(lane, settings, label):
+                return
+            continue
         if wait_lane(lane, settings, wait_seconds):
-            return
+            if global_stop():
+                return
+            if park_lane(lane, settings, label):
+                return
+            continue
 
 
-def mark_stopped(settings: dict[str, float]) -> None:
+def mark_stopped(settings: dict[str, float], lanes: list[str] | None = None) -> None:
+    targets = set(lanes or LANE_NAMES)
     with state_lock:
         for lane in lane_state:
+            if lane not in targets:
+                continue
             if lane_state[lane]["status"] in {"running", "waiting"}:
-                lane_state[lane]["status"] = "complete" if published_by_id else "failed"
-                lane_state[lane]["message"] = "Automatic scanning is off."
+                lane_state[lane]["status"] = "idle"
+                lane_state[lane]["message"] = "Stopped."
                 lane_state[lane]["nextRunAt"] = None
                 lane_live[lane] = []
-        persist(settings, message="Scan stopped. Automatic scanning is off.")
+        persist(settings, message="Lane stop applied." if lanes else "Scan stopped. Automatic scanning is off.")
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Watch gold catalogue prices and stock")
     parser.add_argument("--limit", type=int, default=0, help="Max products per lane (0 = all)")
     parser.add_argument("--brand", type=str, default="", help="Only scan this brand")
+    parser.add_argument(
+        "--lanes",
+        type=str,
+        default="",
+        help="Comma-separated lanes to enable (default: keep/control-file or all)",
+    )
     parser.add_argument("--once", action="store_true", help="Run one pass per lane without auto-repeat")
     parser.add_argument("--delay", type=float, default=float(os.getenv("GOLD_CATALOGUE_DELAY_SECONDS") or "0.8"))
     parser.add_argument("--headed", action="store_true")
@@ -593,6 +679,17 @@ def main() -> int:
     args = parse_args()
     if STOP_FILE.exists():
         STOP_FILE.unlink()
+    requested = [part.strip().lower() for part in str(args.lanes or "").split(",") if part.strip()]
+    requested = [name for name in requested if name in LANE_NAMES]
+    if requested:
+        controls = default_lane_controls()
+        for name in requested:
+            controls[name] = True
+        write_lane_controls(controls)
+    elif not LANE_CONTROL_FILE.exists() or not any(read_lane_controls().values()):
+        # CLI / empty control file: enable every lane that has products.
+        write_lane_controls({name: True for name in LANE_NAMES})
+
     settings = default_settings()
     seed_published_from_disk()
     products = catalogue_products(args.brand or None, None)
@@ -611,6 +708,7 @@ def main() -> int:
     emit(
         "gold_catalogue_watch_start",
         lanes={name: len(rows) for name, rows in by_lane.items()},
+        enabled=read_lane_controls(),
         quickWaitSeconds=OTHER_WAIT_SECONDS,
         flipkartWaitSeconds=FLIPKART_WAIT_SECONDS,
         amazonWaitSeconds=AMAZON_WAIT_SECONDS,
@@ -637,7 +735,7 @@ def main() -> int:
             time.sleep(0.4)
     for thread in threads:
         thread.join()
-    if should_stop():
+    if global_stop():
         mark_stopped(settings)
     return 0
 

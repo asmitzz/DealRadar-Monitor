@@ -42,6 +42,12 @@ export type GoldCatalogueLaneName = 'myntra' | 'blinkit' | 'zepto' | 'instamart'
 
 export const GOLD_CATALOGUE_LANES: GoldCatalogueLaneName[] = ['myntra', 'blinkit', 'zepto', 'instamart', 'flipkart', 'amazon'];
 
+/** Shared Scan/Stop group for small quick-commerce catalogues. */
+export const QC_LANES: GoldCatalogueLaneName[] = ['blinkit', 'zepto', 'instamart'];
+
+/** Large catalogues with their own Scan/Stop controls. */
+export const INDEPENDENT_LANES: GoldCatalogueLaneName[] = ['myntra', 'flipkart', 'amazon'];
+
 export const LANE_SITES: Record<GoldCatalogueLaneName, string[]> = {
   myntra: ['myntra'],
   blinkit: ['blinkit'],
@@ -50,6 +56,14 @@ export const LANE_SITES: Record<GoldCatalogueLaneName, string[]> = {
   flipkart: ['flipkart'],
   amazon: ['amazon', 'amazon_in'],
 };
+
+export function isIndependentLane(lane: GoldCatalogueLaneName) {
+  return INDEPENDENT_LANES.includes(lane);
+}
+
+export function isQcLane(lane: GoldCatalogueLaneName) {
+  return QC_LANES.includes(lane);
+}
 
 export function itemMatchesLane(item: { site: string }, lane: GoldCatalogueLaneName) {
   return LANE_SITES[lane].includes(item.site);
@@ -62,6 +76,7 @@ export type GoldCatalogueLane = {
   coverage?: GoldCatalogueCoverage;
   waitSeconds?: number;
   items?: GoldCatalogueItem[];
+  enabled?: boolean;
 };
 
 export type GoldCatalogueLive = {
@@ -72,6 +87,10 @@ export type GoldCatalogueLive = {
   coverage?: GoldCatalogueCoverage;
   items?: GoldCatalogueItem[];
   lanes?: Partial<Record<GoldCatalogueLaneName, GoldCatalogueLane>>;
+};
+
+export type GoldCatalogueControls = {
+  enabled?: Partial<Record<GoldCatalogueLaneName, boolean>>;
 };
 
 export type GoldCatalogueSnapshot = {
@@ -87,6 +106,7 @@ export type GoldCatalogueSnapshot = {
   publishedItems?: GoldCatalogueItem[];
   publishedCoverage?: GoldCatalogueCoverage;
   lanes?: Partial<Record<GoldCatalogueLaneName, GoldCatalogueLane>>;
+  controls?: GoldCatalogueControls;
   live?: GoldCatalogueLive | null;
   error?: string;
 };

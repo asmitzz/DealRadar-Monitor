@@ -1,13 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, BadgeIndianRupee, ChevronDown, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowUpRight, BadgeIndianRupee, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import BlinkDealPanel from '@/components/blinkdeal-panel';
 import { shouldSkipExtraPe } from '@/lib/affiliate-platforms';
 import {
   DEFAULT_GOLD_CATALOGUE_SETTINGS,
   GOLD_CATALOGUE_LANES,
+  QC_LANES,
   filterAndSortItems,
+  isIndependentLane,
   itemMatchesLane,
   type GoldCatalogueItem,
   type GoldCatalogueLane,
@@ -17,9 +19,36 @@ import {
   type GoldCatalogueStockFilter,
 } from '@/lib/gold-catalogue-watch';
 
-type ResponseBody = GoldCatalogueSnapshot & { brands?: string[] };
+type ResponseBody = GoldCatalogueSnapshot & { brands?: string[]; error?: string };
 
 const AUTO_KEY = 'dealradar-gold-catalogue-auto';
+const THRESHOLD_CACHE_KEY = 'dealradar-gold-catalogue-threshold';
+const GOLD_RATE_POLL_MS = 5 * 60 * 1000;
+const THRESHOLD_BELOW_MARKET = 0.07;
+const DEFAULT_THRESHOLD = DEFAULT_GOLD_CATALOGUE_SETTINGS.maxRatePerGram;
+
+function thresholdFromMarketRate(marketRate: number) {
+  return Math.round(marketRate * (1 - THRESHOLD_BELOW_MARKET));
+}
+
+function readCachedThreshold(): number | null {
+  if (typeof window === 'undefined') return null;
+  const raw = window.localStorage.getItem(THRESHOLD_CACHE_KEY);
+  const value = raw == null ? NaN : Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function writeCachedThreshold(rate: number) {
+  if (!(rate > 0)) return;
+  window.localStorage.setItem(THRESHOLD_CACHE_KEY, String(Math.round(rate)));
+}
+
+function resolveThreshold(settingsRate: number | null | undefined, cachedRate: number | null) {
+  if (typeof settingsRate === 'number' && settingsRate > 0 && settingsRate !== DEFAULT_THRESHOLD) return settingsRate;
+  if (cachedRate != null) return cachedRate;
+  if (typeof settingsRate === 'number' && settingsRate > 0) return settingsRate;
+  return DEFAULT_THRESHOLD;
+}
 const TABS: Array<{ id: GoldCatalogueLaneName; label: string; cadence: string }> = [
   { id: 'myntra', label: 'Myntra', cadence: 'Every 1 min' },
   { id: 'blinkit', label: 'Blinkit', cadence: 'Every 1 min' },
@@ -29,8 +58,26 @@ const TABS: Array<{ id: GoldCatalogueLaneName; label: string; cadence: string }>
   { id: 'amazon', label: 'Amazon', cadence: 'Every 5 min' },
 ];
 
-function anyLaneStatus(lanes: ResponseBody['lanes'] | undefined, status: 'running' | 'waiting') {
-  return GOLD_CATALOGUE_LANES.some(name => lanes?.[name]?.status === status);
+function anyLaneStatus(
+  lanes: ResponseBody['lanes'] | undefined,
+  names: GoldCatalogueLaneName[] | 'running' | 'waiting',
+  status?: 'running' | 'waiting',
+) {
+  // Guard older 2-arg calls and bad payloads so the panel never crashes on load.
+  const laneNames = Array.isArray(names) ? names : GOLD_CATALOGUE_LANES;
+  const wanted = status ?? (names === 'running' || names === 'waiting' ? names : 'running');
+  return laneNames.some(name => lanes?.[name]?.status === wanted);
+}
+
+function laneEnabled(data: ResponseBody, lane: GoldCatalogueLaneName) {
+  return Boolean(data.controls?.enabled?.[lane]);
+}
+
+function groupActive(data: ResponseBody, names: GoldCatalogueLaneName[]) {
+  return names.some(name => {
+    const status = data.lanes?.[name]?.status;
+    return laneEnabled(data, name) || status === 'running' || status === 'waiting';
+  });
 }
 
 const money = (value: number | null | undefined) => value == null
@@ -77,13 +124,13 @@ function laneChip(lane: GoldCatalogueLane | undefined, now: number, needsRestart
 
 function Card({
   item,
-  reference,
+  threshold,
   convertingId,
   affiliateError,
   onBuy,
 }: {
   item: GoldCatalogueItem;
-  reference: number;
+  threshold: number;
   convertingId: string | null;
   affiliateError?: string;
   onBuy: (item: GoldCatalogueItem) => void;
@@ -92,7 +139,7 @@ function Card({
   const discountPct = item.discountPct ?? (item.mrp != null && item.price != null && item.mrp > item.price
     ? ((item.mrp - item.price) / item.mrp) * 100
     : null);
-  const referenceDifference = rate != null && reference > 0 ? ((rate - reference) / reference) * 100 : null;
+  const vsThreshold = rate != null && threshold > 0 ? ((rate - threshold) / threshold) * 100 : null;
   const stockLabel = item.stockStatus === 'in_stock' ? 'In stock' : item.stockStatus === 'out_of_stock' ? 'Out of stock' : item.stockStatus || null;
   return <article className={`gold-card${item.isDeal ? ' gc-deal-card' : ''}`}>
     <div className="gold-card-media">
@@ -111,12 +158,12 @@ function Card({
         {item.weightGrams != null && <span>{decimal(item.weightGrams)} g</span>}
         {item.purity && <span>{item.purity}</span>}
         {stockLabel && <span className={item.stockStatus === 'in_stock' ? 'below-reference' : undefined}>{stockLabel}</span>}
-        {referenceDifference != null && referenceDifference < 0 && <span className="below-reference">Below gold rate</span>}
+        {vsThreshold != null && vsThreshold < 0 && <span className="below-reference">Below gold rate</span>}
         {item.isDeal && <span className="below-reference">Deal</span>}
       </div>
       {rate != null && <div className="gold-rate"><strong>{money(rate)}</strong><span>/ g</span></div>}
-      {referenceDifference != null && <div className={`gold-reference ${referenceDifference <= 0 ? 'below' : 'above'}`}>
-        {Math.abs(referenceDifference).toFixed(1)}% {referenceDifference <= 0 ? 'below' : 'above'} reference
+      {vsThreshold != null && <div className={`gold-reference ${vsThreshold <= 0 ? 'below' : 'above'}`}>
+        {Math.abs(vsThreshold).toFixed(1)}% {vsThreshold <= 0 ? 'below' : 'above'} threshold
       </div>}
       <dl className="gold-price-breakdown">
         <div><dt>Product price</dt><dd>{money(item.price)}</dd></div>
@@ -149,16 +196,33 @@ export default function GoldCataloguePanel() {
   const [stock, setStock] = useState<GoldCatalogueStockFilter>('all');
   const [dealsOnly, setDealsOnly] = useState(false);
   const [brand, setBrand] = useState('');
-  const [ratesOpen, setRatesOpen] = useState(false);
-  const [thresholdDraft, setThresholdDraft] = useState(String(DEFAULT_GOLD_CATALOGUE_SETTINGS.maxRatePerGram));
-  const [referenceDraft, setReferenceDraft] = useState(String(DEFAULT_GOLD_CATALOGUE_SETTINGS.referenceRatePerGram));
+  const [threshold, setThreshold] = useState(DEFAULT_THRESHOLD);
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [affiliateErrors, setAffiliateErrors] = useState<Record<string, string>>({});
   const [convertedLinks, setConvertedLinks] = useState<Record<string, string>>({});
-  const liveScanKey = useRef<string | null>(null);
-
   const lanes = data.live?.lanes ?? data.lanes;
   const activeLane = lanes?.[tab];
+
+  const applyGoldDealThreshold = useCallback(async (signal?: AbortSignal) => {
+    const response = await fetch('/api/gold-deals?limit=1&sort=rate&order=asc', { cache: 'no-store', signal });
+    const body = await response.json() as { reference?: { goldPerPureGram?: number | null } | null; error?: string };
+    if (!response.ok) throw new Error(body.error ?? 'Could not load today’s gold rate');
+    const marketRate = body.reference?.goldPerPureGram;
+    if (typeof marketRate !== 'number' || !(marketRate > 0)) throw new Error('Today’s gold rate is unavailable');
+    const rounded = thresholdFromMarketRate(marketRate);
+    writeCachedThreshold(rounded);
+    setThreshold(rounded);
+    const save = await fetch('/api/gold-catalogue-watch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'settings', maxRatePerGram: rounded }),
+      signal,
+    });
+    const saved = await save.json() as ResponseBody;
+    if (!save.ok) throw new Error(saved.error ?? 'Could not save deal threshold');
+    setData(current => ({ ...current, ...saved, brands: saved.brands ?? current.brands }));
+    return rounded;
+  }, []);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -166,19 +230,13 @@ export default function GoldCataloguePanel() {
       const body = await response.json() as ResponseBody;
       if (!response.ok) throw new Error(body.error ?? 'Could not load the gold catalogue scan');
       setData(body);
-      if (body.settings?.maxRatePerGram) setThresholdDraft(String(body.settings.maxRatePerGram));
-      if (body.settings?.referenceRatePerGram) setReferenceDraft(String(body.settings.referenceRatePerGram));
+      setThreshold(current => resolveThreshold(body.settings?.maxRatePerGram, readCachedThreshold() ?? current));
       setError('');
       const liveLanes = body.live?.lanes ?? body.lanes;
       const active = body.status === 'running' || body.status === 'waiting'
-        || anyLaneStatus(liveLanes, 'running') || anyLaneStatus(liveLanes, 'waiting');
+        || anyLaneStatus(liveLanes, GOLD_CATALOGUE_LANES, 'running')
+        || anyLaneStatus(liveLanes, GOLD_CATALOGUE_LANES, 'waiting');
       if (active) setRescanning(false);
-      if (body.live?.status === 'running' || anyLaneStatus(liveLanes, 'running')) {
-        if (!liveScanKey.current) {
-          liveScanKey.current = body.live?.checkedAt ?? body.checkedAt ?? 'running';
-          setDrawerOpen(true);
-        }
-      } else if (!body.live) liveScanKey.current = null;
     } catch (caught) {
       if (caught instanceof Error && caught.name === 'AbortError') return;
       setError(caught instanceof Error ? caught.message : 'Could not load the gold catalogue scan');
@@ -190,15 +248,39 @@ export default function GoldCataloguePanel() {
   useEffect(() => {
     const saved = window.localStorage.getItem(AUTO_KEY);
     if (saved === 'off') setAuto(false);
+    const cached = readCachedThreshold();
+    if (cached != null) setThreshold(cached);
   }, []);
 
-  const scanning = rescanning || data.status === 'running' || anyLaneStatus(lanes, 'running');
-  const waiting = data.status === 'waiting' || anyLaneStatus(lanes, 'waiting');
+  useEffect(() => {
+    const controller = new AbortController();
+    const sync = async (announce: boolean) => {
+      try {
+        const rate = await applyGoldDealThreshold(controller.signal);
+        if (announce) setRescanNote(`Deal threshold · ${money(rate)}/g · 7% below market · auto-updates every 5 min`);
+      } catch {
+        // Keep cached/saved threshold if the GoldDeal rate is temporarily down.
+      }
+    };
+    void sync(true);
+    const poll = window.setInterval(() => void sync(false), GOLD_RATE_POLL_MS);
+    return () => {
+      window.clearInterval(poll);
+      controller.abort();
+    };
+  }, [applyGoldDealThreshold]);
+
+  const scanning = rescanning || data.status === 'running' || anyLaneStatus(lanes, GOLD_CATALOGUE_LANES, 'running');
+  const waiting = data.status === 'waiting' || anyLaneStatus(lanes, GOLD_CATALOGUE_LANES, 'waiting');
   const active = scanning || waiting;
+  const qcActive = groupActive(data, QC_LANES) || anyLaneStatus(lanes, QC_LANES, 'running') || anyLaneStatus(lanes, QC_LANES, 'waiting');
+  const qcScanning = anyLaneStatus(lanes, QC_LANES, 'running') || (rescanning && !isIndependentLane(tab));
   const tabRunning = activeLane?.status === 'running';
   const tabWaiting = activeLane?.status === 'waiting';
+  const tabEnabled = laneEnabled(data, tab);
   const tabProgress = laneProgress(activeLane);
   const tabWait = laneSeconds(activeLane, now);
+  const tabIndependent = isIndependentLane(tab);
   // Older scans used a combined "other" lane; split site tabs need a fresh Scan.
   const needsSiteRestart = Boolean(lanes) && !lanes?.myntra && !lanes?.blinkit && Boolean((lanes as { other?: GoldCatalogueLane } | undefined)?.other);
 
@@ -215,42 +297,60 @@ export default function GoldCataloguePanel() {
     return () => window.clearInterval(timer);
   }, [waiting]);
 
-  const rescan = useCallback(async () => {
+  const startLanes = useCallback(async (lanesToStart: GoldCatalogueLaneName[], note: string) => {
     setAuto(true);
     window.localStorage.setItem(AUTO_KEY, 'on');
     setRescanning(true);
     setRescanNote('');
     try {
-      const response = await fetch('/api/gold-catalogue-watch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const response = await fetch('/api/gold-catalogue-watch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lanes: lanesToStart }),
+      });
       const body = await response.json() as { error?: string };
-      if (response.status === 409) {
-        setRescanning(false);
-        setRescanNote(body.error ?? 'A gold catalogue scan is already running.');
-        return;
-      }
       if (!response.ok) throw new Error(body.error ?? 'Could not start the scan');
-      setRescanNote('Scanning. Quick-commerce every 1 min · Flipkart & Amazon every 5 min until Stop.');
+      setRescanNote(note);
       void load();
     } catch (caught) {
-      setRescanning(false);
       setRescanNote(caught instanceof Error ? caught.message : 'Could not start the scan');
+    } finally {
+      setRescanning(false);
     }
   }, [load]);
 
-  const stop = async () => {
-    setAuto(false);
-    window.localStorage.setItem(AUTO_KEY, 'off');
+  const stopLanes = useCallback(async (lanesToStop: GoldCatalogueLaneName[], note: string) => {
     setRescanNote('');
     try {
-      const response = await fetch('/api/gold-catalogue-watch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'stop' }) });
-      const body = await response.json() as { error?: string };
+      const response = await fetch('/api/gold-catalogue-watch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'stop', lanes: lanesToStop }),
+      });
+      const body = await response.json() as { error?: string; controls?: ResponseBody['controls'] };
       if (!response.ok) throw new Error(body.error ?? 'Could not stop the scan');
-      setRescanNote('Automatic scanning is off.');
+      const stillOn = GOLD_CATALOGUE_LANES.some(name => body.controls?.enabled?.[name]);
+      if (!stillOn) {
+        setAuto(false);
+        window.localStorage.setItem(AUTO_KEY, 'off');
+      }
+      setRescanNote(note);
       void load();
     } catch (caught) {
       setRescanNote(caught instanceof Error ? caught.message : 'Could not stop the scan');
     }
-  };
+  }, [load]);
+
+  const rescanQc = useCallback(() => startLanes(QC_LANES, 'Blinkit / Zepto / Instamart scanning every 1 min.'), [startLanes]);
+  const stopQc = useCallback(() => stopLanes(QC_LANES, 'Quick-commerce scanning stopped.'), [stopLanes]);
+  const rescanLane = useCallback((lane: GoldCatalogueLaneName) => {
+    const label = TABS.find(entry => entry.id === lane)?.label ?? lane;
+    return startLanes([lane], `${label} scanning on its own schedule.`);
+  }, [startLanes]);
+  const stopLane = useCallback((lane: GoldCatalogueLaneName) => {
+    const label = TABS.find(entry => entry.id === lane)?.label ?? lane;
+    return stopLanes([lane], `${label} scanning stopped.`);
+  }, [stopLanes]);
 
   const buy = async (item: GoldCatalogueItem) => {
     if (convertingId) return;
@@ -287,32 +387,7 @@ export default function GoldCataloguePanel() {
     }
   };
 
-  const saveSettings = async () => {
-    const maxRatePerGram = Number(thresholdDraft);
-    const referenceRatePerGram = Number(referenceDraft);
-    if (!Number.isFinite(maxRatePerGram) || maxRatePerGram <= 0 || !Number.isFinite(referenceRatePerGram) || referenceRatePerGram <= 0) {
-      setRescanNote('Enter valid ₹/g amounts for threshold and reference.');
-      return;
-    }
-    try {
-      const response = await fetch('/api/gold-catalogue-watch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'settings', maxRatePerGram, referenceRatePerGram }),
-      });
-      const body = await response.json() as ResponseBody;
-      if (!response.ok) throw new Error(body.error ?? 'Could not save settings');
-      setData(current => ({ ...current, ...body, brands: body.brands ?? current.brands }));
-      setRatesOpen(false);
-      setRescanNote('Deal threshold saved.');
-    } catch (caught) {
-      setRescanNote(caught instanceof Error ? caught.message : 'Could not save settings');
-    }
-  };
-
-  const showStop = auto || active;
-  const reference = data.settings?.referenceRatePerGram ?? DEFAULT_GOLD_CATALOGUE_SETTINGS.referenceRatePerGram;
-  const threshold = data.settings?.maxRatePerGram ?? DEFAULT_GOLD_CATALOGUE_SETTINGS.maxRatePerGram;
+  const showQcStop = auto || qcActive;
   const brandOptions = data.brands ?? [];
   const tabItems = useMemo(() => {
     const scoped = (data.items ?? []).filter(item => itemMatchesLane(item, tab));
@@ -334,14 +409,14 @@ export default function GoldCataloguePanel() {
         <div>
           <span>GOLD CATALOGUE</span>
           <h2>Price & stock watch</h2>
-          <p>Myntra / Blinkit / Zepto / Instamart every 1 min · Flipkart & Amazon every 5 min · Stop ends all</p>
+          <p>QC every 1 min · Myntra / Flipkart / Amazon each have their own Scan/Stop</p>
         </div>
       </div>
       <div className="gc-hero-actions">
-        <button className="btn primary" type="button" onClick={() => void rescan()} disabled={scanning || waiting}>
-          <RefreshCw size={15} className={scanning ? 'spin' : ''}/>{scanning ? 'Scanning…' : 'Scan'}
+        <button className="btn primary" type="button" onClick={() => void rescanQc()} disabled={qcScanning || rescanning}>
+          <RefreshCw size={15} className={qcScanning ? 'spin' : ''}/>{qcScanning ? 'QC scanning…' : 'Scan QC'}
         </button>
-        {showStop && <button className="btn secondary fk-watch-stop" type="button" onClick={() => void stop()}>Stop</button>}
+        {showQcStop && <button className="btn secondary fk-watch-stop" type="button" onClick={() => void stopQc()}>Stop QC</button>}
         {active && !drawerOpen && <button className="btn secondary" type="button" onClick={() => setDrawerOpen(true)}>Latest</button>}
         <button className="btn secondary" type="button" onClick={() => void load()} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''}/></button>
       </div>
@@ -369,13 +444,21 @@ export default function GoldCataloguePanel() {
 
     <div className="gc-tab-panel" role="tabpanel">
       <div className={`gc-lane-strip${tabRunning ? ' active' : ''}`}>
-        <div>
-          <small>{activeTabMeta.label}</small>
-          <b>{tabRunning ? `Scanning ${tabProgress}%` : tabWaiting && tabWait != null ? `Next in ${formatWait(tabWait)}` : activeLane?.status === 'complete' ? 'Ready' : activeLane?.status === 'failed' ? 'Stopped' : needsSiteRestart && ['myntra', 'blinkit', 'zepto', 'instamart'].includes(tab) ? 'Needs restart' : 'Idle'}</b>
-          <p>{tabRunning ? `${activeLane?.coverage?.checked ?? 0} / ${activeLane?.coverage?.total ?? 0} checked` : tabWaiting && tabWait != null ? `Auto-rescan in ${formatWait(tabWait)}` : needsSiteRestart && ['myntra', 'blinkit', 'zepto', 'instamart'].includes(tab) ? 'This scan started before site tabs were split. Stop, then Scan again.' : activeTabMeta.cadence}</p>
+        <div className="gc-lane-strip-head">
+          <div>
+            <small>{activeTabMeta.label}{tabIndependent ? ' · own control' : ' · QC group'}</small>
+            <b>{tabRunning ? `Scanning ${tabProgress}%` : tabWaiting && tabWait != null ? `Next in ${formatWait(tabWait)}` : activeLane?.status === 'complete' || tabEnabled ? 'Ready' : activeLane?.status === 'failed' || activeLane?.status === 'idle' ? 'Stopped' : needsSiteRestart && ['myntra', 'blinkit', 'zepto', 'instamart'].includes(tab) ? 'Needs restart' : 'Idle'}</b>
+            <p>{tabRunning ? `${activeLane?.coverage?.checked ?? 0} / ${activeLane?.coverage?.total ?? 0} checked` : tabWaiting && tabWait != null ? `Auto-rescan in ${formatWait(tabWait)}` : needsSiteRestart && ['myntra', 'blinkit', 'zepto', 'instamart'].includes(tab) ? 'This scan started before site tabs were split. Stop, then Scan again.' : tabIndependent ? `${activeTabMeta.cadence} · start/stop here without affecting QC` : activeTabMeta.cadence}</p>
+          </div>
+          {tabIndependent ? <div className="gc-lane-actions">
+            <button className="btn primary" type="button" onClick={() => void rescanLane(tab)} disabled={tabRunning || rescanning}>
+              <RefreshCw size={14} className={tabRunning ? 'spin' : ''}/>{tabRunning ? 'Scanning…' : tabEnabled || tabWaiting ? 'Restart' : 'Scan'}
+            </button>
+            {(tabEnabled || tabRunning || tabWaiting) && <button className="btn secondary fk-watch-stop" type="button" onClick={() => void stopLane(tab)}>Stop</button>}
+          </div> : null}
         </div>
         <div className="gc-lane-bar" aria-hidden>
-          <i style={{ width: `${tabRunning ? tabProgress : tabWaiting ? 100 : activeLane?.status === 'complete' ? 100 : 0}%` }}/>
+          <i style={{ width: `${tabRunning ? tabProgress : tabWaiting ? 100 : activeLane?.status === 'complete' || tabEnabled ? 100 : 0}%` }}/>
         </div>
       </div>
 
@@ -414,22 +497,7 @@ export default function GoldCataloguePanel() {
             Deals only
           </label>
         </div>
-        <button className="btn secondary gc-rates-toggle" type="button" onClick={() => setRatesOpen(open => !open)}>
-          Rates {money(threshold)} / g
-          <ChevronDown size={14} className={ratesOpen ? 'open' : ''}/>
-        </button>
       </div>
-
-      {ratesOpen && <div className="gc-rates">
-        <label>Deal threshold ₹/g
-          <input value={thresholdDraft} onChange={event => setThresholdDraft(event.target.value)} inputMode="decimal"/>
-        </label>
-        <label>Reference ₹/g
-          <input value={referenceDraft} onChange={event => setReferenceDraft(event.target.value)} inputMode="decimal" title="Placeholder until Pune spot rate is wired"/>
-        </label>
-        <button className="btn primary" type="button" onClick={() => void saveSettings()}>Save</button>
-        <p>Reference is manual for now. Later this becomes the live Pune 24K rate.</p>
-      </div>}
 
       {rescanNote && <p className="fk-watch-rescan-note">{rescanNote}</p>}
       {error && <div className="gold-alert"><ShieldCheck size={17}/><span><b>Scan unavailable</b>{error}</span></div>}
@@ -441,7 +509,7 @@ export default function GoldCataloguePanel() {
             <Card
               key={item.id}
               item={item}
-              reference={reference}
+              threshold={threshold}
               convertingId={convertingId}
               affiliateError={affiliateErrors[item.id]}
               onBuy={buy}
@@ -474,7 +542,7 @@ export default function GoldCataloguePanel() {
             <Card
               key={item.id}
               item={item}
-              reference={reference}
+              threshold={threshold}
               convertingId={convertingId}
               affiliateError={affiliateErrors[item.id]}
               onBuy={buy}

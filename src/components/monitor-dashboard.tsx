@@ -7,19 +7,26 @@ import { createDealDraft, type DealTemplate } from '@/lib/deal-draft';
 import { calculateTapworthyScore, calculatePostPotential, emptyVerification, tapworthyModes, verificationLabels, type DraftVerification, type PostEvidence, type TapworthyContentMode, type VerificationKey } from '@/lib/tapworthy';
 import { detectMarketplace, marketplacesForLinks } from '@/lib/marketplace';
 import GoldCataloguePanel from '@/components/gold-catalogue-panel';
-import GoldDealsPanel from '@/components/gold-deals-panel';
 import FlipkartPincodeStockPanel from '@/components/flipkart-pincode-stock-panel';
 import TargetSupercoinsPanel from '@/components/target-supercoins-panel';
 
-type View = 'feed' | 'sources' | 'shortlist' | 'assured-supercoins' | 'pincode-stock' | 'gold' | 'gold-catalogue';
-const VIEWS: View[] = ['feed', 'sources', 'shortlist', 'assured-supercoins', 'pincode-stock', 'gold', 'gold-catalogue'];
+type View = 'feed' | 'sources' | 'shortlist' | 'assured-supercoins' | 'pincode-stock' | 'gold-catalogue';
+const VIEWS: View[] = ['feed', 'sources', 'shortlist', 'assured-supercoins', 'pincode-stock', 'gold-catalogue'];
 const VIEW_KEY = 'dealradar-view';
+const GOLD_RATE_CACHE_KEY = 'dealradar-gold-market-rate';
+const GOLD_RATE_POLL_MS = 5 * 60 * 1000;
 type FilterCategory = 'All' | 'Fashion' | 'Beauty' | 'Skincare' | 'Footwear' | 'Accessories';
 const cats: FilterCategory[] = ['All','Fashion','Beauty','Skincare','Footwear','Accessories'];
 const statusText: Record<ReviewStatus,string> = {new:'New',shortlisted:'Approved',rejected:'Rejected'};
 const tagClass: Record<string,string> = {Fashion:'tag-fashion',Beauty:'tag-beauty',Skincare:'tag-skin',Footwear:'tag-footwear',Accessories:'tag-accessory',Other:'tag-other'};
 const RENDER_ANCHOR = Date.now();
 const ago = (date:string) => { const mins=Math.max(0,Math.floor((Date.now()-new Date(date).getTime())/60000)); return mins<1?'Just now':mins<60?mins+'m ago':mins<1440?Math.floor(mins/60)+'h ago':Math.floor(mins/1440)+'d ago'; };
+const goldMoney = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
+const readCachedGoldRate = () => {
+  if (typeof window === 'undefined') return null;
+  const value = Number(window.localStorage.getItem(GOLD_RATE_CACHE_KEY));
+  return Number.isFinite(value) && value > 0 ? value : null;
+};
 
 export default function MonitorDashboard() {
  const [sources,setSources]=useState<MonitoredSource[]>([]);
@@ -49,7 +56,27 @@ export default function MonitorDashboard() {
  const [toast,setToast]=useState('');
  const [mobileNav,setMobileNav]=useState(false);
  const [draftPost,setDraftPost]=useState<MonitoredPost|null>(null);
- useLayoutEffect(()=>{const saved=window.localStorage.getItem(VIEW_KEY);if(saved&&(VIEWS as string[]).includes(saved))setView(saved as View);},[]);
+ const [goldRate,setGoldRate]=useState<number|null>(null);
+ useLayoutEffect(()=>{const saved=window.localStorage.getItem(VIEW_KEY);if(saved&&(VIEWS as string[]).includes(saved))setView(saved as View);const cached=readCachedGoldRate();if(cached!=null)setGoldRate(cached);},[]);
+ useEffect(()=>{
+  const controller=new AbortController();
+  const loadGoldRate=async()=>{
+   try{
+    const response=await fetch('/api/gold-deals?limit=1&sort=rate&order=asc',{cache:'no-store',signal:controller.signal});
+    const body=await response.json() as {reference?:{goldPerPureGram?:number|null}|null};
+    const rate=body.reference?.goldPerPureGram;
+    if(!response.ok||typeof rate!=='number'||!(rate>0))return;
+    const rounded=Math.round(rate);
+    window.localStorage.setItem(GOLD_RATE_CACHE_KEY,String(rounded));
+    setGoldRate(rounded);
+   }catch{
+    // Keep the last cached market rate if the GoldDeal feed is temporarily down.
+   }
+  };
+  void loadGoldRate();
+  const poll=window.setInterval(()=>{void loadGoldRate();},GOLD_RATE_POLL_MS);
+  return()=>{window.clearInterval(poll);controller.abort();};
+ },[]);
  const sourceFromApi=(source:Record<string,unknown>):MonitoredSource=>({id:String(source.id),handle:String(source.username),name:String(source.displayName),category:source.category as Category|'Mixed',platform:'X',active:Boolean(source.isActive),lastChecked:source.lastSuccessfulPollAt?String(source.lastSuccessfulPollAt):'Not connected',postsToday:Number(source.postsToday??0),avatarColor:'#e5e7eb'});
  const postFromApi=(post:Record<string,unknown>):MonitoredPost=>({id:String(post.id),sourceId:String(post.sourceId??`manual-${post.sourceHandle}`),sourceHandle:String(post.sourceHandle),sourceName:String(post.sourceName),text:String(post.text),url:String(post.url),createdAt:String(post.createdAt),category:post.category as Category,likes:Number(post.likes),reposts:Number(post.reposts),replies:Number(post.replies),productLinks:Array.isArray(post.productLinks)?post.productLinks.map(String):[],status:post.status as ReviewStatus,isDemo:Boolean(post.isDemo)});
  const postParams=useCallback((cursor?:{createdAt:string;id:string})=>{const params=new URLSearchParams({limit:'50'});if(category!=='All')params.set('category',category);if(status!=='All')params.set('status',status);if(sourceFilter!=='All')params.set('sourceId',sourceFilter);if(query.trim())params.set('query',query.trim());if(cursor){params.set('cursorCreatedAt',cursor.createdAt);params.set('cursorId',cursor.id);}return params;},[category,status,sourceFilter,query]);
@@ -65,7 +92,7 @@ export default function MonitorDashboard() {
  const addSource=async(e:FormEvent<HTMLFormElement>)=>{e.preventDefault();const h=handle.trim().replace(/^@/,'');if(!/^[A-Za-z0-9_]{1,15}$/.test(h)){notify('Enter a valid X username');return;}try{const response=await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:h,category:sourceCategory,isActive:false})});if(!response.ok){const body=await response.json() as {error?:string};throw new Error(body.error??'Could not save source');}setHandle('');setSourceOpen(false);await loadData();notify('Source saved paused. Enable it when Agent Reach is configured.');}catch(error){notify(error instanceof Error?error.message:'Could not save source');}};
  const toggleSource=async(id:string)=>{const source=sources.find(item=>item.id===id);if(!source)return;try{const response=await fetch(`/api/sources/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({isActive:!source.active})});if(!response.ok)throw new Error('Could not update source');setSources(current=>current.map(item=>item.id===id?{...item,active:!item.active}:item));notify(!source.active?'Source resumed':'Source paused');}catch(error){notify(error instanceof Error?error.message:'Could not update source');}};
  const copy=(text:string)=>{void navigator.clipboard?.writeText(text).then(()=>notify('Original URL copied')).catch(()=>notify('Clipboard unavailable'));};
- const title=view==='feed'?'Post feed':view==='sources'?'Monitored sources':view==='assured-supercoins'?'Assured SuperCoins':view==='pincode-stock'?'Pincode stock':view==='gold'?'Wealthydimes gold deal':view==='gold-catalogue'?'Gold catalogue':'Approved posts';
+ const title=view==='feed'?'Post feed':view==='sources'?'Monitored sources':view==='assured-supercoins'?'Assured SuperCoins':view==='pincode-stock'?'Pincode stock':view==='gold-catalogue'?'Gold catalogue':'Approved posts';
  return <div className="app-shell">
   <aside className={'sidebar '+(mobileNav?'sidebar-open':'')}>
    <div className="brand"><div className="brand-mark"><Radar size={20}/></div><div><b>DealRadar</b><small>MONITOR</small></div></div>
@@ -75,14 +102,13 @@ export default function MonitorDashboard() {
     <button className={view==='sources'?'nav-link active':'nav-link'} onClick={()=>openView('sources')}><Radio size={17}/>Sources<span>{sources.length}</span></button>
     <button className={view==='assured-supercoins'?'nav-link active':'nav-link'} onClick={()=>openView('assured-supercoins')}><Coins size={17}/>Assured SuperCoins</button>
     <button className={view==='pincode-stock'?'nav-link active':'nav-link'} onClick={()=>openView('pincode-stock')}><MapPin size={17}/>Pincode stock</button>
-    <button className={view==='gold'?'nav-link active':'nav-link'} onClick={()=>openView('gold')}><BadgeIndianRupee size={17}/>Wealthydimes gold deal</button>
     <button className={view==='gold-catalogue'?'nav-link active':'nav-link'} onClick={()=>openView('gold-catalogue')}><BadgeIndianRupee size={17}/>Gold catalogue</button>
    </nav>
   </aside>
   <main className="main-area">
-   <header className="topbar"><button className="mobile-menu icon-btn" onClick={()=>setMobileNav(!mobileNav)}><Menu size={19}/></button><div className="crumb"><span>Workspace</span><i>/</i><b>{title}</b></div><div className="top-actions"><div className="profile-avatar">A</div></div></header>
+   <header className="topbar"><button className="mobile-menu icon-btn" onClick={()=>setMobileNav(!mobileNav)}><Menu size={19}/></button><div className="crumb"><span>Workspace</span><i>/</i><b>{title}</b></div><div className="top-actions">{goldRate!=null&&<button className="gold-rate-chip" type="button" title="Current 24K gold rate" onClick={()=>openView('gold-catalogue')}><BadgeIndianRupee size={14}/><span>24K</span><b>{goldMoney(goldRate)}/g</b></button>}<div className="profile-avatar">A</div></div></header>
    <div className="content">
-    <section className="intro"><div><div className="eyebrow"> <i/> {view==='assured-supercoins'||view==='pincode-stock'?'FLIPKART DEAL INTELLIGENCE':view==='gold'||view==='gold-catalogue'?'LIVE GOLD PRICE INTELLIGENCE':'SOURCE INTELLIGENCE'}</div><h1>{title}</h1><p>{view==='feed'?'A single place to review fashion and beauty signals from the accounts you follow.':view==='sources'?'Manage the X accounts you want to keep an eye on.':view==='assured-supercoins'?'SuperCoins deals found on the saved watch list, kept only when cashback is more than half the price.':view==='pincode-stock'?'Paste a Flipkart product link and see the city pincodes where that listing can be delivered.':view==='gold'?'Compare live gold listings across marketplaces by price, pure-gram rate, weight and discount.':view==='gold-catalogue'?'Scan your saved 24K catalogue for live price, stock, and ₹/g deals under your threshold.':'Affiliate-ready drafts you have approved for publishing.'}</p></div>{view!=='assured-supercoins'&&view!=='pincode-stock'&&view!=='gold'&&view!=='gold-catalogue'&&<div className="intro-buttons"><button className="btn secondary" onClick={()=>void loadData()}><RefreshCw size={15}/>Refresh</button><button className="btn primary" onClick={()=>setImportOpen(true)}><Plus size={16}/>Import post URL</button></div>}</section>
+    <section className="intro"><div><div className="eyebrow"> <i/> {view==='assured-supercoins'||view==='pincode-stock'?'FLIPKART DEAL INTELLIGENCE':view==='gold-catalogue'?'LIVE GOLD PRICE INTELLIGENCE':'SOURCE INTELLIGENCE'}</div><h1>{title}</h1><p>{view==='feed'?'A single place to review fashion and beauty signals from the accounts you follow.':view==='sources'?'Manage the X accounts you want to keep an eye on.':view==='assured-supercoins'?'SuperCoins deals found on the saved watch list, kept only when cashback is more than half the price.':view==='pincode-stock'?'Paste a Flipkart product link and see the city pincodes where that listing can be delivered.':view==='gold-catalogue'?'Scan your saved 24K catalogue for live price, stock, and ₹/g deals under your threshold.':'Affiliate-ready drafts you have approved for publishing.'}</p></div>{view!=='assured-supercoins'&&view!=='pincode-stock'&&view!=='gold-catalogue'&&<div className="intro-buttons"><button className="btn secondary" onClick={()=>void loadData()}><RefreshCw size={15}/>Refresh</button><button className="btn primary" onClick={()=>setImportOpen(true)}><Plus size={16}/>Import post URL</button></div>}</section>
     {dataError&&<div className="source-note"><ShieldCheck size={16}/><div><b>Database connection required</b><span>{dataError} Run <code>docker compose up -d</code> then <code>npm run db:migrate</code>.</span></div></div>}
     {(view==='feed'||view==='shortlist')&&<section className="stats">
      <Stat icon={<Radar size={18}/>} label="Monitored sources" value={String(active)} detail={sources.length+' configured'} color="blue"/>
@@ -90,7 +116,7 @@ export default function MonitorDashboard() {
      <Stat icon={<CheckCircle2 size={18}/>} label="Approved" value={String(approvedTotal)} detail="Affiliate drafts prepared" color="green"/>
      <Stat icon={<Clock3 size={18}/>} label="New to review" value={String(posts.filter(p=>p.status==='new').length)} detail="Awaiting your decision" color="amber"/>
     </section>}
-    {view==='sources'?<Sources sources={sources} onAdd={()=>setSourceOpen(true)} onToggle={toggleSource}/>:view==='assured-supercoins'?<TargetSupercoinsPanel/>:view==='pincode-stock'?<FlipkartPincodeStockPanel/>:view==='gold'?<GoldDealsPanel/>:view==='gold-catalogue'?<GoldCataloguePanel/>:<>
+    {view==='sources'?<Sources sources={sources} onAdd={()=>setSourceOpen(true)} onToggle={toggleSource}/>:view==='assured-supercoins'?<TargetSupercoinsPanel/>:view==='pincode-stock'?<FlipkartPincodeStockPanel/>:view==='gold-catalogue'?<GoldCataloguePanel/>:<>
      <div className="toolbar"><div className="search"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search posts, brands, products or sources..."/><kbd>⌘ K</kbd></div><button className={'btn tool-btn '+(filters?'selected':'')} onClick={()=>setFilters(!filters)}><SlidersHorizontal size={16}/>Filters<ChevronDown size={14}/></button><button className="btn tool-btn sort" onClick={()=>notify('Showing newest posts first')}><ArrowDownUp size={15}/>Newest</button></div>
      {filters&&<div className="filter-panel"><label>Source<select value={sourceFilter} onChange={e=>setSourceFilter(e.target.value)}><option value="All">All sources</option>{sources.map(s=><option key={s.id} value={s.id}>@{s.handle}</option>)}</select></label><label>Review status<select value={status} onChange={e=>setStatus(e.target.value as 'All'|ReviewStatus)}><option value="All">All statuses</option><option value="new">New</option><option value="shortlisted">Approved</option><option value="rejected">Rejected</option></select></label><button onClick={()=>{setSourceFilter('All');setStatus('All');setCategory('All');setQuery('');}}>Clear all</button></div>}
      <div className="feed-heading"><div className="tabs">{cats.map(c=><button key={c} className={category===c?'tab active':'tab'} onClick={()=>setCategory(c)}>{c}</button>)}</div><span>{visible.length} of {filteredPostTotal} posts</span></div>
