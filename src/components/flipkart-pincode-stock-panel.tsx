@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Coins, Loader2, MapPin, Search, Sparkles, Square, Timer } from 'lucide-react';
+import { Coins, Loader2, MapPin, Radar, Search, Sparkles, Square, Timer } from 'lucide-react';
 import XPostModal from '@/components/x-post-modal';
 
 type Deliverable = {
@@ -68,7 +68,7 @@ const isAbort = (caught: unknown) =>
   (caught instanceof DOMException && caught.name === 'AbortError')
   || (caught instanceof Error && /aborted|cancelled/i.test(caught.message));
 
-function appendLiveHit(current: Report | null, progress: ScanProgress, hit: Deliverable): Report {
+function appendLiveHit(current: Report | null, progress: ScanProgress, hit: Deliverable, channel: TabId): Report {
   const existing = current?.deliverable ?? [];
   if (existing.some(row => row.pincode === hit.pincode)) {
     return {
@@ -76,7 +76,7 @@ function appendLiveHit(current: Report | null, progress: ScanProgress, hit: Deli
       checked: Math.max(current?.checked ?? 0, progress.done),
       deliverableCount: existing.length,
       errorCount: progress.errors,
-      phase: 'minutes-live',
+      phase: `${channel}-live`,
       complete: false,
     };
   }
@@ -90,9 +90,28 @@ function appendLiveHit(current: Report | null, progress: ScanProgress, hit: Deli
     deliverableCount: deliverable.length,
     errorCount: progress.errors,
     deliverable,
-    channel: 'minutes',
-    phase: 'minutes-live',
+    channel,
+    phase: `${channel}-live`,
     complete: false,
+  };
+}
+
+function progressHit(progress: ScanProgress, channel: TabId): Deliverable {
+  const hit = progress.hit!;
+  return {
+    pincode: String(hit.pincode),
+    place: hit.place || progress.place || '',
+    area: hit.area ?? progress.area ?? null,
+    address: hit.address ?? null,
+    latitude: hit.latitude ?? null,
+    longitude: hit.longitude ?? null,
+    mapsUrl: hit.mapsUrl ?? mapsHref(hit),
+    coordSource: hit.coordSource ?? null,
+    delivery: hit.delivery ?? progress.delivery ?? null,
+    channel: hit.channel ?? channel,
+    availability: hit.availability ?? null,
+    seller: hit.seller ?? null,
+    price: hit.price ?? null,
   };
 }
 
@@ -140,7 +159,7 @@ async function readNdjsonReport(
       } else if (event.type === 'done' && event.report) {
         report = event.report;
       } else if (event.type === 'error') {
-        streamError = event.error || 'Could not check Minutes delivery';
+        streamError = event.error || 'Could not check pincode delivery';
       }
     }
   }
@@ -153,12 +172,14 @@ export default function FlipkartPincodeStockPanel() {
   const [url, setUrl] = useState('');
   const [tab, setTab] = useState<TabId>('flipkart');
   const [flipkartLoading, setFlipkartLoading] = useState(false);
+  const [flipkartDeep, setFlipkartDeep] = useState(false);
   const [minutesLoading, setMinutesLoading] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [flipkartError, setFlipkartError] = useState('');
   const [minutesError, setMinutesError] = useState('');
   const [flipkartReport, setFlipkartReport] = useState<Report | null>(null);
   const [minutesReport, setMinutesReport] = useState<Report | null>(null);
+  const [flipkartProgress, setFlipkartProgress] = useState<ScanProgress | null>(null);
   const [minutesProgress, setMinutesProgress] = useState<ScanProgress | null>(null);
   const [query, setQuery] = useState('');
   const [postOpen, setPostOpen] = useState(false);
@@ -239,10 +260,12 @@ export default function FlipkartPincodeStockPanel() {
     const { signal, requestId } = beginRequest();
     switchedToMinutes.current = false;
     setTab('flipkart');
+    setFlipkartDeep(false);
     setFlipkartLoading(true);
     setMinutesLoading(false);
     setFlipkartError('');
     setFlipkartReport(null);
+    setFlipkartProgress(null);
     setQuery('');
     setPostOpen(false);
     checkEligibility(signal);
@@ -273,6 +296,64 @@ export default function FlipkartPincodeStockPanel() {
     }
   };
 
+  const runDeepScan = async () => {
+    if (!url.trim()) return;
+    await fetch('/api/flipkart-pincode-stock/stop', { method: 'POST' }).catch(() => undefined);
+    const { signal, requestId } = beginRequest();
+    switchedToMinutes.current = false;
+    setTab('flipkart');
+    setFlipkartDeep(true);
+    setFlipkartLoading(true);
+    setMinutesLoading(false);
+    setFlipkartError('');
+    setFlipkartReport(null);
+    setFlipkartProgress(null);
+    setQuery('');
+    setPostOpen(false);
+    checkEligibility(signal);
+
+    try {
+      const response = await fetch('/api/flipkart-pincode-stock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, channel: 'flipkart', deep: true, stream: true }),
+        signal,
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({})) as { error?: string };
+        throw new Error(body.error ?? 'Could not start Flipkart deep scan');
+      }
+      const body = await readNdjsonReport(response, progress => {
+        if (scanRequest.current !== requestId || signal.aborted) return;
+        setFlipkartProgress(progress);
+        if (progress.hit?.pincode) {
+          setFlipkartReport(current => appendLiveHit(current, progress, progressHit(progress, 'flipkart'), 'flipkart'));
+        } else {
+          setFlipkartReport(current => current ? {
+            ...current,
+            checked: Math.max(current.checked, progress.done),
+            errorCount: progress.errors,
+          } : current);
+        }
+      });
+      if (scanRequest.current !== requestId || signal.aborted) return;
+      setFlipkartReport(body);
+      setMinutesReport(current => current ? {
+        ...current,
+        title: current.title || body.title,
+        pid: current.pid || body.pid,
+        seller: current.seller || body.seller,
+        price: current.price ?? body.price,
+      } : current);
+    } catch (caught) {
+      if (scanRequest.current !== requestId || isAbort(caught)) return;
+      setFlipkartError(caught instanceof Error ? caught.message : 'Could not finish Flipkart deep scan');
+    } finally {
+      // Keep flipkartDeep true after finish so empty-state copy still says all-India.
+      if (scanRequest.current === requestId) setFlipkartLoading(false);
+    }
+  };
+
   const runMinutes = async () => {
     if (!url.trim()) return;
     await fetch('/api/flipkart-pincode-stock/stop', { method: 'POST' }).catch(() => undefined);
@@ -281,6 +362,7 @@ export default function FlipkartPincodeStockPanel() {
     setTab('minutes');
     setMinutesLoading(true);
     setFlipkartLoading(false);
+    setFlipkartDeep(false);
     setMinutesError('');
     setMinutesReport(null);
     setMinutesProgress(null);
@@ -303,22 +385,7 @@ export default function FlipkartPincodeStockPanel() {
         if (scanRequest.current !== requestId || signal.aborted) return;
         setMinutesProgress(progress);
         if (progress.hit?.pincode) {
-          const hit: Deliverable = {
-            pincode: String(progress.hit.pincode),
-            place: progress.hit.place || progress.place || '',
-            area: progress.hit.area ?? progress.area ?? null,
-            address: progress.hit.address ?? null,
-            latitude: progress.hit.latitude ?? null,
-            longitude: progress.hit.longitude ?? null,
-            mapsUrl: progress.hit.mapsUrl ?? mapsHref(progress.hit),
-            coordSource: progress.hit.coordSource ?? null,
-            delivery: progress.hit.delivery ?? progress.delivery ?? null,
-            channel: progress.hit.channel ?? 'minutes',
-            availability: progress.hit.availability ?? null,
-            seller: progress.hit.seller ?? null,
-            price: progress.hit.price ?? null,
-          };
-          setMinutesReport(current => appendLiveHit(current, progress, hit));
+          setMinutesReport(current => appendLiveHit(current, progress, progressHit(progress, 'minutes'), 'minutes'));
           if (!switchedToMinutes.current) {
             switchedToMinutes.current = true;
             setTab('minutes');
@@ -342,11 +409,28 @@ export default function FlipkartPincodeStockPanel() {
   };
 
   const rows = useMemo(() => {
+    const source = activeReport?.deliverable ?? [];
     const needle = query.trim().toLowerCase();
-    if (!activeReport || !needle) return activeReport?.deliverable ?? [];
-    return activeReport.deliverable.filter(row =>
-      `${row.pincode} ${row.place} ${row.area ?? ''} ${row.address ?? ''} ${row.delivery ?? ''}`.toLowerCase().includes(needle));
-  }, [query, activeReport]);
+    const filtered = !needle ? source : source.filter(row =>
+      `${row.pincode} ${row.place} ${row.area ?? ''} ${row.address ?? ''} ${row.delivery ?? ''} ${row.seller ?? ''} ${row.price ?? ''}`.toLowerCase().includes(needle));
+    if (tab !== 'flipkart') return filtered;
+    // Flipkart prices can vary by city — cheapest first makes the scan useful.
+    return [...filtered].sort((left, right) => {
+      if (left.price == null && right.price == null) return left.pincode.localeCompare(right.pincode);
+      if (left.price == null) return 1;
+      if (right.price == null) return -1;
+      return left.price - right.price || left.pincode.localeCompare(right.pincode);
+    });
+  }, [query, activeReport, tab]);
+
+  const flipkartPriceRange = useMemo(() => {
+    if (tab !== 'flipkart' || !activeReport?.deliverable?.length) return null;
+    const prices = activeReport.deliverable.map(row => row.price).filter((value): value is number => typeof value === 'number');
+    if (!prices.length) return null;
+    const low = Math.min(...prices);
+    const high = Math.max(...prices);
+    return low === high ? money(low) : `${money(low)} – ${money(high)}`;
+  }, [tab, activeReport]);
 
   const places = useMemo(() => {
     const counts = new Map<string, number>();
@@ -360,10 +444,18 @@ export default function FlipkartPincodeStockPanel() {
   const minutesPercent = minutesProgress && minutesProgress.total > 0
     ? Math.min(100, Math.round((minutesProgress.done / minutesProgress.total) * 100))
     : 0;
+  const flipkartPercent = flipkartProgress && flipkartProgress.total > 0
+    ? Math.min(100, Math.round((flipkartProgress.done / flipkartProgress.total) * 100))
+    : 0;
 
   const showMinutesLive = tab === 'minutes' && (minutesLoading || !!minutesReport);
+  const showFlipkartDeepLive = tab === 'flipkart' && flipkartDeep && (flipkartLoading || !!flipkartProgress);
   const liveChecked = minutesProgress?.done ?? minutesReport?.checked ?? 0;
   const liveTotal = minutesProgress?.total ?? minutesReport?.checked ?? 0;
+  const flipkartLiveChecked = flipkartProgress?.done ?? flipkartReport?.checked ?? 0;
+  const flipkartLiveTotal = flipkartProgress?.total ?? flipkartReport?.checked ?? 0;
+  const flipkartColSpan = 5;
+  const minutesColSpan = 6;
 
   return <section className="pin-stock">
     <div className="pin-stock-form">
@@ -384,8 +476,18 @@ export default function FlipkartPincodeStockPanel() {
           disabled={!url.trim() || scanning || stopping}
           onClick={() => void runFlipkart()}
         >
-          {flipkartLoading ? <Loader2 size={15} className="spin"/> : <MapPin size={15}/>}
-          {flipkartLoading ? 'Flipkart…' : 'Check Flipkart'}
+          {flipkartLoading && !flipkartDeep ? <Loader2 size={15} className="spin"/> : <MapPin size={15}/>}
+          {flipkartLoading && !flipkartDeep ? 'Flipkart…' : 'Check Flipkart'}
+        </button>
+        <button
+          className="btn secondary"
+          type="button"
+          disabled={!url.trim() || scanning || stopping}
+          onClick={() => void runDeepScan()}
+          title="Flipkart sellers API across every unique India pincode (~23,915)"
+        >
+          {flipkartLoading && flipkartDeep ? <Loader2 size={15} className="spin"/> : <Radar size={15}/>}
+          {flipkartLoading && flipkartDeep ? 'Deep scan…' : 'Deep scan'}
         </button>
         <button
           className="btn secondary"
@@ -407,7 +509,7 @@ export default function FlipkartPincodeStockPanel() {
           {stopping ? 'Stopping…' : 'Stop'}
         </button>
       </div>
-      <p>Run Flipkart or Minutes separately. Stop kills every leftover scanner process so the next run stays fast.</p>
+      <p>Check Flipkart uses 144 city pins. Deep scan runs Flipkart sellers across all ~23,915 unique India pincodes (~10 min). Minutes is unchanged.</p>
     </div>
 
     {(flipkartLoading || flipkartReport || flipkartError || minutesLoading || minutesReport || minutesError) && <div className="pin-stock-tabs" role="tablist" aria-label="Delivery channels">
@@ -422,12 +524,33 @@ export default function FlipkartPincodeStockPanel() {
       </button>
     </div>}
 
-    {activeLoading && tab === 'flipkart' && <div className="pin-stock-status" role="status">
+    {activeLoading && tab === 'flipkart' && !flipkartDeep && <div className="pin-stock-status" role="status">
       <Loader2 size={18} className="spin"/>
       <div>
         <b>Checking Flipkart</b>
-        <span>Sellers API across city pincodes. Usually under 15 seconds.</span>
+        <span>Sellers API across city pincodes, with the Flipkart price at each hit. Usually under 15 seconds.</span>
       </div>
+    </div>}
+
+    {showFlipkartDeepLive && flipkartLoading && <div className="pin-stock-progress" role="status" aria-live="polite">
+      <div className="pin-stock-progress-head">
+        <Loader2 size={18} className="spin"/>
+        <div>
+          <b>Deep Flipkart scan</b>
+          <span>
+            {flipkartProgress
+              ? `${flipkartProgress.done} / ${flipkartProgress.total} pins · ${flipkartReport?.deliverableCount ?? flipkartProgress.hits} hits · ${flipkartProgress.elapsedSec.toFixed(0)}s`
+              : 'Starting all-India sellers sweep…'}
+          </span>
+        </div>
+        <strong>{flipkartPercent}%</strong>
+      </div>
+      <div className="pin-stock-progress-bar" aria-hidden="true"><i style={{ width: `${flipkartPercent}%` }}/></div>
+      {flipkartProgress?.pincode ? <p>
+        <span>{flipkartProgress.pincode}</span>
+        <span>{flipkartProgress.place || '—'}</span>
+        <span className={flipkartProgress.status === 'deliverable' ? 'hit' : ''}>{flipkartProgress.status || 'checking'}</span>
+      </p> : null}
     </div>}
 
     {showMinutesLive && minutesLoading && <div className="pin-stock-progress" role="status" aria-live="polite">
@@ -464,33 +587,35 @@ export default function FlipkartPincodeStockPanel() {
         </div>
       </div>}
       <header>
-        <div><small>PRODUCT</small><h2>{(productReport || minutesReport)?.title || (productReport || minutesReport)?.pid || 'Scanning…'}</h2><p>{(productReport || minutesReport)?.seller || 'Seller unavailable'}{(productReport || minutesReport)?.price != null ? ` · ${money((productReport || minutesReport)!.price!)}` : ''}</p></div>
+        <div><small>PRODUCT</small><h2>{(productReport || minutesReport)?.title || (productReport || minutesReport)?.pid || 'Scanning…'}</h2><p>{(productReport || minutesReport)?.seller || 'Seller unavailable'}{tab === 'flipkart' && flipkartPriceRange ? ` · ${flipkartPriceRange}` : (productReport || minutesReport)?.price != null ? ` · ${money((productReport || minutesReport)!.price!)}` : ''}</p></div>
         <div className="pin-stock-side">
-          {activeReport && !minutesLoading && <button className="btn primary" type="button" onClick={() => setPostOpen(true)}><Sparkles size={14}/>Generate X post</button>}
-          {activeReport && <div className="pin-stock-count"><b>{activeReport.deliverableCount}</b><span>of {tab === 'minutes' && minutesLoading ? `${liveChecked}/${liveTotal}` : activeReport.checked} pincodes{minutesLoading && tab === 'minutes' ? ' · live' : activeReport.complete === false ? ' (partial)' : ''}</span></div>}
+          {activeReport && !minutesLoading && !flipkartLoading && <button className="btn primary" type="button" onClick={() => setPostOpen(true)}><Sparkles size={14}/>Generate X post</button>}
+          {activeReport && <div className="pin-stock-count"><b>{activeReport.deliverableCount}</b><span>of {tab === 'minutes' && minutesLoading ? `${liveChecked}/${liveTotal}` : tab === 'flipkart' && flipkartLoading && flipkartDeep ? `${flipkartLiveChecked}/${flipkartLiveTotal}` : activeReport.checked} pincodes{((minutesLoading && tab === 'minutes') || (flipkartLoading && flipkartDeep && tab === 'flipkart')) ? ' · live' : activeReport.complete === false ? ' (partial)' : ''}</span></div>}
         </div>
       </header>
 
-      {activeReport?.complete === false && !minutesLoading && <div className="pin-stock-status" role="status"><MapPin size={18}/><div><b>Partial Minutes scan</b><span>Stopped at the time budget so the UI stays responsive. Hits below are from the pins checked so far (metros first).</span></div></div>}
+      {activeReport?.complete === false && !minutesLoading && tab === 'minutes' && <div className="pin-stock-status" role="status"><MapPin size={18}/><div><b>Partial Minutes scan</b><span>Stopped at the time budget so the UI stays responsive. Hits below are from the pins checked so far (metros first).</span></div></div>}
       {activeReport && places.length > 0 && <div className="pin-stock-places">{places.map(([place, count]) => <span key={place}>{place}<b>{count}</b></span>)}</div>}
-      {activeReport && (activeReport.deliverableCount === 0 ? (!minutesLoading || tab !== 'minutes') && <div className="pin-stock-status"><MapPin size={18}/><div><b>Not deliverable on {tab === 'flipkart' ? 'Flipkart' : 'Minutes'}</b><span>{tab === 'minutes' ? 'No seeded area under the checked pincodes returned Minutes delivery for this listing.' : 'None of the checked city pincodes can receive this listing on Flipkart right now.'}</span></div></div> : <>
-        <div className="pin-stock-search"><Search size={15}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder={tab === 'minutes' ? 'Filter by pincode, city, area, address or delivery' : 'Filter by pincode, city or delivery date'} aria-label="Filter pincode results"/></div>
+      {activeReport && (activeReport.deliverableCount === 0 ? (!minutesLoading || tab !== 'minutes') && !(flipkartLoading && flipkartDeep && tab === 'flipkart') && <div className="pin-stock-status"><MapPin size={18}/><div><b>Not deliverable on {tab === 'flipkart' ? 'Flipkart' : 'Minutes'}</b><span>{tab === 'minutes' ? 'No seeded area under the checked pincodes returned Minutes delivery for this listing.' : flipkartDeep ? 'None of the ~23,915 unique India pincodes returned Flipkart sellers delivery for this listing.' : 'None of the checked city pincodes can receive this listing on Flipkart right now.'}</span></div></div> : <>
+        <div className="pin-stock-search"><Search size={15}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder={tab === 'minutes' ? 'Filter by pincode, city, area, address or delivery' : 'Filter by pincode, city, seller, price or delivery'} aria-label="Filter pincode results"/></div>
         <div className="pin-stock-table-wrap">
           <table>
-            <thead><tr><th>Pincode</th><th>Place</th>{tab === 'minutes' && <th>Area</th>}{tab === 'minutes' && <th>Address</th>}<th>Delivery</th>{tab === 'minutes' && <th>Map</th>}</tr></thead>
+            <thead><tr><th>Pincode</th><th>Place</th>{tab === 'minutes' && <th>Area</th>}{tab === 'minutes' && <th>Address</th>}{tab === 'flipkart' && <th>Seller</th>}{tab === 'flipkart' && <th>Price</th>}<th>Delivery</th>{tab === 'minutes' && <th>Map</th>}</tr></thead>
             <tbody>
               {rows.map((row, index) => {
                 const href = tab === 'minutes' ? mapsHref(row) : null;
-                return <tr key={row.pincode} className={minutesLoading && tab === 'minutes' && index === 0 ? 'pin-stock-new' : undefined}>
+                return <tr key={row.pincode} className={((minutesLoading && tab === 'minutes') || (flipkartLoading && flipkartDeep && tab === 'flipkart')) && index === 0 ? 'pin-stock-new' : undefined}>
                 <td>{row.pincode}</td>
                 <td>{row.place || '—'}</td>
                 {tab === 'minutes' && <td>{row.area || '—'}</td>}
                 {tab === 'minutes' && <td className="pin-stock-address">{row.address || '—'}{row.latitude != null && row.longitude != null ? <small>{row.latitude.toFixed(4)}, {row.longitude.toFixed(4)}{row.coordSource ? ` · ${row.coordSource}` : ''}</small> : null}</td>}
+                {tab === 'flipkart' && <td>{row.seller || '—'}</td>}
+                {tab === 'flipkart' && <td className="pin-stock-price">{row.price != null ? money(row.price) : '—'}</td>}
                 <td>{row.delivery || 'Deliverable'}</td>
                 {tab === 'minutes' && <td>{href ? <a className="pin-stock-maps" href={href} target="_blank" rel="noreferrer">Maps</a> : '—'}</td>}
               </tr>;
               })}
-              {rows.length === 0 && <tr><td colSpan={tab === 'minutes' ? 6 : 3}>No pincodes match that filter.</td></tr>}
+              {rows.length === 0 && <tr><td colSpan={tab === 'minutes' ? minutesColSpan : flipkartColSpan}>No pincodes match that filter.</td></tr>}
             </tbody>
           </table>
         </div>

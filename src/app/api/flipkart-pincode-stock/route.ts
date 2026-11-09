@@ -7,23 +7,33 @@ import { killAllPincodeStockScripts, killChild } from '@/lib/flipkart-pincode-st
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-export const maxDuration = 360;
+/** Deep Flipkart sellers sweep across ~24k pins can take ~10–15 minutes. */
+export const maxDuration = 900;
 
 const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
+const ALL_INDIA_PINS = path.join(process.cwd(), 'data', 'india-all-pincodes.csv');
 
 type Channel = 'flipkart' | 'minutes' | 'both';
 
-function buildArgs(url: string, output: string, channel: Channel) {
-  // Flipkart sellers-only ~15s; Minutes uses QuickCommerceMap store pin+area list.
-  // Area coords are pre-seeded in the QCM places file.
-  const workers = channel === 'flipkart' ? '8' : '8';
+function buildArgs(url: string, output: string, channel: Channel, deep = false) {
+  // Flipkart sellers-only ~15s on the 144-city list; deep scan covers every unique PIN.
+  // Minutes uses QuickCommerceMap store pin+area list — deep does not change that path.
+  const workers = deep && channel === 'flipkart' ? '16' : '8';
   const qcmPlaces = path.join(process.cwd(), 'data', 'flipkart-minutes-qcm-places.json');
   const args = [SCRIPT, url, '--workers', workers, '--channel', channel, '--output', output];
+  if (deep && channel === 'flipkart') {
+    args.push('--file', ALL_INDIA_PINS);
+  }
   if (channel === 'minutes' || channel === 'both') {
     // Minutes across ~766 QCM pins can exceed 6 minutes; stop early with partial hits.
     args.push('--cities-file', qcmPlaces, '--max-seconds', '300');
   }
-  return { args, limitMs: channel === 'flipkart' ? 20_000 : 360_000 };
+  const limitMs = deep && channel === 'flipkart'
+    ? 900_000
+    : channel === 'flipkart'
+      ? 20_000
+      : 360_000;
+  return { args, limitMs };
 }
 
 function parseChannel(value: unknown): Channel {
@@ -31,7 +41,7 @@ function parseChannel(value: unknown): Channel {
   return 'both';
 }
 
-function runCheck(url: string, output: string, channel: Channel, signal?: AbortSignal) {
+function runCheck(url: string, output: string, channel: Channel, signal?: AbortSignal, deep = false) {
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
       reject(new Error('Scan cancelled.'));
@@ -39,7 +49,7 @@ function runCheck(url: string, output: string, channel: Channel, signal?: AbortS
     }
     // Clear orphaned scanners so this run is not starved by leftovers.
     killAllPincodeStockScripts();
-    const { args, limitMs } = buildArgs(url, output, channel);
+    const { args, limitMs } = buildArgs(url, output, channel, deep);
     const child = spawn('python3', args, { cwd: process.cwd() });
     let stderr = '';
     let settled = false;
@@ -62,7 +72,7 @@ function runCheck(url: string, output: string, channel: Channel, signal?: AbortS
     const timer = setTimeout(() => {
       killChild(child);
       finish(new Error(channel === 'flipkart'
-        ? 'Flipkart check took too long. Try again.'
+        ? (deep ? 'Deep Flipkart scan took too long. Try again.' : 'Flipkart check took too long. Try again.')
         : 'The pincode check took too long. Try again.'));
     }, limitMs);
 
@@ -89,9 +99,9 @@ function runCheck(url: string, output: string, channel: Channel, signal?: AbortS
   });
 }
 
-function streamCheck(url: string, output: string, channel: Channel, signal?: AbortSignal) {
+function streamCheck(url: string, output: string, channel: Channel, signal?: AbortSignal, deep = false) {
   killAllPincodeStockScripts();
-  const { args, limitMs } = buildArgs(url, output, channel);
+  const { args, limitMs } = buildArgs(url, output, channel, deep);
   const encoder = new TextEncoder();
   let stderr = '';
   let closed = false;
@@ -219,26 +229,27 @@ function streamCheck(url: string, output: string, channel: Channel, signal?: Abo
 }
 
 export async function POST(request: Request) {
-  let body: { url?: unknown; channel?: unknown; stream?: unknown };
+  let body: { url?: unknown; channel?: unknown; stream?: unknown; deep?: unknown };
   try {
-    body = await request.json() as { url?: unknown; channel?: unknown; stream?: unknown };
+    body = await request.json() as { url?: unknown; channel?: unknown; stream?: unknown; deep?: unknown };
   } catch {
     return NextResponse.json({ error: 'Paste a Flipkart product URL.' }, { status: 400 });
   }
   const url = typeof body.url === 'string' ? body.url.trim() : '';
   if (!url || url.length > 2000) return NextResponse.json({ error: 'Paste a Flipkart product URL.' }, { status: 400 });
   const channel = parseChannel(body.channel);
-  const wantStream = body.stream === true || channel === 'minutes';
+  const deep = body.deep === true && channel === 'flipkart';
+  const wantStream = body.stream === true || channel === 'minutes' || deep;
 
   const directory = await mkdtemp(path.join(os.tmpdir(), 'fk-pin-'));
   const output = path.join(directory, 'report.json');
 
   if (wantStream) {
-    return streamCheck(url, output, channel, request.signal);
+    return streamCheck(url, output, channel, request.signal, deep);
   }
 
   try {
-    await runCheck(url, output, channel, request.signal);
+    await runCheck(url, output, channel, request.signal, deep);
     const report = JSON.parse(await readFile(output, 'utf8')) as unknown;
     return NextResponse.json(report, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {

@@ -2276,7 +2276,17 @@ def summary(
                 "availability": row.get("availability"),
                 "shipment": row.get("shipment"),
                 "seller": row.get("seller") or sample.get("seller"),
-                "price": row.get("price") if row.get("price") is not None else sample.get("price"),
+                "reasons": [
+                    reason for reason in (row.get("reasons") or [])
+                    if isinstance(reason, str) and reason.strip()
+                ],
+                # Flipkart sellers pricing is pincode-specific; do not copy a
+                # sample city price onto another pin when the row has none.
+                "price": (
+                    row.get("price")
+                    if row.get("price") is not None or channel == "flipkart"
+                    else sample.get("price")
+                ),
             }
             for row in deliverable
         ],
@@ -2300,8 +2310,12 @@ def render(report: dict[str, Any]) -> str:
         address = f"  addr={row['address']}" if row.get("address") else ""
         maps = f"  maps={row['mapsUrl']}" if row.get("mapsUrl") else ""
         channel = f"  [{row['channel']}]" if row.get("channel") else ""
+        price = f"  ₹{row['price']}" if isinstance(row.get("price"), int) else ""
+        seller = f"  seller={row['seller']}" if row.get("seller") else ""
+        reasons = row.get("reasons") if isinstance(row.get("reasons"), list) else []
+        reason_bit = f"  reasons={','.join(str(item) for item in reasons if item)}" if reasons else ""
         delivery = f"  {row['delivery']}" if row.get("delivery") else ""
-        lines.append(f"{row['pincode']}{place}{area}{address}{maps}{channel}{delivery}")
+        lines.append(f"{row['pincode']}{place}{area}{address}{maps}{channel}{seller}{price}{reason_bit}{delivery}")
     return "\n".join(lines)
 
 
