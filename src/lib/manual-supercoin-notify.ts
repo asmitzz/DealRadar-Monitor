@@ -96,6 +96,7 @@ export function formatManualSupercoinStockTelegramMessage(input: {
   const seller = escapeHtml(decodeHtmlEntities(input.seller));
   const percent = input.supercoinPercentage != null ? formatPercent(input.supercoinPercentage) : null;
   const lines = [
+    `<b>Back in stock</b>`,
     `<b>${name}</b>`,
     input.price != null ? `Price: ${formatMoney(input.price)}` : null,
     input.coinAmount != null
