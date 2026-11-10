@@ -404,3 +404,82 @@ Use `--no-enrich-details` for a fast search-page-only discovery run, or
 `--max-detail-products 10` for a small enrichment test. Quick-commerce results
 are location dependent; zero products means the public page/API did not expose
 verified results for the configured pincode, not that the store has no gold.
+
+## Manual SuperCoins (Oracle VM)
+
+Hand-picked Flipkart watches with a yellow SuperCoins banner. Locally the
+dashboard can scan them; in production we run two always-on processes on an
+Oracle Always Free VM against a shared Neon Postgres database:
+
+| Process | Command | Purpose |
+| --- | --- | --- |
+| Telegram poller | `npm run telegram:poll` | Handles channel **View locations** callbacks and DMs pin lists |
+| Scan loop | `npm run scan:flipkart-manual-supercoins:loop` | Full banner + pincode stock scan, then sleep `MANUAL_SUPERCOIN_SCAN_INTERVAL_MS` (default 60s) |
+
+### Env (VM + Mac should share Neon)
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Neon **direct** host (avoid `-pooler` for long workers). Prefer `sslmode=require`. |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | Channel alerts + View locations bot |
+| `FLIPKART_COOKIE` | Cookie header for VMs without Chrome. Preferred on 1GB Micro. |
+| `MANUAL_SUPERCOIN_SCAN_INTERVAL_MS` | Sleep after each full scan (default `60000`) |
+| `MANUAL_SUPERCOIN_STOCK_WORKERS` | Pincode workers per product (default `3` on small VMs) |
+| `APP_PUBLIC_BASE_URL` | Optional public origin for stock pages |
+
+Logs on the VM:
+
+```bash
+tail -f /tmp/telegram-poll.log
+tail -f /tmp/manual-scan-loop.log
+```
+
+### Flipkart cookie refresh (Mac → VM)
+
+The VM does not keep a Flipkart Chrome profile. Cookies are exported from the
+Mac profile (`.scrapling/flipkart-profile`) and written to the VM `.env`.
+
+Login cookies (`T`, `SN`, …) often show multi-month Max-Age, but Flipkart can
+invalidate earlier (new IP, bot cookies, forced logout). When scans fail with
+login / session / banner-missing noise, refresh from the Mac:
+
+```bash
+# Mac, repo root — requires a logged-in local Flipkart Chrome profile
+npm run flipkart:sync-cookie-vm
+```
+
+That script (`scripts/sync-flipkart-cookie-to-vm.sh`):
+
+1. Exports the cookie (`npm run flipkart:export-cookie`)
+2. Updates `FLIPKART_COOKIE` on the VM `.env`
+3. Restarts the Manual SuperCoins scan loop
+
+Defaults: `VM_HOST=ubuntu@130.210.111.99`, `SSH_KEY=~/.ssh/id_ed25519`. Override if needed:
+
+```bash
+VM_HOST=ubuntu@YOUR_IP SSH_KEY=~/.ssh/id_ed25519 npm run flipkart:sync-cookie-vm
+```
+
+### AI operator prompt
+
+Paste this when asking an AI to operate this stack:
+
+```text
+DealRadar Manual SuperCoins ops context:
+
+- Repo: DealRadar-Monitor, branch feat/goal-deals (or current working branch).
+- Shared DB: Neon Postgres via DATABASE_URL (use direct host, not -pooler).
+- Oracle Always Free VM (example ubuntu@130.210.111.99, SSH key ~/.ssh/id_ed25519).
+- On the VM, two background workers must stay up:
+  1) npm run telegram:poll  → logs /tmp/telegram-poll.log
+  2) npm run scan:flipkart-manual-supercoins:loop → logs /tmp/manual-scan-loop.log
+- VM uses FLIPKART_COOKIE (no Chrome profile). Mac has the logged-in profile at .scrapling/flipkart-profile.
+- If Flipkart auth/cookie fails on the VM, from the Mac repo root run:
+    npm run flipkart:sync-cookie-vm
+  This exports the local cookie, updates VM .env FLIPKART_COOKIE, and restarts the scan loop.
+- Do not print or commit secrets (.env, cookies, tokens). Prefer editing .env on the hosts.
+- Manual SuperCoins UI/API: src/components/manual-supercoins-panel.tsx, /api/flipkart-manual-supercoins, migrations 012–016.
+- Telegram View locations: scripts/telegram-bot-poll.ts + src/lib/manual-supercoin-telegram-pins.ts (DM list, no <pre> code block).
+
+Task: <describe what you need, e.g. check if scan loop is alive / refresh cookie / restart poller>
+```
