@@ -210,8 +210,11 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
       text: pagePayload.text,
       inlineKeyboard: keyboard,
     });
+    const username = await getTelegramBotUsername().catch(() => null);
+    // answerCallbackQuery url opens the bot DM so the user lands on the locations message.
     await answerOnce({
       text: 'Locations sent to your DM.',
+      url: username ? `https://t.me/${username}` : undefined,
     });
     return { handled: true as const, ok: true as const, mode: 'dm' as const };
   } catch (error) {
