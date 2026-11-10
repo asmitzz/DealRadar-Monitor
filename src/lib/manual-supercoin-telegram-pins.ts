@@ -174,13 +174,27 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
   let answered = false;
   const answerOnce = async (input: { text?: string; showAlert?: boolean; url?: string } = {}) => {
     if (answered) return;
-    answered = true;
-    await answerTelegramCallbackQuery({
-      callbackQueryId: query.id,
-      text: input.text,
-      showAlert: input.showAlert,
-      url: input.url,
-    });
+    try {
+      await answerTelegramCallbackQuery({
+        callbackQueryId: query.id,
+        text: input.text,
+        showAlert: input.showAlert,
+        url: input.url,
+      });
+      answered = true;
+    } catch (error) {
+      // Invalid callback urls (or timeouts) must not leave the Telegram button spinning.
+      if (input.url) {
+        await answerTelegramCallbackQuery({
+          callbackQueryId: query.id,
+          text: input.text,
+          showAlert: input.showAlert,
+        });
+        answered = true;
+        return;
+      }
+      throw error;
+    }
   };
 
   try {
@@ -211,10 +225,10 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
       inlineKeyboard: keyboard,
     });
     const username = await getTelegramBotUsername().catch(() => null);
-    // answerCallbackQuery url opens the bot DM so the user lands on the locations message.
+    // Telegram only accepts callback urls like t.me/<bot>?start=<payload> (bare t.me/<bot> → URL_INVALID / stuck spinner).
     await answerOnce({
       text: 'Locations sent to your DM.',
-      url: username ? `https://t.me/${username}` : undefined,
+      url: username ? `https://t.me/${username}?start=locations` : undefined,
     });
     return { handled: true as const, ok: true as const, mode: 'dm' as const };
   } catch (error) {
