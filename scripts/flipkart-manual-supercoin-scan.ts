@@ -181,10 +181,13 @@ async function main() {
         label: watch.label,
       });
       try {
+        // Prefer stored Flipkart product URL. Short links (fkrt.co) often fail
+        // from datacenter IPs even when the product page is fine.
         const check = await checkManualSupercoinUrl({
           label: watch.label,
           sourceShortUrl: watch.sourceShortUrl,
-          url: watch.sourceShortUrl || watch.productUrl,
+          url: watch.productUrl || watch.sourceShortUrl || '',
+          fallbackUrl: watch.sourceShortUrl && watch.productUrl ? watch.sourceShortUrl : null,
           cookie,
         });
         await upsertManualSupercoinWatch(check, true);

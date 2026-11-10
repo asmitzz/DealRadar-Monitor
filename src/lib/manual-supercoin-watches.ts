@@ -142,23 +142,33 @@ export function lidFromProductUrl(url: string | null | undefined) {
   }
 }
 
-export async function resolveShortOrProductUrl(inputUrl: string) {
-  const direct = extractFlipkartProductUrl(inputUrl);
-  if (direct && pidFromProductUrl(direct)) {
-    return { productUrl: direct, finalUrl: inputUrl };
+export async function resolveShortOrProductUrl(inputUrl: string, fallbackUrl?: string | null) {
+  const tryOne = async (url: string) => {
+    const direct = extractFlipkartProductUrl(url);
+    if (direct && pidFromProductUrl(direct)) {
+      return { productUrl: direct, finalUrl: url };
+    }
+    const response = await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' },
+    });
+    const finalUrl = response.url;
+    const html = await response.text();
+    const productUrl = extractFlipkartProductUrl(finalUrl) ?? extractFlipkartProductUrl(html);
+    if (!productUrl || !pidFromProductUrl(productUrl)) {
+      throw new Error(`Could not resolve a Flipkart product URL from ${url}`);
+    }
+    return { productUrl, finalUrl };
+  };
+
+  try {
+    return await tryOne(inputUrl);
+  } catch (error) {
+    const fallback = (fallbackUrl || '').trim();
+    if (!fallback || fallback === inputUrl) throw error;
+    return tryOne(fallback);
   }
-  const response = await fetch(inputUrl, {
-    method: 'GET',
-    redirect: 'follow',
-    headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' },
-  });
-  const finalUrl = response.url;
-  const html = await response.text();
-  const productUrl = extractFlipkartProductUrl(finalUrl) ?? extractFlipkartProductUrl(html);
-  if (!productUrl || !pidFromProductUrl(productUrl)) {
-    throw new Error(`Could not resolve a Flipkart product URL from ${inputUrl}`);
-  }
-  return { productUrl, finalUrl };
 }
 
 export async function flipkartCookieHeader() {
@@ -215,10 +225,11 @@ export function isManualSupercoinEligible(input: {
 export async function checkManualSupercoinUrl(input: {
   label: string;
   sourceShortUrl?: string | null;
+  fallbackUrl?: string | null;
   url: string;
   cookie: string;
 }): Promise<ManualSupercoinCheck> {
-  const resolved = await resolveShortOrProductUrl(input.url);
+  const resolved = await resolveShortOrProductUrl(input.url, input.fallbackUrl);
   const { html, finalUrl } = await fetchProductHtml(resolved.productUrl, input.cookie);
   const offer = readProductHtmlOffer(html);
   const productUrl = normalizeFlipkartProductUrl(finalUrl) ?? resolved.productUrl;
