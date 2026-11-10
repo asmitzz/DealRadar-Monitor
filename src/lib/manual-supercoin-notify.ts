@@ -104,7 +104,7 @@ export function formatManualSupercoinStockTelegramMessage(input: {
       : null,
     ``,
     `Seller: ${seller}`,
-    `Available in ${input.locationCount} location${input.locationCount === 1 ? '' : 's'}`,
+    `Tap View locations for delivery pincodes.`,
   ];
 
   return lines.filter(line => line !== null).join('\n');
