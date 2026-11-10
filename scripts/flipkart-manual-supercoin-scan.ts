@@ -231,6 +231,8 @@ async function main() {
                 supercoinPercentage: check.supercoinPercentage,
                 seller,
                 locationCount: matchedPins.length,
+                // Only after a prior alert (OOS → in again). Fresh first notify has no header.
+                isRestock: Boolean(watch.lastStockNotifiedAt),
               });
               // Persist pins before notify so View locations DM can load them.
               await updateManualSupercoinStock({

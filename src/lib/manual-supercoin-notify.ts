@@ -91,13 +91,14 @@ export function formatManualSupercoinStockTelegramMessage(input: {
   supercoinPercentage: number | null;
   seller: string;
   locationCount: number;
+  /** True only after an earlier alert + out-of-stock gap (not first discovery). */
+  isRestock?: boolean;
 }) {
   const name = escapeHtml(cleanManualSupercoinTitle(input.title, input.label));
   const seller = escapeHtml(decodeHtmlEntities(input.seller));
   const percent = input.supercoinPercentage != null ? formatPercent(input.supercoinPercentage) : null;
   const lines = [
-    `<b>Back in stock</b>`,
-    ``,
+    ...(input.isRestock ? [`<b>Back in stock</b>`, ``] : []),
     `<b>${name}</b>`,
     ``,
     input.price != null ? `Price: ${formatMoney(input.price)}` : null,
