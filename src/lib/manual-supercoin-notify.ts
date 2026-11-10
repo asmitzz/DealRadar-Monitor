@@ -55,19 +55,19 @@ export function decodeHtmlEntities(value: string) {
 
 export function cleanManualSupercoinTitle(title: string | null | undefined, fallback: string) {
   const decodedFallback = decodeHtmlEntities((fallback || '').trim());
-  const raw = decodeHtmlEntities((title || fallback || '').trim());
-  if (!raw) return decodedFallback || fallback;
+  const raw = decodeHtmlEntities((title || '').trim());
+  // Prefer Flipkart product title over the manual UI label whenever we have one.
+  const source = raw || decodedFallback || fallback;
+  if (!source) return fallback;
   // Keep "Analog Watch - For Men" etc.; only strip Flipkart SEO tails.
-  let cleaned = raw
+  const cleaned = source
     .replace(/\s*[-–—]\s*Buy\b.*$/i, '')
     .replace(/\s+Online at Best Prices.*$/i, '')
+    .replace(/\s+Price in India\b.*$/i, '')
+    .replace(/\s*\|?\s*Flipkart\.com.*$/i, '')
     .replace(/\s*\/\s*$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
-  // Prefer short label only when cleaned title is still a long SEO dump.
-  if (decodedFallback && cleaned.length > 96 && decodedFallback.length <= 48) {
-    return decodedFallback;
-  }
   return cleaned || decodedFallback || fallback;
 }
 
