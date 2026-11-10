@@ -172,13 +172,14 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     && Boolean(query.message?.text?.includes('Locations'));
 
   let answered = false;
-  const answerOnce = async (input: { text?: string; showAlert?: boolean } = {}) => {
+  const answerOnce = async (input: { text?: string; showAlert?: boolean; url?: string } = {}) => {
     if (answered) return;
     answered = true;
     await answerTelegramCallbackQuery({
       callbackQueryId: query.id,
       text: input.text,
       showAlert: input.showAlert,
+      url: input.url,
     });
   };
 
@@ -218,12 +219,19 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     const needsStart = /can't initiate conversation|bot was blocked|forbidden|chat not found/i.test(message);
     if (needsStart) {
       const username = await getTelegramBotUsername().catch(() => null);
-      await answerOnce({
-        text: username
-          ? `Open @${username}, tap Start, then press View locations again.`
-          : 'Open this bot, tap Start, then press View locations again.',
-        showAlert: true,
-      });
+      const botUrl = username ? `https://t.me/${username}?start=view_locations` : undefined;
+      if (botUrl) {
+        // Callback url redirects into the bot chat (tap Start there), no manual search.
+        await answerOnce({
+          url: botUrl,
+          text: `Opening @${username} — tap Start, then press View locations again.`,
+        });
+      } else {
+        await answerOnce({
+          text: 'Open this bot, tap Start, then press View locations again.',
+          showAlert: true,
+        });
+      }
       return { handled: true as const, ok: false as const, reason: 'needs_start' };
     }
     await answerOnce({

@@ -86,12 +86,15 @@ export async function answerTelegramCallbackQuery(input: {
   callbackQueryId: string;
   text?: string;
   showAlert?: boolean;
+  /** Opens in the client — use t.me/bot?start=… so users can Start the bot in one tap. */
+  url?: string;
   botToken?: string;
 }) {
   return telegramApi('answerCallbackQuery', {
     callback_query_id: input.callbackQueryId,
     ...(input.text ? { text: input.text.slice(0, 200) } : {}),
     show_alert: Boolean(input.showAlert),
+    ...(input.url ? { url: input.url } : {}),
   }, input.botToken);
 }
 
