@@ -204,7 +204,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
 
     // Acknowledge click immediately; DM send can take a moment after the poller picks this up.
     await answerOnce({
-      text: 'Locations DM me thodi der / sometime me aa jayenge.',
+      text: 'Locations will be sent to your DM shortly.',
     });
 
     await sendTelegramMessage({
