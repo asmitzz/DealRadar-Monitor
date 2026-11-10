@@ -171,6 +171,17 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
   const isPrivatePinsMessage = query.message?.chat?.type === 'private'
     && Boolean(query.message?.text?.includes('Locations'));
 
+  let answered = false;
+  const answerOnce = async (input: { text?: string; showAlert?: boolean } = {}) => {
+    if (answered) return;
+    answered = true;
+    await answerTelegramCallbackQuery({
+      callbackQueryId: query.id,
+      text: input.text,
+      showAlert: input.showAlert,
+    });
+  };
+
   try {
     if (isPrivatePinsMessage && existingChatId != null && existingMessageId != null) {
       await editTelegramMessageText({
@@ -179,27 +190,27 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
         text: pagePayload.text,
         inlineKeyboard: keyboard,
       });
-      await answerTelegramCallbackQuery({ callbackQueryId: query.id });
+      await answerOnce();
       return { handled: true as const, ok: true as const, mode: 'edit' as const };
     }
 
     if (userId == null) {
-      await answerTelegramCallbackQuery({
-        callbackQueryId: query.id,
+      await answerOnce({
         text: 'Could not identify Telegram user.',
         showAlert: true,
       });
       return { handled: true as const, ok: false as const, reason: 'no_user' };
     }
 
+    // Acknowledge click immediately; DM send can take a moment after the poller picks this up.
+    await answerOnce({
+      text: 'Locations DM me thodi der / sometime me aa jayenge.',
+    });
+
     await sendTelegramMessage({
       chatId: userId,
       text: pagePayload.text,
       inlineKeyboard: keyboard,
-    });
-    await answerTelegramCallbackQuery({
-      callbackQueryId: query.id,
-      text: 'Locations sent in DM.',
     });
     return { handled: true as const, ok: true as const, mode: 'dm' as const };
   } catch (error) {
@@ -207,8 +218,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     const needsStart = /can't initiate conversation|bot was blocked|forbidden|chat not found/i.test(message);
     if (needsStart) {
       const username = await getTelegramBotUsername().catch(() => null);
-      await answerTelegramCallbackQuery({
-        callbackQueryId: query.id,
+      await answerOnce({
         text: username
           ? `Pehle @${username} kholo → Start dabao, phir View locations try karo.`
           : 'Pehle is bot pe Start dabao, phir View locations try karo.',
@@ -216,8 +226,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
       });
       return { handled: true as const, ok: false as const, reason: 'needs_start' };
     }
-    await answerTelegramCallbackQuery({
-      callbackQueryId: query.id,
+    await answerOnce({
       text: 'Could not open locations. Try again.',
       showAlert: true,
     });
