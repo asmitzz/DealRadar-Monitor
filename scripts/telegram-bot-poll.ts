@@ -21,6 +21,10 @@ function clearPollPid() {
   try { unlinkSync(TELEGRAM_POLL_PID_FILE); } catch { /* already gone */ }
 }
 
+function sleep(ms: number) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 async function telegramCall(method: string, payload: Record<string, unknown> = {}) {
   const token = getEnv().TELEGRAM_BOT_TOKEN;
   if (!token) throw new Error('TELEGRAM_BOT_TOKEN is not configured');
@@ -28,6 +32,7 @@ async function telegramCall(method: string, payload: Record<string, unknown> = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(60_000),
   });
   const body = await response.json() as { ok?: boolean; description?: string; result?: unknown };
   if (!response.ok || !body.ok) {
@@ -42,29 +47,52 @@ async function main() {
   process.on('SIGINT', () => { clearPollPid(); process.exit(0); });
 
   // Ensure polling mode: clear any previous webhook.
-  await telegramCall('deleteWebhook', { drop_pending_updates: false });
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    try {
+      await telegramCall('deleteWebhook', { drop_pending_updates: false });
+      break;
+    } catch (error) {
+      console.error(JSON.stringify({
+        event: 'telegram_delete_webhook_failed',
+        attempt,
+        error: error instanceof Error ? error.message : String(error),
+      }));
+      if (attempt === 5) throw error;
+      await sleep(2000 * attempt);
+    }
+  }
+
   console.log(JSON.stringify({ event: 'telegram_poll_started', pid: process.pid }));
 
   let offset = 0;
   for (;;) {
-    const updates = await telegramCall('getUpdates', {
-      offset,
-      timeout: 25,
-      allowed_updates: ['callback_query'],
-    }) as TelegramUpdate[];
-    for (const update of updates ?? []) {
-      if (typeof update.update_id === 'number') offset = update.update_id + 1;
-      try {
-        const result = await handleManualSupercoinPinsCallback(update);
-        if (result.handled) {
-          console.log(JSON.stringify({ event: 'telegram_callback_handled', ...result }));
+    try {
+      const updates = await telegramCall('getUpdates', {
+        offset,
+        timeout: 25,
+        allowed_updates: ['callback_query'],
+      }) as TelegramUpdate[];
+      for (const update of updates ?? []) {
+        if (typeof update.update_id === 'number') offset = update.update_id + 1;
+        try {
+          const result = await handleManualSupercoinPinsCallback(update);
+          if (result.handled) {
+            console.log(JSON.stringify({ event: 'telegram_callback_handled', ...result }));
+          }
+        } catch (error) {
+          console.error(JSON.stringify({
+            event: 'telegram_callback_failed',
+            error: error instanceof Error ? error.message : String(error),
+          }));
         }
-      } catch (error) {
-        console.error(JSON.stringify({
-          event: 'telegram_callback_failed',
-          error: error instanceof Error ? error.message : String(error),
-        }));
       }
+    } catch (error) {
+      // Network blips used to kill the whole poller; keep retrying instead.
+      console.error(JSON.stringify({
+        event: 'telegram_poll_error',
+        error: error instanceof Error ? error.message : String(error),
+      }));
+      await sleep(3000);
     }
   }
 }
