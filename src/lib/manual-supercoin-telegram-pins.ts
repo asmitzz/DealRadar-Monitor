@@ -147,6 +147,15 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     return { handled: true as const, ok: false as const, reason: 'missing_watch' };
   }
 
+  if (!watch.eligible) {
+    await answerTelegramCallbackQuery({
+      callbackQueryId: query.id,
+      text: 'SuperCoins offer is no longer eligible on this product.',
+      showAlert: true,
+    });
+    return { handled: true as const, ok: false as const, reason: 'not_eligible' };
+  }
+
   const pins = parsePins(watch.stockPins);
   if (!pins.length) {
     await answerTelegramCallbackQuery({
