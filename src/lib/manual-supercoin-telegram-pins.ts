@@ -224,11 +224,10 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
       text: pagePayload.text,
       inlineKeyboard: keyboard,
     });
-    const username = await getTelegramBotUsername().catch(() => null);
-    // Telegram only accepts callback urls like t.me/<bot>?start=<payload> (bare t.me/<bot> → URL_INVALID / stuck spinner).
+    // Do not pass answerCallbackQuery url here: Telegram only allows t.me/<bot>?start=…
+    // which re-sends /start every click. DM is already delivered above.
     await answerOnce({
       text: 'Locations sent to your DM.',
-      url: username ? `https://t.me/${username}?start=locations` : undefined,
     });
     return { handled: true as const, ok: true as const, mode: 'dm' as const };
   } catch (error) {
