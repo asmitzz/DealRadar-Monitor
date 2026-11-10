@@ -17,6 +17,8 @@
     "scan:flipkart-supercoins:scrapling": ".venv/bin/python scripts/flipkart-supercoin-watches.py",
     "scan:flipkart-supercoins:http": "tsx --env-file=.env scripts/flipkart-supercoin-refresh.ts",
     "scan:flipkart-manual-supercoins": "tsx --env-file=.env scripts/flipkart-manual-supercoin-scan.ts",
+    "scan:flipkart-manual-supercoins:loop": "tsx --env-file=.env scripts/manual-supercoin-scan-loop.ts",
+    "flipkart:export-cookie": "tsx --env-file=.env scripts/export-flipkart-cookie.ts",
     "telegram:test": "tsx --env-file=.env scripts/telegram-test.ts",
     "telegram:poll": "tsx --env-file=.env scripts/telegram-bot-poll.ts",
     "affiliate:manual-supercoins": "tsx --env-file=.env scripts/manual-supercoin-affiliate-backfill.ts",

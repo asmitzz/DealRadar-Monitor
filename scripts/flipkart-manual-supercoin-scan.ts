@@ -83,10 +83,11 @@ function runNormalPincodeStock(url: string, output: string) {
       reject(new Error('Scan stopped.'));
       return;
     }
+    const workers = Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
     const child = spawn('python3', [
       SCRIPT,
       url,
-      '--workers', '8',
+      '--workers', String(workers),
       '--channel', 'flipkart',
       '--output', output,
     ], { cwd: process.cwd() });

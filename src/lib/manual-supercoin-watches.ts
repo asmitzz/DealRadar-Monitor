@@ -162,6 +162,10 @@ export async function resolveShortOrProductUrl(inputUrl: string) {
 }
 
 export async function flipkartCookieHeader() {
+  // Prefer an explicit cookie header on headless VMs (no Chrome profile needed).
+  const fromEnv = (process.env.FLIPKART_COOKIE || process.env.FLIPKART_COOKIE_HEADER || '').trim();
+  if (fromEnv) return fromEnv;
+
   const context = await chromium.launchPersistentContext(PROFILE, { channel: 'chrome', headless: true });
   try {
     const cookies = await context.cookies('https://www.flipkart.com');
