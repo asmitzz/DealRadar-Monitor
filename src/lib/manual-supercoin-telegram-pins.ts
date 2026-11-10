@@ -202,15 +202,15 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
       return { handled: true as const, ok: false as const, reason: 'no_user' };
     }
 
-    // Acknowledge click immediately; DM send can take a moment after the poller picks this up.
-    await answerOnce({
-      text: 'Locations will be sent to your DM shortly.',
-    });
-
+    // Send DM first. Telegram allows only one callback answer — if we toast
+    // "shortly" before send, the Start popup never appears for new users.
     await sendTelegramMessage({
       chatId: userId,
       text: pagePayload.text,
       inlineKeyboard: keyboard,
+    });
+    await answerOnce({
+      text: 'Locations sent to your DM.',
     });
     return { handled: true as const, ok: true as const, mode: 'dm' as const };
   } catch (error) {
@@ -220,8 +220,8 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
       const username = await getTelegramBotUsername().catch(() => null);
       await answerOnce({
         text: username
-          ? `Pehle @${username} kholo → Start dabao, phir View locations try karo.`
-          : 'Pehle is bot pe Start dabao, phir View locations try karo.',
+          ? `Open @${username}, tap Start, then press View locations again.`
+          : 'Open this bot, tap Start, then press View locations again.',
         showAlert: true,
       });
       return { handled: true as const, ok: false as const, reason: 'needs_start' };
