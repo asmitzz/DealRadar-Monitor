@@ -370,7 +370,7 @@ export default function ManualSupercoinsPanel() {
         <p>Automatic scan every 30s after each run finishes. Checks SuperCoins banners and normal Flipkart pincode stock.</p>
       </div>
       <div className="fk-watch-actions">
-        <button className="btn secondary" type="button" onClick={() => setAddOpen(open => !open)} disabled={busy || adding}>
+        <button className="btn secondary" type="button" onClick={() => setAddOpen(open => !open)} disabled={adding}>
           <Plus size={15}/>{addOpen ? 'Close' : 'Add link'}
         </button>
         <button className="btn primary" type="button" onClick={() => void scan('user')} disabled={busy || loading || adding}>
@@ -411,7 +411,7 @@ export default function ManualSupercoinsPanel() {
       <label>Flipkart / short link<input required type="url" value={url} onChange={event => setUrl(event.target.value)} placeholder="https://fktr.in/… or Flipkart product URL" /></label>
       <div className="modal-actions">
         <button type="button" className="btn secondary" onClick={() => setAddOpen(false)}>Cancel</button>
-        <button className="btn primary" type="submit" disabled={busy || adding}>{adding ? 'Checking…' : 'Check banner & add'}</button>
+        <button className="btn primary" type="submit" disabled={adding}>{adding ? 'Checking…' : 'Check banner & add'}</button>
       </div>
     </form>}
 

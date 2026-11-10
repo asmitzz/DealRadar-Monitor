@@ -127,7 +127,8 @@ export function extractFlipkartProductUrl(text: string | null | undefined) {
 export function pidFromProductUrl(url: string | null | undefined) {
   if (!url) return null;
   try {
-    return new URL(url).searchParams.get('pid');
+    const pid = new URL(url).searchParams.get('pid');
+    return pid && /^[A-Z0-9]{16}$/i.test(pid) ? pid.toUpperCase() : null;
   } catch {
     return null;
   }
@@ -139,6 +140,31 @@ export function lidFromProductUrl(url: string | null | undefined) {
     return new URL(url).searchParams.get('lid');
   } catch {
     return null;
+  }
+}
+
+/** Flipkart share links often omit ?pid= and only keep /p/itm…. Recover pid from HTML. */
+export function pidFromProductHtml(html: string) {
+  const sellers = html.match(/\/sellers\?pid=([A-Z0-9]{16})/i);
+  if (sellers?.[1]) return sellers[1].toUpperCase();
+  const productId = html.match(/"productId"\s*:\s*"([A-Z0-9]{16})"/i);
+  if (productId?.[1]) return productId[1].toUpperCase();
+  const fromQuery = html.match(/[?&]pid=([A-Z0-9]{16})/i);
+  if (fromQuery?.[1]) return fromQuery[1].toUpperCase();
+  const explicit = [...html.matchAll(/"pid"\s*:\s*"([A-Z0-9]{16})"/gi)]
+    .map(match => match[1].toUpperCase());
+  const unique = [...new Set(explicit)];
+  if (unique.length === 1) return unique[0];
+  return null;
+}
+
+export function withFlipkartProductPid(url: string, pid: string) {
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.set('pid', pid);
+    return normalizeFlipkartProductUrl(parsed.toString()) ?? parsed.toString();
+  } catch {
+    return `${url}${url.includes('?') ? '&' : '?'}pid=${pid}`;
   }
 }
 
@@ -155,11 +181,17 @@ export async function resolveShortOrProductUrl(inputUrl: string, fallbackUrl?: s
     });
     const finalUrl = response.url;
     const html = await response.text();
-    const productUrl = extractFlipkartProductUrl(finalUrl) ?? extractFlipkartProductUrl(html);
-    if (!productUrl || !pidFromProductUrl(productUrl)) {
+    const productUrl = extractFlipkartProductUrl(finalUrl)
+      ?? extractFlipkartProductUrl(html)
+      ?? extractFlipkartProductUrl(url);
+    const pid = pidFromProductUrl(productUrl) ?? pidFromProductHtml(html);
+    if (!productUrl || !pid) {
       throw new Error(`Could not resolve a Flipkart product URL from ${url}`);
     }
-    return { productUrl, finalUrl };
+    return {
+      productUrl: pidFromProductUrl(productUrl) ? productUrl : withFlipkartProductPid(productUrl, pid),
+      finalUrl,
+    };
   };
 
   try {
@@ -232,9 +264,14 @@ export async function checkManualSupercoinUrl(input: {
   const resolved = await resolveShortOrProductUrl(input.url, input.fallbackUrl);
   const { html, finalUrl } = await fetchProductHtml(resolved.productUrl, input.cookie);
   const offer = readProductHtmlOffer(html);
-  const productUrl = normalizeFlipkartProductUrl(finalUrl) ?? resolved.productUrl;
-  const productId = pidFromProductUrl(productUrl);
+  const normalized = normalizeFlipkartProductUrl(finalUrl) ?? resolved.productUrl;
+  const productId = pidFromProductUrl(normalized)
+    ?? pidFromProductUrl(resolved.productUrl)
+    ?? pidFromProductHtml(html);
   if (!productId) throw new Error(`Missing pid for ${input.url}`);
+  const productUrl = pidFromProductUrl(normalized)
+    ? normalized
+    : withFlipkartProductPid(normalized, productId);
   const price = offer.price;
   const percentage = deriveSuperCoinPercentage(offer.coinAmount, price);
   const hasBanner = Boolean(offer.bannerText);
