@@ -1,0 +1,197 @@
+import { spawn } from 'node:child_process';
+import { mkdirSync, openSync } from 'node:fs';
+import path from 'node:path';
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { errorResponse, requireWriteAccess } from '@/lib/api';
+import {
+  clearManualSupercoinStop,
+  killManualSupercoinScanProcesses,
+  listManualSupercoinScanPids,
+  markManualSupercoinStop,
+  manualSupercoinStopRequested,
+  writeManualSupercoinScanPid,
+} from '@/lib/manual-supercoin-scan-process';
+import { ensureManualSupercoinAffiliate } from '@/lib/manual-supercoin-affiliate';
+import {
+  checkManualSupercoinUrl,
+  deactivateManualSupercoinWatch,
+  failRunningManualSupercoinScanRuns,
+  failStaleManualSupercoinScanRuns,
+  flipkartCookieHeader,
+  hasRunningManualSupercoinScan,
+  isManualSupercoinScanCoolingDown,
+  latestManualSupercoinScanRun,
+  listManualSupercoinWatches,
+  manualSupercoinNextRunAt,
+  resetManualSupercoinNotifyState,
+  startManualSupercoinScanRun,
+  upsertManualSupercoinWatch,
+} from '@/lib/manual-supercoin-watches';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+const addSchema = z.object({
+  action: z.literal('add').optional(),
+  label: z.string().trim().min(1).max(180),
+  url: z.string().url().max(2048),
+});
+
+const scanSchema = z.object({ action: z.literal('scan') });
+const stopSchema = z.object({ action: z.literal('stop') });
+const resetNotifySchema = z.object({ action: z.literal('reset-notify') });
+const removeSchema = z.object({
+  action: z.literal('remove'),
+  productId: z.string().trim().regex(/^[A-Z0-9]{16}$/),
+});
+
+async function stopScan() {
+  markManualSupercoinStop();
+  const pids = await killManualSupercoinScanProcesses();
+  await failRunningManualSupercoinScanRuns('Scan stopped.');
+  return NextResponse.json({ stopped: true, killed: pids.length }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
+export async function GET() {
+  try {
+    await failStaleManualSupercoinScanRuns();
+    const [items, latestScan, scanning] = await Promise.all([
+      listManualSupercoinWatches({ activeOnly: true }),
+      latestManualSupercoinScanRun(),
+      hasRunningManualSupercoinScan(),
+    ]);
+    const processRunning = (await listManualSupercoinScanPids()).length > 0;
+    const withBanner = items.filter(item => item.hasBanner);
+    const eligible = items.filter(item => item.eligible);
+    const inStock = withBanner.filter(item => item.inStock === true).length;
+    const running = scanning || processRunning;
+    const stopped = manualSupercoinStopRequested();
+    // Stop clears the cooldown so the UI does not keep showing "Next scan".
+    const nextRunAt = running || stopped ? null : manualSupercoinNextRunAt(latestScan);
+    const waiting = Boolean(nextRunAt && Date.now() < Date.parse(nextRunAt));
+    const checked = latestScan?.productsChecked ?? 0;
+    const total = latestScan?.productsTotal || items.length;
+    return NextResponse.json({
+      thresholdPercentage: 50,
+      minPrice: 1200,
+      status: running ? 'running' : stopped ? 'stopped' : waiting ? 'waiting' : latestScan?.status ?? 'not_started',
+      stopped,
+      nextRunAt,
+      progress: {
+        checked,
+        total,
+        percent: total > 0 ? Math.round((checked / total) * 100) : 0,
+        label: latestScan?.progressLabel ?? null,
+        withBanner: latestScan?.productsWithBanner ?? 0,
+        eligible: latestScan?.productsEligible ?? 0,
+        failed: latestScan?.productsFailed ?? 0,
+      },
+      coverage: {
+        total: items.length,
+        withBanner: withBanner.length,
+        eligible: eligible.length,
+        inStock,
+      },
+      latestScan,
+      items: withBanner,
+      allActive: items,
+    }, { headers: { 'Cache-Control': 'no-store' } });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    requireWriteAccess(request);
+    const body = await request.json() as unknown;
+    const action = typeof body === 'object' && body && 'action' in body
+      ? String((body as { action?: string }).action ?? 'add')
+      : 'add';
+
+    if (action === 'stop') {
+      stopSchema.parse(body);
+      return stopScan();
+    }
+
+    if (action === 'reset-notify') {
+      resetNotifySchema.parse(body);
+      const reset = await resetManualSupercoinNotifyState();
+      return NextResponse.json({
+        reset: true,
+        count: reset,
+      }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'scan') {
+      scanSchema.parse(body);
+      const watches = await listManualSupercoinWatches({ activeOnly: true });
+      if (!watches.length) {
+        return NextResponse.json({ error: 'No manual watches to scan.' }, { status: 400 });
+      }
+      if (await hasRunningManualSupercoinScan() || (await listManualSupercoinScanPids()).length > 0) {
+        return NextResponse.json({ error: 'A manual SuperCoins scan is already running.' }, { status: 409 });
+      }
+      const latest = await latestManualSupercoinScanRun();
+      if (!manualSupercoinStopRequested() && isManualSupercoinScanCoolingDown(latest)) {
+        const nextRunAt = manualSupercoinNextRunAt(latest);
+        const seconds = nextRunAt ? Math.max(1, Math.ceil((Date.parse(nextRunAt) - Date.now()) / 1000)) : 30;
+        return NextResponse.json({
+          error: `Next automatic scan starts in ${seconds}s.`,
+          nextRunAt,
+        }, { status: 429 });
+      }
+      clearManualSupercoinStop();
+      const runId = await startManualSupercoinScanRun(watches.length);
+      const directory = path.join(process.cwd(), '.dealradar');
+      mkdirSync(directory, { recursive: true });
+      const log = openSync(path.join(directory, 'flipkart-manual-supercoin-scan.log'), 'a');
+      // Spawn tsx directly so stop can kill the process group cleanly.
+      const child = spawn(
+        process.execPath,
+        ['./node_modules/tsx/dist/cli.mjs', '--env-file=.env', 'scripts/flipkart-manual-supercoin-scan.ts'],
+        {
+          cwd: process.cwd(),
+          detached: true,
+          stdio: ['ignore', log, log],
+          env: { ...process.env, MANUAL_SUPERCOIN_SCAN_RUN_ID: runId },
+        },
+      );
+      if (child.pid) writeManualSupercoinScanPid(child.pid);
+      child.unref();
+      return NextResponse.json({ started: true, runId, pid: child.pid ?? null }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'remove') {
+      const parsed = removeSchema.parse(body);
+      await deactivateManualSupercoinWatch(parsed.productId);
+      return NextResponse.json({ removed: true, productId: parsed.productId }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    const parsed = addSchema.parse(body);
+    const cookie = await flipkartCookieHeader();
+    const check = await checkManualSupercoinUrl({
+      label: parsed.label,
+      sourceShortUrl: parsed.url,
+      url: parsed.url,
+      cookie,
+    });
+    if (!check.hasBanner) {
+      return NextResponse.json({
+        added: false,
+        reason: 'No SuperCoins banner on this listing right now.',
+        check,
+      }, { status: 422 });
+    }
+    await upsertManualSupercoinWatch(check, true);
+    const withAffiliate = await ensureManualSupercoinAffiliate(check.productId, check.productUrl);
+    return NextResponse.json({
+      added: true,
+      item: withAffiliate ?? check,
+    }, { headers: { 'Cache-Control': 'no-store' } });
+  } catch (error) {
+    if (error instanceof Response) return error;
+    return errorResponse(error);
+  }
+}

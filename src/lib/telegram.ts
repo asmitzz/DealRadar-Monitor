@@ -1,0 +1,130 @@
+import { getEnv } from './env';
+
+export type TelegramConfig = {
+  botToken: string;
+  chatId: string;
+};
+
+export type TelegramInlineKeyboardButton = {
+  text: string;
+  url?: string;
+  callback_data?: string;
+};
+
+type TelegramApiResult = { ok?: boolean; description?: string; result?: unknown };
+
+export function getTelegramConfig(): TelegramConfig | null {
+  const env = getEnv();
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return null;
+  return { botToken: env.TELEGRAM_BOT_TOKEN, chatId: env.TELEGRAM_CHAT_ID };
+}
+
+async function telegramApi(method: string, payload: Record<string, unknown>, botToken?: string) {
+  const token = botToken ?? getEnv().TELEGRAM_BOT_TOKEN;
+  if (!token) throw new Error('TELEGRAM_BOT_TOKEN is not configured');
+  const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const body = await response.json() as TelegramApiResult;
+  if (!response.ok || !body.ok) {
+    throw new Error(body.description ?? `Telegram ${method} failed (${response.status})`);
+  }
+  return body;
+}
+
+export async function sendTelegramMessage(input: {
+  text: string;
+  chatId?: string | number;
+  parseMode?: 'HTML' | 'Markdown' | 'MarkdownV2';
+  disableWebPagePreview?: boolean;
+  inlineKeyboard?: TelegramInlineKeyboardButton[][];
+  config?: TelegramConfig | null;
+}) {
+  const config = input.config ?? getTelegramConfig();
+  if (!config && input.chatId == null) {
+    throw new Error('Telegram is not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env');
+  }
+  const chatId = input.chatId ?? config!.chatId;
+  return telegramApi('sendMessage', {
+    chat_id: chatId,
+    text: input.text.slice(0, 3900),
+    parse_mode: input.parseMode ?? 'HTML',
+    disable_web_page_preview: input.disableWebPagePreview ?? true,
+    ...(input.inlineKeyboard?.length
+      ? { reply_markup: { inline_keyboard: input.inlineKeyboard } }
+      : {}),
+  }, config?.botToken);
+}
+
+export async function sendTelegramPhoto(input: {
+  photoUrl: string;
+  caption: string;
+  chatId?: string | number;
+  parseMode?: 'HTML' | 'Markdown' | 'MarkdownV2';
+  inlineKeyboard?: TelegramInlineKeyboardButton[][];
+  config?: TelegramConfig | null;
+}) {
+  const config = input.config ?? getTelegramConfig();
+  if (!config && input.chatId == null) {
+    throw new Error('Telegram is not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env');
+  }
+  const chatId = input.chatId ?? config!.chatId;
+  return telegramApi('sendPhoto', {
+    chat_id: chatId,
+    photo: input.photoUrl,
+    caption: input.caption.slice(0, 1024),
+    parse_mode: input.parseMode ?? 'HTML',
+    ...(input.inlineKeyboard?.length
+      ? { reply_markup: { inline_keyboard: input.inlineKeyboard } }
+      : {}),
+  }, config?.botToken);
+}
+
+export async function answerTelegramCallbackQuery(input: {
+  callbackQueryId: string;
+  text?: string;
+  showAlert?: boolean;
+  botToken?: string;
+}) {
+  return telegramApi('answerCallbackQuery', {
+    callback_query_id: input.callbackQueryId,
+    ...(input.text ? { text: input.text.slice(0, 200) } : {}),
+    show_alert: Boolean(input.showAlert),
+  }, input.botToken);
+}
+
+export async function editTelegramMessageText(input: {
+  chatId: string | number;
+  messageId: number;
+  text: string;
+  parseMode?: 'HTML' | 'Markdown' | 'MarkdownV2';
+  inlineKeyboard?: TelegramInlineKeyboardButton[][];
+  botToken?: string;
+}) {
+  return telegramApi('editMessageText', {
+    chat_id: input.chatId,
+    message_id: input.messageId,
+    text: input.text.slice(0, 3900),
+    parse_mode: input.parseMode ?? 'HTML',
+    disable_web_page_preview: true,
+    ...(input.inlineKeyboard?.length
+      ? { reply_markup: { inline_keyboard: input.inlineKeyboard } }
+      : {}),
+  }, input.botToken);
+}
+
+export async function getTelegramBotUsername(botToken?: string) {
+  const body = await telegramApi('getMe', {}, botToken);
+  const result = body.result as { username?: string } | undefined;
+  return result?.username ?? null;
+}
+
+export function escapeHtml(value: string) {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}

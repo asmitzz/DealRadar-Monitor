@@ -1,0 +1,481 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowUpRight, Coins, MessageCircle, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2, Watch } from 'lucide-react';
+
+type Deal = {
+  productId: string;
+  label: string;
+  sourceShortUrl: string | null;
+  productUrl: string;
+  title: string | null;
+  brand: string | null;
+  imageUrl: string | null;
+  price: number | null;
+  coinAmount: number | null;
+  supercoinPercentage: number | null;
+  bannerText: string | null;
+  hasBanner: boolean;
+  eligible: boolean;
+  inStock: boolean | null;
+  stockDeliverableCount: number | null;
+  stockChecked: number | null;
+  stockCheckedAt: string | null;
+  stockError: string | null;
+  lastCheckedAt: string | null;
+};
+
+type ResponseBody = {
+  status?: string;
+  stopped?: boolean;
+  nextRunAt?: string | null;
+  progress?: {
+    checked: number;
+    total: number;
+    percent: number;
+    label: string | null;
+    withBanner: number;
+    eligible: number;
+    failed: number;
+  };
+  coverage?: { total: number; withBanner: number; eligible: number; inStock?: number };
+  items?: Deal[];
+  latestScan?: {
+    status: string;
+    startedAt: string;
+    completedAt: string | null;
+    productsChecked: number;
+    productsTotal?: number;
+    productsWithBanner: number;
+    productsEligible: number;
+    productsFailed: number;
+    progressLabel?: string | null;
+    errorMessage: string | null;
+  } | null;
+  error?: string;
+};
+
+type StockFilter = 'in-stock' | 'out-of-stock' | 'all';
+
+const AUTO_KEY = 'dealradar-manual-supercoin-auto';
+const SCAN_BREAK_MS = 30_000;
+
+const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
+
+function secondsLeft(deadline: number, now: number) {
+  return Math.max(0, Math.ceil((deadline - now) / 1000));
+}
+
+function formatTimer(totalSeconds: number) {
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+export default function ManualSupercoinsPanel() {
+  const [data, setData] = useState<ResponseBody>({ items: [] });
+  const [loading, setLoading] = useState(true);
+  const [starting, setStarting] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [label, setLabel] = useState('');
+  const [url, setUrl] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [stockFilter, setStockFilter] = useState<StockFilter>('in-stock');
+  const [auto, setAuto] = useState(true);
+  const [now, setNow] = useState(() => Date.now());
+  const [telegramPollRunning, setTelegramPollRunning] = useState(false);
+  const [telegramPollBusy, setTelegramPollBusy] = useState(false);
+  const [resettingNotify, setResettingNotify] = useState(false);
+  const seenRunning = useRef(false);
+  const startingRef = useRef(false);
+
+  const scanning = data.status === 'running' || data.latestScan?.status === 'running' || starting;
+  const waitDeadline = data.nextRunAt ? Date.parse(data.nextRunAt) : null;
+  // Cooldown/timer only applies while auto mode is on and stop has not been requested.
+  const waiting = auto && !scanning && !data.stopped && (data.status === 'waiting' || Boolean(waitDeadline && waitDeadline > now));
+  const waitSeconds = waiting && waitDeadline && waitDeadline > now ? secondsLeft(waitDeadline, now) : null;
+
+  const loadTelegramPoll = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await fetch('/api/telegram/poll', { cache: 'no-store', signal });
+      const body = await response.json() as { running?: boolean; error?: string };
+      if (!response.ok) throw new Error(body.error ?? 'Could not load Telegram listener status');
+      setTelegramPollRunning(Boolean(body.running));
+    } catch (caught) {
+      if ((caught as Error).name === 'AbortError') return;
+      // Non-fatal: scan UI still works without poller status.
+    }
+  }, []);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', { cache: 'no-store', signal });
+      const body = await response.json() as ResponseBody;
+      if (!response.ok) throw new Error(body.error ?? 'Could not load manual SuperCoins watches');
+      setData(body);
+      setError('');
+      void loadTelegramPoll(signal);
+      if (body.status === 'running' || body.latestScan?.status === 'running') {
+        const progress = body.progress;
+        setNote(progress?.label
+          ? `Scanning… ${progress.checked}/${progress.total} · ${progress.percent}%`
+          : 'Scanning banners and pincode stock…');
+        startingRef.current = false;
+        setStarting(false);
+      } else if (body.stopped || body.status === 'stopped') {
+        setNote('Scanning stopped.');
+        startingRef.current = false;
+        setStarting(false);
+      } else if (body.status === 'waiting' && body.nextRunAt) {
+        setNote('Scan complete. Next automatic scan in 30s.');
+        startingRef.current = false;
+        setStarting(false);
+      } else if (body.latestScan?.status === 'success') {
+        setNote(`Last scan complete · ${body.coverage?.withBanner ?? 0} banners · ${body.coverage?.inStock ?? 0} in stock`);
+        startingRef.current = false;
+        setStarting(false);
+      } else if (body.latestScan?.status === 'failed' && body.latestScan.errorMessage) {
+        setNote(body.latestScan.errorMessage);
+        startingRef.current = false;
+        setStarting(false);
+      }
+    } catch (caught) {
+      if ((caught as Error).name === 'AbortError') return;
+      setError(caught instanceof Error ? caught.message : 'Could not load manual SuperCoins watches');
+    } finally {
+      setLoading(false);
+    }
+  }, [loadTelegramPoll]);
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem(AUTO_KEY);
+    if (saved === 'off') setAuto(false);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  useEffect(() => {
+    if (!scanning && !waiting && !auto) return;
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+      if (scanning) void load();
+    }, scanning ? 2000 : 1000);
+    return () => window.clearInterval(timer);
+  }, [scanning, waiting, auto, load]);
+
+  const scan = useCallback(async (source: 'user' | 'auto' = 'user') => {
+    if (startingRef.current) return;
+    if (source === 'user') {
+      setAuto(true);
+      window.localStorage.setItem(AUTO_KEY, 'on');
+    }
+    startingRef.current = true;
+    setStarting(true);
+    setError('');
+    setNote(source === 'auto' ? 'Starting next automatic scan…' : 'Starting scan…');
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'scan' }),
+      });
+      const body = await response.json() as { started?: boolean; error?: string; nextRunAt?: string };
+      if (response.status === 409 || response.status === 429) {
+        startingRef.current = false;
+        setStarting(false);
+        if (source === 'user') setError(body.error ?? 'Scan is not available yet.');
+        await load();
+        return;
+      }
+      if (!response.ok) throw new Error(body.error ?? 'Scan failed');
+      setNote('Scanning banners and pincode stock…');
+      await load();
+    } catch (caught) {
+      startingRef.current = false;
+      setStarting(false);
+      if (source === 'user') {
+        setError(caught instanceof Error ? caught.message : 'Scan failed');
+        setNote('');
+      }
+    }
+  }, [load]);
+
+  useEffect(() => {
+    if (scanning) {
+      seenRunning.current = true;
+      return;
+    }
+    if (!auto || data.stopped || !seenRunning.current) return;
+    if (!waitDeadline || waitDeadline > Date.now()) return;
+    void scan('auto');
+  }, [auto, scanning, waitDeadline, now, scan, data.stopped]);
+
+  useEffect(() => {
+    if (!auto || scanning || waiting || loading || data.stopped) return;
+    if (seenRunning.current) return;
+    if ((data.items?.length ?? 0) === 0 && (data.coverage?.total ?? 0) === 0) return;
+    // First visit with auto on: kick off a scan once watches exist.
+    seenRunning.current = true;
+    void scan('auto');
+  }, [auto, scanning, waiting, loading, data.items, data.coverage?.total, data.stopped, scan]);
+
+  const resetNotify = async () => {
+    setResettingNotify(true);
+    setError('');
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reset-notify' }),
+      });
+      const body = await response.json() as { count?: number; error?: string };
+      if (!response.ok) throw new Error(body.error ?? 'Could not reset notify state');
+      setNote(`Notify reset for ${body.count ?? 0} watches. Next scan can re-alert in-stock deals.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not reset notify state');
+    } finally {
+      setResettingNotify(false);
+    }
+  };
+
+  const toggleTelegramPoll = async () => {
+    setTelegramPollBusy(true);
+    try {
+      const response = await fetch('/api/telegram/poll', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: telegramPollRunning ? 'stop' : 'start' }),
+      });
+      const body = await response.json() as { running?: boolean; error?: string };
+      if (!response.ok) throw new Error(body.error ?? 'Could not update Telegram listener');
+      setTelegramPollRunning(Boolean(body.running));
+      setNote(body.running
+        ? 'Telegram locations listener is on. View locations will DM pins.'
+        : 'Telegram locations listener is off.');
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not update Telegram listener');
+    } finally {
+      setTelegramPollBusy(false);
+    }
+  };
+
+  const stop = async () => {
+    setAuto(false);
+    window.localStorage.setItem(AUTO_KEY, 'off');
+    seenRunning.current = false;
+    startingRef.current = false;
+    setStarting(false);
+    setNote('Stopping…');
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'stop' }),
+      });
+      const body = await response.json() as { error?: string; stopped?: boolean };
+      if (!response.ok) throw new Error(body.error ?? 'Could not stop scan');
+      setNote('Stopped. Automatic scanning is off.');
+      // Force local state so the timer/button clear immediately.
+      setData(current => ({
+        ...current,
+        status: 'stopped',
+        stopped: true,
+        nextRunAt: null,
+        latestScan: current.latestScan
+          ? { ...current.latestScan, status: current.latestScan.status === 'running' ? 'failed' : current.latestScan.status, errorMessage: 'Scan stopped.' }
+          : current.latestScan,
+      }));
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not stop scan');
+    }
+  };
+
+  const add = async (event: FormEvent) => {
+    event.preventDefault();
+    setAdding(true);
+    setNote('Checking banner…');
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'add', label, url }),
+      });
+      const body = await response.json() as { added?: boolean; reason?: string; error?: string };
+      if (!response.ok) throw new Error(body.reason ?? body.error ?? 'Could not add watch');
+      setLabel('');
+      setUrl('');
+      setAddOpen(false);
+      setNote('Added — banner found.');
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not add watch');
+      setNote('');
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const remove = async (productId: string) => {
+    setAdding(true);
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'remove', productId }),
+      });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? 'Could not remove watch');
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not remove watch');
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const allItems = [...(data.items ?? [])].sort((left, right) => (right.supercoinPercentage ?? 0) - (left.supercoinPercentage ?? 0));
+  const inStockCount = allItems.filter(item => item.inStock === true).length;
+  const outOfStockCount = allItems.filter(item => item.inStock === false).length;
+  const items = allItems.filter(item => {
+    if (stockFilter === 'in-stock') return item.inStock === true;
+    if (stockFilter === 'out-of-stock') return item.inStock === false;
+    return true;
+  });
+  const coverage = data.coverage;
+  const progress = data.progress;
+  const busy = scanning || waiting;
+  const progressPercent = progress?.percent ?? 0;
+  const showStop = auto || scanning || waiting;
+  const timerLabel = scanning
+    ? (progress ? `${progress.checked}/${progress.total}` : 'Running')
+    : waiting && waitSeconds != null
+      ? formatTimer(waitSeconds)
+      : auto
+        ? formatTimer(SCAN_BREAK_MS / 1000)
+        : '—';
+
+  return <section className="fk-watch-catalogue">
+    <header className="fk-watch-hero">
+      <div className="fk-watch-icon"><Coins size={24}/></div>
+      <div>
+        <span>MANUAL SUPERCOINS</span>
+        <h2>Hand-picked watches with yellow banners</h2>
+        <p>Automatic scan every 30s after each run finishes. Checks SuperCoins banners and normal Flipkart pincode stock.</p>
+      </div>
+      <div className="fk-watch-actions">
+        <button className="btn secondary" type="button" onClick={() => setAddOpen(open => !open)} disabled={busy || adding}>
+          <Plus size={15}/>{addOpen ? 'Close' : 'Add link'}
+        </button>
+        <button className="btn primary" type="button" onClick={() => void scan('user')} disabled={busy || loading || adding}>
+          <RefreshCw size={15} className={scanning ? 'spin' : ''}/>
+          {scanning ? 'Scanning…' : waiting && waitSeconds != null ? `Next ${formatTimer(waitSeconds)}` : 'Scan'}
+        </button>
+        {showStop && <button className="btn secondary fk-watch-stop" type="button" onClick={() => void stop()} disabled={adding}>
+          {scanning ? 'Stop scan' : 'Stop auto'}
+        </button>}
+        <button
+          className={`btn secondary${telegramPollRunning ? ' fk-watch-stop' : ''}`}
+          type="button"
+          onClick={() => void toggleTelegramPoll()}
+          disabled={adding || telegramPollBusy}
+          title="Turns the Telegram View locations DM listener on/off"
+        >
+          <MessageCircle size={15}/>
+          {telegramPollBusy ? 'Updating…' : telegramPollRunning ? 'Telegram DM: On' : 'Telegram DM: Off'}
+        </button>
+        <button
+          className="btn secondary"
+          type="button"
+          onClick={() => void resetNotify()}
+          disabled={adding || resettingNotify || scanning}
+          title="Clear previously_in_stock so the next scan can re-send Telegram alerts"
+        >
+          <RotateCcw size={15} className={resettingNotify ? 'spin' : ''}/>
+          {resettingNotify ? 'Resetting…' : 'Reset alerts'}
+        </button>
+        <button className="btn secondary" type="button" onClick={() => void load()} disabled={loading || adding}>
+          <RefreshCw size={15} className={loading && !scanning ? 'spin' : ''}/>Refresh
+        </button>
+      </div>
+    </header>
+
+    {addOpen && <form className="form" onSubmit={event => void add(event)} style={{ display: 'grid', gap: 12, padding: '16px 18px', border: '1px solid #e5e8f1', borderRadius: 12, background: '#fff' }}>
+      <label>Label<input required value={label} onChange={event => setLabel(event.target.value)} placeholder="Titan Futurist" /></label>
+      <label>Flipkart / short link<input required type="url" value={url} onChange={event => setUrl(event.target.value)} placeholder="https://fktr.in/… or Flipkart product URL" /></label>
+      <div className="modal-actions">
+        <button type="button" className="btn secondary" onClick={() => setAddOpen(false)}>Cancel</button>
+        <button className="btn primary" type="submit" disabled={busy || adding}>{adding ? 'Checking…' : 'Check banner & add'}</button>
+      </div>
+    </form>}
+
+    <div className="fk-watch-summary">
+      <div><small>With banner</small><strong>{coverage?.withBanner ?? allItems.length}</strong></div>
+      <div><small>Eligible &gt;50%</small><strong>{coverage?.eligible ?? 0}</strong></div>
+      <div><small>In stock</small><strong>{coverage?.inStock ?? inStockCount}</strong></div>
+      <div><small>Timer</small><strong>{timerLabel}</strong></div>
+    </div>
+    {scanning && progress && <div className="fk-watch-math"><span>{progress.label ?? `Checking ${progress.checked} of ${progress.total}`}</span><b>{progressPercent}%</b></div>}
+    {waiting && waitSeconds != null && <div className="fk-watch-math"><span>Next automatic scan</span><b>{formatTimer(waitSeconds)}</b></div>}
+    {!scanning && !waiting && auto && <div className="fk-watch-math"><span>Auto scan</span><b>Every 30s</b></div>}
+    <div className="feed-heading">
+      <div className="tabs">
+        <button type="button" className={stockFilter === 'in-stock' ? 'tab active' : 'tab'} onClick={() => setStockFilter('in-stock')}>In stock · {inStockCount}</button>
+        <button type="button" className={stockFilter === 'out-of-stock' ? 'tab active' : 'tab'} onClick={() => setStockFilter('out-of-stock')}>Out of stock · {outOfStockCount}</button>
+        <button type="button" className={stockFilter === 'all' ? 'tab active' : 'tab'} onClick={() => setStockFilter('all')}>All · {allItems.length}</button>
+      </div>
+      <span>{items.length} shown</span>
+    </div>
+    {note && <p className="fk-watch-rescan-note">{note}</p>}
+    {error && <div className="gold-alert"><ShieldCheck size={17}/><span><b>Manual SuperCoins</b>{error}</span></div>}
+
+    {loading && !allItems.length ? <div className="fk-watch-empty"><RefreshCw size={24} className="spin"/><b>Loading…</b></div>
+      : !allItems.length ? <div className="fk-watch-empty"><Watch size={28}/><b>No banner deals yet</b><p>Add a short link or product URL. It is saved only when the yellow SuperCoins banner is present.</p></div>
+      : !items.length ? <div className="fk-watch-empty"><Watch size={28}/><b>{stockFilter === 'in-stock' ? 'No in-stock watches' : stockFilter === 'out-of-stock' ? 'No out-of-stock watches' : 'No watches'}</b><p>{stockFilter === 'in-stock' ? 'Run a scan, or switch to Out of stock / All.' : 'Try another stock filter.'}</p></div>
+      : <div className="fk-watch-grid">
+        {items.map(deal => <article className="fk-watch-card" key={deal.productId}>
+          <div className="fk-watch-media">
+            {deal.imageUrl
+              // eslint-disable-next-line @next/next/no-img-element
+              ? <img src={deal.imageUrl} alt={deal.title ?? deal.label} loading="lazy" referrerPolicy="no-referrer"/>
+              : <Watch size={40}/>}
+            {deal.eligible && <em className="fk-watch-eligible">SuperCoins eligible</em>}
+          </div>
+          <div className="fk-watch-body">
+            <div className="fk-watch-kicker">
+              <small>{deal.brand ?? 'FLIPKART WATCH'}</small>
+              <span>
+                {deal.inStock === true && <em className="fk-watch-available">In stock</em>}
+                {deal.inStock === false && <em className="fk-watch-unavailable">Out of stock</em>}
+              </span>
+            </div>
+            <h3>{deal.title ?? deal.label}</h3>
+            <div className="fk-watch-price"><strong>{deal.price != null ? money(deal.price) : '—'}</strong><span>Product price</span></div>
+            <div className="fk-watch-coins">
+              <Coins size={18}/>
+              <div>
+                <strong>{(deal.coinAmount ?? 0).toLocaleString('en-IN')} SuperCoins</strong>
+                <span>{deal.bannerText ?? 'Banner present'}</span>
+              </div>
+            </div>
+            <div className="fk-watch-math"><span>Cashback-to-price ratio</span><b>{deal.supercoinPercentage ?? 0}%</b></div>
+            {deal.stockCheckedAt && <div className="fk-watch-math"><span>Pincode stock</span><b>{deal.inStock ? `${deal.stockDeliverableCount ?? 0} pins` : 'None'}</b></div>}
+          </div>
+          <footer>
+            <button type="button" className="fk-watch-availability" onClick={() => void remove(deal.productId)} disabled={busy || adding}>
+              <Trash2 size={15}/>Remove
+            </button>
+            <button type="button" onClick={() => window.open(deal.sourceShortUrl || deal.productUrl, '_blank', 'noopener,noreferrer')}>
+              Open link<ArrowUpRight size={16}/>
+            </button>
+          </footer>
+        </article>)}
+      </div>}
+  </section>;
+}

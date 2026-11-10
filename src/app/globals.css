@@ -99,6 +99,8 @@
 @keyframes pin-stock-flash{from{background:#d9f5e6}to{background:#f2fbf6}}
 .pin-stock td.pin-stock-address{max-width:280px;white-space:normal;line-height:1.35}
 .pin-stock td.pin-stock-address small{display:block;margin-top:3px;font-size:9px;color:#8d93a3;font-variant-numeric:tabular-nums}
+.pin-stock td.pin-stock-price{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;color:#2f3546}
+.pin-stock td.pin-stock-reasons{max-width:220px;white-space:normal;line-height:1.35;color:#6d7384;font-size:11px}
 .pin-stock a.pin-stock-maps{font:700 11px Manrope;color:#2874f0;text-decoration:none}.pin-stock a.pin-stock-maps:hover{text-decoration:underline}
 @media(max-width:700px){.pin-stock-form div,.pin-stock-results header,.pin-stock-side{flex-direction:column}.pin-stock-form .btn,.pin-stock-count,.pin-stock-side .btn{width:100%;text-align:left}}
 .x-post-modal{width:min(100%,640px);max-height:calc(100vh - 40px);overflow:auto}.x-post-details{display:grid;grid-template-columns:1.4fr .7fr .8fr;gap:8px;margin-bottom:14px}.x-post-details div{min-width:0;padding:10px 12px;border:1px solid #eceef4;border-radius:10px;background:#f8f9fc}.x-post-details small,.x-post-details strong{display:block}.x-post-details small{font-size:8px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:#8d93a3}.x-post-details strong{margin-top:4px;font:700 12px/1.35 Manrope;color:#2c3242;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.x-post-thread{display:grid;gap:6px;margin-bottom:12px}.x-post-thread header{display:flex;align-items:center;justify-content:space-between;gap:8px}.x-post-thread header span{font-size:10px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:#5c6478}.x-post-thread header .btn{height:30px;font-size:10px}.x-post-thread textarea{width:100%;min-height:108px;padding:10px 12px;border:1px solid #e3e6ee;border-radius:10px;resize:vertical;font:13px/1.45 ui-sans-serif,system-ui,sans-serif;color:#242938}.x-post-thread textarea:focus{outline:2px solid #d9d6fb;border-color:#8b84e8}.x-post-thread small{font-size:10px;color:#8d93a3}.x-post-thread small.over{color:#a34540;font-weight:700}.x-post-writing{min-height:108px;display:flex;align-items:center;gap:8px;padding:12px;border:1px dashed #d8dce8;border-radius:10px;color:#5d67d6;font-size:12px}.x-post-note{display:flex;align-items:flex-start;gap:6px;margin:0;font-size:11px;line-height:1.45;color:#6d7384}.x-post-note svg{flex:none;margin-top:1px;color:#635bdb}
@@ -148,5 +150,47 @@
 .gc-check{display:flex!important;align-items:center;gap:8px;height:36px;color:#4d5364;font-size:12px!important}
 .gc-watch .gold-card-grid{margin-top:2px}
 .gc-deal-card{border-color:#d2aa3f!important;box-shadow:0 10px 28px #6f57151c!important}
+.gc-watch .gold-price-breakdown .coupon dt,.gc-watch .gold-price-breakdown .coupon dd{color:#1b7650}
+.gc-watch .gold-price-breakdown .fee dt,.gc-watch .gold-price-breakdown .fee dd{color:#b5473f}
+.gc-watch .gold-coupon-code{color:#6d7460}
+.gc-watch .gold-coupon-code b{color:#1f6b49}
+.gc-watch .gold-pay strong{color:#1f2430}
+.gc-coupon-link{display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;padding:0;color:inherit;font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.gc-coupon-backdrop{position:fixed;inset:0;z-index:60;background:#12151fcc;display:grid;place-items:center;padding:18px}
+.gc-coupon-modal{width:min(380px,100%);border-radius:18px;background:#17191f;color:#f4f1ea;padding:18px 18px 16px;box-shadow:0 24px 60px #0008}
+.gc-coupon-modal header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.gc-coupon-modal .icon-btn{color:#c9cdd8}
+.gc-coupon-icon{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:#d7f5e5;color:#146844}
+.gc-coupon-modal h3{margin:0 0 8px;font:800 22px Manrope,sans-serif;color:#3fdb95}
+.gc-coupon-label{margin:0 0 12px;font:700 14px Manrope,sans-serif;color:#fff}
+.gc-coupon-code-pill{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:999px;border:1px dashed #8ed7b2;background:#e8f8ef;color:#146844;font-size:12px;margin-bottom:10px}
+.gc-coupon-code-pill b{font-weight:800}
+.gc-coupon-note,.gc-coupon-ends{margin:0 0 8px;font-size:12px;color:#c7ccd8}
+.gc-coupon-warn{margin:12px 0;padding:12px;border-radius:12px;border:1px solid #d7b27a;background:#fff4e4;color:#7a5524;font-size:12px;line-height:1.45}
+.gc-coupon-modal>small{display:block;color:#9aa1b0;font-size:11px}
 @media(max-width:1100px){.gc-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:760px){.gc-hero{flex-direction:column;align-items:stretch}.gc-hero-actions{justify-content:stretch}.gc-hero-actions .btn{flex:1}.gc-lane-strip-head{flex-direction:column}.gc-lane-actions{width:100%}.gc-lane-actions .btn{flex:1}.gc-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}.gc-stats{grid-template-columns:1fr}.gc-toolbar{flex-direction:column;align-items:stretch}.gc-filters{width:100%}.gc-filters label{flex:1;min-width:140px}.gc-filters select{width:100%;min-width:0}}
+
+/* Public Manual SuperCoins locations page (Telegram deep link) */
+.msc-stock-page{max-width:920px;margin:0 auto;padding:28px 18px 48px;display:grid;gap:18px}
+.msc-stock-hero{padding:22px 22px 18px;border:1px solid #e5e8f1;border-radius:16px;background:linear-gradient(135deg,#fff,#f5f8ff);box-shadow:var(--shadow)}
+.msc-stock-kicker{margin:0;font-size:10px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:#4469b4}
+.msc-stock-hero h1{margin:8px 0 10px;font:800 24px/1.25 Manrope,sans-serif;color:#252a3c;letter-spacing:-.4px}
+.msc-stock-meta{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.msc-stock-meta span{font-size:11px;color:#6d7384;background:#eef2fb;border-radius:999px;padding:5px 9px}
+.msc-stock-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.msc-stock-facts>div{padding:12px;border:1px solid #e7eaf2;border-radius:10px;background:#fff}
+.msc-stock-facts small,.msc-stock-facts strong{display:block}
+.msc-stock-facts small{font-size:10px;color:#8a90a0}
+.msc-stock-facts strong{margin-top:4px;font:800 16px Manrope,sans-serif;color:#2d3344}
+.msc-stock-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.msc-stock-checked{font-size:11px;color:#8b91a1}
+.msc-stock-empty{padding:36px 18px;border:1px dashed #d8ddeb;border-radius:14px;background:#fff;text-align:center;color:#6b7280}
+.msc-stock-empty b{display:block;font-size:14px;color:#374151;margin-bottom:6px}
+.msc-stock-empty p{margin:0;font-size:12px}
+.msc-stock-table-wrap{overflow:auto;border:1px solid #e7eaf2;border-radius:14px;background:#fff;box-shadow:var(--shadow);max-height:70vh}
+.msc-stock-table-wrap table{width:100%;border-collapse:collapse;font-size:13px}
+.msc-stock-table-wrap th{position:sticky;top:0;background:#f7f8fc;text-align:left;padding:11px 14px;font-size:10px;letter-spacing:.45px;text-transform:uppercase;color:#7d8494;border-bottom:1px solid #eef0f4}
+.msc-stock-table-wrap td{padding:11px 14px;border-top:1px solid #f1f2f6;color:#33394a}
+.msc-stock-table-wrap td:first-child{font-variant-numeric:tabular-nums;font-weight:700}
+@media(max-width:700px){.msc-stock-facts{grid-template-columns:1fr}.msc-stock-hero h1{font-size:20px}}

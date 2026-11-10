@@ -34,6 +34,14 @@ const schema = z.object({
   WEALTHYDIMES_CACHE_TTL_SECONDS: z.coerce.number().int().min(30).max(86_400).default(300),
   GOLD_DEALS_API_URL: z.string().url().default('https://g8fmvx0z1l.execute-api.ap-south-1.amazonaws.com'),
   GOLD_DEALS_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
+  // Telegram channel alerts for Manual SuperCoins watches that newly come in stock.
+  TELEGRAM_BOT_TOKEN: optionalSecret(20),
+  TELEGRAM_CHAT_ID: z.preprocess(value => value === '' ? undefined : value, z.string().min(1).optional()),
+  // Public base URL for Telegram "View locations" links (e.g. https://dealradar.example or http://127.0.0.1:3000).
+  APP_PUBLIC_BASE_URL: z.preprocess(
+    value => value === '' ? undefined : value,
+    z.string().url().optional(),
+  ),
 });
 
 export type AppEnv = z.infer<typeof schema>;

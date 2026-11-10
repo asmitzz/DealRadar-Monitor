@@ -1,0 +1,149 @@
+import {
+  escapeHtml,
+  getTelegramConfig,
+  sendTelegramMessage,
+  sendTelegramPhoto,
+  type TelegramInlineKeyboardButton,
+} from './telegram';
+
+export type StockPin = {
+  pincode: string;
+  place: string;
+  seller: string | null;
+  price: number | null;
+  delivery: string | null;
+};
+
+export const MANUAL_SUPERCOIN_PINS_CALLBACK_PREFIX = 'mscpins';
+
+export function manualSupercoinPinsCallbackData(productId: string, page = 0) {
+  return `${MANUAL_SUPERCOIN_PINS_CALLBACK_PREFIX}:${productId}:${page}`;
+}
+
+export function normalizeSellerName(value: string | null | undefined) {
+  return (value ?? '').replace(/\s+/g, '').toLowerCase();
+}
+
+export function preferSellerName(candidates: Array<string | null | undefined>) {
+  const counts = new Map<string, { raw: string; count: number }>();
+  for (const candidate of candidates) {
+    if (!candidate?.trim()) continue;
+    const key = normalizeSellerName(candidate);
+    const existing = counts.get(key);
+    if (existing) existing.count += 1;
+    else counts.set(key, { raw: candidate.trim(), count: 1 });
+  }
+  return [...counts.values()].sort((left, right) => right.count - left.count || left.raw.localeCompare(right.raw))[0]?.raw ?? null;
+}
+
+export function pinsMatchingSeller(pins: StockPin[], seller: string | null | undefined) {
+  const expected = normalizeSellerName(seller);
+  if (!expected) return [];
+  return pins.filter(pin => normalizeSellerName(pin.seller) === expected);
+}
+
+export function decodeHtmlEntities(value: string) {
+  return value
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)))
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+export function cleanManualSupercoinTitle(title: string | null | undefined, fallback: string) {
+  const decodedFallback = decodeHtmlEntities((fallback || '').trim());
+  const raw = decodeHtmlEntities((title || fallback || '').trim());
+  if (!raw) return decodedFallback || fallback;
+  // Keep "Analog Watch - For Men" etc.; only strip Flipkart SEO tails.
+  let cleaned = raw
+    .replace(/\s*[-–—]\s*Buy\b.*$/i, '')
+    .replace(/\s+Online at Best Prices.*$/i, '')
+    .replace(/\s*\/\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  // Prefer short label only when cleaned title is still a long SEO dump.
+  if (decodedFallback && cleaned.length > 96 && decodedFallback.length <= 48) {
+    return decodedFallback;
+  }
+  return cleaned || decodedFallback || fallback;
+}
+
+function formatMoney(value: number) {
+  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
+}
+
+function formatPercent(value: number) {
+  return Number.isInteger(value)
+    ? String(value)
+    : value.toFixed(2).replace(/\.?0+$/, '');
+}
+
+export function formatManualSupercoinStockTelegramMessage(input: {
+  label: string;
+  title: string | null;
+  brand: string | null;
+  productId: string;
+  price: number | null;
+  coinAmount: number | null;
+  supercoinPercentage: number | null;
+  seller: string;
+  locationCount: number;
+}) {
+  const name = escapeHtml(cleanManualSupercoinTitle(input.title, input.label));
+  const seller = escapeHtml(decodeHtmlEntities(input.seller));
+  const percent = input.supercoinPercentage != null ? formatPercent(input.supercoinPercentage) : null;
+  const lines = [
+    `<b>${name}</b>`,
+    input.price != null ? `Price: ${formatMoney(input.price)}` : null,
+    input.coinAmount != null
+      ? `SuperCoins back: ${formatMoney(input.coinAmount)}${percent ? ` (${percent}%)` : ''}`
+      : null,
+    ``,
+    `Seller: ${seller}`,
+    `Available in ${input.locationCount} location${input.locationCount === 1 ? '' : 's'}`,
+  ];
+
+  return lines.filter(line => line !== null).join('\n');
+}
+
+export function manualSupercoinStockInlineKeyboard(buyUrl: string, productId: string): TelegramInlineKeyboardButton[][] {
+  return [[
+    { text: '🛒 Buy on Flipkart', url: buyUrl },
+    { text: '📍 View locations', callback_data: manualSupercoinPinsCallbackData(productId, 0) },
+  ]];
+}
+
+export async function notifyManualSupercoinStockIfConfigured(input: {
+  text: string;
+  buyUrl: string;
+  productId: string;
+  imageUrl?: string | null;
+}) {
+  if (!getTelegramConfig()) {
+    return { sent: false as const, reason: 'Telegram is not configured' };
+  }
+  const keyboard = manualSupercoinStockInlineKeyboard(input.buyUrl, input.productId);
+  if (input.imageUrl) {
+    try {
+      await sendTelegramPhoto({
+        photoUrl: input.imageUrl.startsWith('//') ? `https:${input.imageUrl}` : input.imageUrl,
+        caption: input.text,
+        parseMode: 'HTML',
+        inlineKeyboard: keyboard,
+      });
+      return { sent: true as const };
+    } catch {
+      // Fall back to text-only if Telegram cannot fetch the image URL.
+    }
+  }
+  await sendTelegramMessage({
+    text: input.text,
+    parseMode: 'HTML',
+    disableWebPagePreview: true,
+    inlineKeyboard: keyboard,
+  });
+  return { sent: true as const };
+}

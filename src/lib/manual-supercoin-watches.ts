@@ -1,0 +1,590 @@
+import path from 'node:path';
+import { chromium } from 'playwright';
+import { db } from './db';
+import {
+  deriveSuperCoinPercentage,
+  normalizeFlipkartProductUrl,
+  readProductHtmlOffer,
+} from './flipkart-supercoins';
+
+export const MANUAL_SUPERCOIN_MIN_PRICE = 1200;
+export const MANUAL_SUPERCOIN_DEAL_PERCENT = 50;
+const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const PROFILE = path.resolve(process.env.FLIPKART_SCRAPLING_PROFILE_DIR ?? '.scrapling/flipkart-profile');
+
+export type ManualSupercoinWatch = {
+  productId: string;
+  label: string;
+  sourceShortUrl: string | null;
+  productUrl: string;
+  listingId: string | null;
+  title: string | null;
+  brand: string | null;
+  imageUrl: string | null;
+  price: number | null;
+  coinAmount: number | null;
+  supercoinPercentage: number | null;
+  bannerText: string | null;
+  hasBanner: boolean;
+  eligible: boolean;
+  session: string | null;
+  seller: string | null;
+  inStock: boolean | null;
+  stockDeliverableCount: number | null;
+  stockChecked: number | null;
+  stockCheckedAt: string | null;
+  stockError: string | null;
+  stockPins: unknown;
+  previouslyInStock: boolean;
+  lastStockNotifiedAt: string | null;
+  affiliateUrl: string | null;
+  affiliateProvider: string | null;
+  affiliateStatus: 'pending' | 'ready' | 'failed';
+  affiliateLastAttemptedAt: string | null;
+  affiliateError: string | null;
+  lastError: string | null;
+  lastCheckedAt: string | null;
+  firstAddedAt: string;
+  updatedAt: string;
+  active: boolean;
+};
+
+export type ManualSupercoinCheck = {
+  label: string;
+  sourceShortUrl?: string | null;
+  productUrl: string;
+  productId: string;
+  listingId: string | null;
+  title: string | null;
+  brand: string | null;
+  imageUrl: string | null;
+  price: number | null;
+  coinAmount: number | null;
+  supercoinPercentage: number | null;
+  bannerText: string | null;
+  hasBanner: boolean;
+  eligible: boolean;
+  session: string | null;
+  error?: string;
+};
+
+const columns = `product_id AS "productId",
+  label,
+  source_short_url AS "sourceShortUrl",
+  product_url AS "productUrl",
+  listing_id AS "listingId",
+  title,
+  brand,
+  image_url AS "imageUrl",
+  price::float,
+  coin_amount AS "coinAmount",
+  supercoin_percentage::float AS "supercoinPercentage",
+  banner_text AS "bannerText",
+  has_banner AS "hasBanner",
+  eligible,
+  session,
+  seller,
+  in_stock AS "inStock",
+  stock_deliverable_count AS "stockDeliverableCount",
+  stock_checked AS "stockChecked",
+  stock_checked_at AS "stockCheckedAt",
+  stock_error AS "stockError",
+  stock_pins AS "stockPins",
+  previously_in_stock AS "previouslyInStock",
+  last_stock_notified_at AS "lastStockNotifiedAt",
+  affiliate_url AS "affiliateUrl",
+  affiliate_provider AS "affiliateProvider",
+  affiliate_status AS "affiliateStatus",
+  affiliate_last_attempted_at AS "affiliateLastAttemptedAt",
+  affiliate_error AS "affiliateError",
+  last_error AS "lastError",
+  last_checked_at AS "lastCheckedAt",
+  first_added_at AS "firstAddedAt",
+  updated_at AS "updatedAt",
+  active`;
+
+export function extractFlipkartProductUrl(text: string | null | undefined) {
+  if (!text) return null;
+  try {
+    const url = new URL(text);
+    const dl = url.searchParams.get('dl') || url.searchParams.get('url') || url.searchParams.get('redirect');
+    if (dl) {
+      const decoded = decodeURIComponent(dl);
+      const normalized = normalizeFlipkartProductUrl(decoded);
+      if (normalized) return normalized;
+    }
+  } catch {
+    // Keep scanning the raw text for a Flipkart product URL.
+  }
+  const match = text.match(/https?:\/\/(?:www\.)?flipkart\.com\/[^"'\\\s<>]+/i);
+  if (match) {
+    const decoded = decodeURIComponent(match[0].replaceAll('&amp;', '&'));
+    return normalizeFlipkartProductUrl(decoded) ?? decoded.split('#')[0];
+  }
+  return normalizeFlipkartProductUrl(text);
+}
+
+export function pidFromProductUrl(url: string | null | undefined) {
+  if (!url) return null;
+  try {
+    return new URL(url).searchParams.get('pid');
+  } catch {
+    return null;
+  }
+}
+
+export function lidFromProductUrl(url: string | null | undefined) {
+  if (!url) return null;
+  try {
+    return new URL(url).searchParams.get('lid');
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveShortOrProductUrl(inputUrl: string) {
+  const direct = extractFlipkartProductUrl(inputUrl);
+  if (direct && pidFromProductUrl(direct)) {
+    return { productUrl: direct, finalUrl: inputUrl };
+  }
+  const response = await fetch(inputUrl, {
+    method: 'GET',
+    redirect: 'follow',
+    headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' },
+  });
+  const finalUrl = response.url;
+  const html = await response.text();
+  const productUrl = extractFlipkartProductUrl(finalUrl) ?? extractFlipkartProductUrl(html);
+  if (!productUrl || !pidFromProductUrl(productUrl)) {
+    throw new Error(`Could not resolve a Flipkart product URL from ${inputUrl}`);
+  }
+  return { productUrl, finalUrl };
+}
+
+export async function flipkartCookieHeader() {
+  const context = await chromium.launchPersistentContext(PROFILE, { channel: 'chrome', headless: true });
+  try {
+    const cookies = await context.cookies('https://www.flipkart.com');
+    const header = cookies
+      .filter(cookie => cookie.domain.includes('flipkart.com'))
+      .map(cookie => `${cookie.name}=${cookie.value}`)
+      .join('; ');
+    if (!header) throw new Error('Flipkart profile has no cookies. Log in once, then retry.');
+    return header;
+  } finally {
+    await context.close();
+  }
+}
+
+async function fetchProductHtml(url: string, cookie: string) {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const response = await fetch(url, {
+      headers: { Accept: 'text/html', 'User-Agent': USER_AGENT, Cookie: cookie },
+      redirect: 'follow',
+    });
+    if (response.status === 429 || response.status >= 500) {
+      await new Promise(resolve => setTimeout(resolve, 800 * attempt));
+      continue;
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return { html: await response.text(), finalUrl: response.url };
+  }
+  throw new Error('Flipkart product request failed');
+}
+
+export function isManualSupercoinEligible(input: {
+  session: string | null;
+  hasBanner: boolean;
+  price: number | null;
+  percentage: number | null;
+}) {
+  return Boolean(
+    input.session === 'in'
+    && input.hasBanner
+    && input.price != null
+    && input.price >= MANUAL_SUPERCOIN_MIN_PRICE
+    && input.percentage != null
+    && input.percentage > MANUAL_SUPERCOIN_DEAL_PERCENT,
+  );
+}
+
+export async function checkManualSupercoinUrl(input: {
+  label: string;
+  sourceShortUrl?: string | null;
+  url: string;
+  cookie: string;
+}): Promise<ManualSupercoinCheck> {
+  const resolved = await resolveShortOrProductUrl(input.url);
+  const { html, finalUrl } = await fetchProductHtml(resolved.productUrl, input.cookie);
+  const offer = readProductHtmlOffer(html);
+  const productUrl = normalizeFlipkartProductUrl(finalUrl) ?? resolved.productUrl;
+  const productId = pidFromProductUrl(productUrl);
+  if (!productId) throw new Error(`Missing pid for ${input.url}`);
+  const price = offer.price;
+  const percentage = deriveSuperCoinPercentage(offer.coinAmount, price);
+  const hasBanner = Boolean(offer.bannerText);
+  const titleMatch = html.match(/<title>(.*?)<\/title>/i);
+  const title = titleMatch
+    ? titleMatch[1].replace(/\s+/g, ' ').replace(/ \| Flipkart\.com.*/i, '').trim().slice(0, 300)
+    : input.label;
+  const brandMatch = html.match(/"brand"\s*:\s*\{\s*"@type"\s*:\s*"Brand"\s*,\s*"name"\s*:\s*"([^"]+)"/i)
+    ?? html.match(/"brand"\s*:\s*"([^"]+)"/i);
+  return {
+    label: input.label,
+    sourceShortUrl: input.sourceShortUrl ?? null,
+    productUrl,
+    productId,
+    listingId: lidFromProductUrl(productUrl) ?? lidFromProductUrl(resolved.productUrl),
+    title,
+    brand: brandMatch?.[1] ?? null,
+    imageUrl: offer.imageUrl,
+    price,
+    coinAmount: offer.coinAmount,
+    supercoinPercentage: percentage,
+    bannerText: offer.bannerText,
+    hasBanner,
+    eligible: isManualSupercoinEligible({
+      session: offer.session,
+      hasBanner,
+      price,
+      percentage,
+    }),
+    session: offer.session,
+  };
+}
+
+export async function listManualSupercoinWatches(options?: { activeOnly?: boolean; bannerOnly?: boolean }) {
+  const clauses: string[] = [];
+  if (options?.activeOnly !== false) clauses.push('active = true');
+  if (options?.bannerOnly) clauses.push('has_banner = true');
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const result = await db.query<ManualSupercoinWatch>(
+    `SELECT ${columns}
+     FROM flipkart_manual_supercoin_watches
+     ${where}
+     ORDER BY eligible DESC, has_banner DESC, supercoin_percentage DESC NULLS LAST, updated_at DESC`,
+  );
+  return result.rows;
+}
+
+export async function getManualSupercoinWatch(productId: string) {
+  const result = await db.query<ManualSupercoinWatch>(
+    `SELECT ${columns}
+     FROM flipkart_manual_supercoin_watches
+     WHERE product_id = $1
+     LIMIT 1`,
+    [productId],
+  );
+  return result.rows[0] ?? null;
+}
+
+export async function updateManualSupercoinAffiliate(input: {
+  productId: string;
+  affiliateUrl: string | null;
+  affiliateProvider?: string | null;
+  affiliateStatus: 'pending' | 'ready' | 'failed';
+  affiliateError?: string | null;
+}) {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET affiliate_url = $2,
+         affiliate_provider = $3,
+         affiliate_status = $4,
+         affiliate_error = $5,
+         affiliate_last_attempted_at = now(),
+         updated_at = now()
+     WHERE product_id = $1`,
+    [
+      input.productId,
+      input.affiliateUrl,
+      input.affiliateProvider ?? (input.affiliateStatus === 'ready' ? 'extrape' : null),
+      input.affiliateStatus,
+      input.affiliateError?.slice(0, 1000) ?? null,
+    ],
+  );
+}
+
+export function buyUrlForManualSupercoinWatch(watch: Pick<ManualSupercoinWatch, 'affiliateUrl' | 'affiliateStatus' | 'productUrl' | 'sourceShortUrl'>) {
+  if (watch.affiliateStatus === 'ready' && watch.affiliateUrl) return watch.affiliateUrl;
+  return watch.productUrl || watch.sourceShortUrl || '';
+}
+
+export function manualSupercoinLocationsUrl(productId: string, baseUrl = process.env.APP_PUBLIC_BASE_URL) {
+  const origin = (baseUrl || 'http://127.0.0.1:3000').replace(/\/$/, '');
+  return `${origin}/manual-supercoins/${encodeURIComponent(productId)}/stock`;
+}
+
+export async function upsertManualSupercoinWatch(check: ManualSupercoinCheck, active = true) {
+  await db.query(
+    `INSERT INTO flipkart_manual_supercoin_watches(
+      product_id, label, source_short_url, product_url, listing_id, title, brand, image_url,
+      price, coin_amount, supercoin_percentage, banner_text, has_banner, eligible, session,
+      last_error, last_checked_at, active
+    ) VALUES (
+      $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,now(),$16
+    )
+    ON CONFLICT (product_id) DO UPDATE SET
+      label = EXCLUDED.label,
+      source_short_url = COALESCE(EXCLUDED.source_short_url, flipkart_manual_supercoin_watches.source_short_url),
+      product_url = EXCLUDED.product_url,
+      listing_id = COALESCE(EXCLUDED.listing_id, flipkart_manual_supercoin_watches.listing_id),
+      title = COALESCE(EXCLUDED.title, flipkart_manual_supercoin_watches.title),
+      brand = COALESCE(EXCLUDED.brand, flipkart_manual_supercoin_watches.brand),
+      image_url = COALESCE(EXCLUDED.image_url, flipkart_manual_supercoin_watches.image_url),
+      price = EXCLUDED.price,
+      coin_amount = EXCLUDED.coin_amount,
+      supercoin_percentage = EXCLUDED.supercoin_percentage,
+      banner_text = EXCLUDED.banner_text,
+      has_banner = EXCLUDED.has_banner,
+      eligible = EXCLUDED.eligible,
+      session = EXCLUDED.session,
+      last_error = NULL,
+      last_checked_at = now(),
+      active = EXCLUDED.active,
+      updated_at = now()`,
+    [
+      check.productId,
+      check.label,
+      check.sourceShortUrl ?? null,
+      check.productUrl,
+      check.listingId,
+      check.title,
+      check.brand,
+      check.imageUrl,
+      check.price,
+      check.coinAmount,
+      check.supercoinPercentage,
+      check.bannerText,
+      check.hasBanner,
+      check.eligible,
+      check.session,
+      active,
+    ],
+  );
+}
+
+export async function markManualSupercoinWatchError(productId: string, error: string) {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET last_error = $2, last_checked_at = now(), updated_at = now()
+     WHERE product_id = $1`,
+    [productId, error.slice(0, 1000)],
+  );
+}
+
+export async function updateManualSupercoinStock(input: {
+  productId: string;
+  inStock: boolean;
+  deliverableCount: number;
+  checked: number;
+  seller?: string | null;
+  pins?: Array<{
+    pincode: string;
+    place: string;
+    seller: string | null;
+    price: number | null;
+    delivery: string | null;
+  }>;
+  previouslyInStock?: boolean;
+  markNotified?: boolean;
+  error?: string | null;
+}) {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET in_stock = $2,
+         stock_deliverable_count = $3,
+         stock_checked = $4,
+         stock_checked_at = now(),
+         stock_error = $5,
+         seller = COALESCE($6, seller),
+         stock_pins = COALESCE($7::jsonb, stock_pins),
+         previously_in_stock = COALESCE($8, previously_in_stock),
+         last_stock_notified_at = CASE WHEN $9 THEN now() ELSE last_stock_notified_at END,
+         updated_at = now()
+     WHERE product_id = $1`,
+    [
+      input.productId,
+      input.inStock,
+      input.deliverableCount,
+      input.checked,
+      input.error?.slice(0, 1000) ?? null,
+      input.seller ?? null,
+      input.pins ? JSON.stringify(input.pins) : null,
+      input.previouslyInStock ?? null,
+      Boolean(input.markNotified),
+    ],
+  );
+}
+
+export async function deactivateManualSupercoinWatch(productId: string) {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET active = false, updated_at = now()
+     WHERE product_id = $1`,
+    [productId],
+  );
+}
+
+export async function resetManualSupercoinNotifyState() {
+  const result = await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET previously_in_stock = false,
+         last_stock_notified_at = NULL,
+         updated_at = now()
+     WHERE active`,
+  );
+  return result.rowCount ?? 0;
+}
+
+export const MANUAL_SUPERCOIN_SCAN_BREAK_MS = 30_000;
+
+export async function startManualSupercoinScanRun(productsTotal = 0) {
+  const result = await db.query<{ id: string }>(
+    `INSERT INTO flipkart_manual_supercoin_scan_runs(status, products_total, progress_label)
+     VALUES('running', $1, $2)
+     RETURNING id`,
+    [productsTotal, productsTotal > 0 ? `0 / ${productsTotal}` : 'Starting…'],
+  );
+  return result.rows[0].id;
+}
+
+export async function updateManualSupercoinScanProgress(input: {
+  id: string;
+  checked: number;
+  total: number;
+  withBanner: number;
+  eligible: number;
+  failed: number;
+  label?: string | null;
+}) {
+  const progressLabel = input.label
+    ? `${input.checked} / ${input.total} · ${input.label}`
+    : `${input.checked} / ${input.total}`;
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_scan_runs
+     SET products_checked = $2,
+         products_total = $3,
+         products_with_banner = $4,
+         products_eligible = $5,
+         products_failed = $6,
+         progress_label = $7
+     WHERE id = $1`,
+    [
+      input.id,
+      input.checked,
+      input.total,
+      input.withBanner,
+      input.eligible,
+      input.failed,
+      progressLabel.slice(0, 300),
+    ],
+  );
+}
+
+export async function finishManualSupercoinScanRun(input: {
+  id: string;
+  status: 'success' | 'failed';
+  checked: number;
+  withBanner: number;
+  eligible: number;
+  failed: number;
+  total?: number;
+  error?: string;
+}) {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_scan_runs
+     SET completed_at = now(),
+         status = $2,
+         products_checked = $3,
+         products_with_banner = $4,
+         products_eligible = $5,
+         products_failed = $6,
+         products_total = COALESCE($7, products_total),
+         progress_label = CASE WHEN $2 = 'success' THEN 'Complete' ELSE 'Failed' END,
+         error_message = $8
+     WHERE id = $1`,
+    [
+      input.id,
+      input.status,
+      input.checked,
+      input.withBanner,
+      input.eligible,
+      input.failed,
+      input.total ?? null,
+      input.error?.slice(0, 2000) ?? null,
+    ],
+  );
+}
+
+export type ManualSupercoinScanRun = {
+  id: string;
+  startedAt: string;
+  completedAt: string | null;
+  status: string;
+  productsChecked: number;
+  productsTotal: number;
+  productsWithBanner: number;
+  productsEligible: number;
+  productsFailed: number;
+  progressLabel: string | null;
+  errorMessage: string | null;
+};
+
+export function manualSupercoinNextRunAt(latest: ManualSupercoinScanRun | null) {
+  if (!latest || latest.status !== 'success' || !latest.completedAt) return null;
+  return new Date(new Date(latest.completedAt).getTime() + MANUAL_SUPERCOIN_SCAN_BREAK_MS).toISOString();
+}
+
+export function isManualSupercoinScanCoolingDown(latest: ManualSupercoinScanRun | null, now = Date.now()) {
+  const nextRunAt = manualSupercoinNextRunAt(latest);
+  return Boolean(nextRunAt && now < Date.parse(nextRunAt));
+}
+
+export async function latestManualSupercoinScanRun() {
+  const result = await db.query<ManualSupercoinScanRun>(
+    `SELECT id,
+            started_at AS "startedAt",
+            completed_at AS "completedAt",
+            status,
+            products_checked AS "productsChecked",
+            products_total AS "productsTotal",
+            products_with_banner AS "productsWithBanner",
+            products_eligible AS "productsEligible",
+            products_failed AS "productsFailed",
+            progress_label AS "progressLabel",
+            error_message AS "errorMessage"
+     FROM flipkart_manual_supercoin_scan_runs
+     ORDER BY started_at DESC
+     LIMIT 1`,
+  );
+  return result.rows[0] ?? null;
+}
+
+export async function failStaleManualSupercoinScanRuns(maxAgeMinutes = 45) {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_scan_runs
+     SET status = 'failed',
+         completed_at = now(),
+         error_message = COALESCE(error_message, 'Scan timed out or the worker exited early.')
+     WHERE status = 'running'
+       AND started_at < now() - make_interval(mins => $1::int)`,
+    [maxAgeMinutes],
+  );
+}
+
+export async function failRunningManualSupercoinScanRuns(message = 'Scan stopped.') {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_scan_runs
+     SET status = 'failed',
+         completed_at = now(),
+         error_message = $1
+     WHERE status = 'running'`,
+    [message.slice(0, 2000)],
+  );
+}
+
+export async function hasRunningManualSupercoinScan() {
+  await failStaleManualSupercoinScanRuns();
+  const latest = await latestManualSupercoinScanRun();
+  return latest?.status === 'running';
+}
