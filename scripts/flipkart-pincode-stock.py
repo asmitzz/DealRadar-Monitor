@@ -236,10 +236,49 @@ def _valid_pid(value: str | None) -> str | None:
 
 
 def _product_page_url(parsed) -> str | None:
+    """Canonical PDP URL. Keep pid/lid — Flipkart’s thin path-only HTML has no buy-box seller."""
     host = (parsed.hostname or "").lower().removeprefix("www.")
     if host != "flipkart.com" or not re.search(r"/p/itm[a-z0-9]+", parsed.path or "", re.I):
         return None
-    return f"https://www.flipkart.com{parsed.path}"
+    query = parse_qs(parsed.query)
+    pid = _valid_pid((query.get("pid") or [None])[0])
+    lid = (query.get("lid") or [None])[0]
+    if lid:
+        lid = lid.strip() or None
+    params: list[str] = []
+    if pid:
+        params.append(f"pid={pid}")
+    if lid:
+        params.append(f"lid={lid}")
+    base = f"https://www.flipkart.com{parsed.path}"
+    return f"{base}?{'&'.join(params)}" if params else base
+
+
+def product_page_url_for_seller_lock(target: dict[str, str | None]) -> str | None:
+    """URL Flipkart needs to render Fulfilled-by / yellow banner (always include pid when known)."""
+    pid = target.get("pid")
+    lid = target.get("lid")
+    raw = target.get("url")
+    if raw:
+        parsed = urlparse(str(raw))
+        query = parse_qs(parsed.query)
+        use_pid = _valid_pid(pid) or _valid_pid((query.get("pid") or [None])[0])
+        use_lid = (lid or (query.get("lid") or [None])[0] or "").strip() or None
+        params: list[str] = []
+        if use_pid:
+            params.append(f"pid={use_pid}")
+        if use_lid:
+            params.append(f"lid={use_lid}")
+        path = parsed.path or ""
+        if re.search(r"/p/itm[a-z0-9]+", path, re.I):
+            base = f"https://www.flipkart.com{path}"
+            return f"{base}?{'&'.join(params)}" if params else base
+        if use_pid:
+            return f"https://www.flipkart.com/a/p/itm{str(use_pid).lower()}?pid={use_pid}"
+        return str(raw)
+    if pid:
+        return f"https://www.flipkart.com/a/p/itm{str(pid).lower()}?pid={pid}"
+    return None
 
 
 def parse_flipkart_target(value: str) -> dict[str, str | None]:
@@ -271,17 +310,113 @@ def pid_from_product_html(html: str) -> str | None:
     return None
 
 
-def resolve_product_pid(page_url: str, timeout: float = 25) -> str:
-    request = urllib.request.Request(page_url, headers={"Accept": "text/html", "User-Agent": USER_AGENT})
+def normalize_seller_name(value: str | None) -> str:
+    return re.sub(r"\s+", "", (value or "")).casefold()
+
+
+def clean_product_page_seller(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    name = (
+        raw.replace("&amp;", "&")
+        .replace("\u00a0", " ")
+        .strip()
+    )
+    name = re.sub(r"\s+", " ", name)
+    if len(name) < 2 or len(name) > 80:
+        return None
+    if re.fullmatch(r"(see other sellers|about seller|seller|flipkart|supercoins?)", name, re.I):
+        return None
+    return name
+
+
+def read_product_page_seller(html: str) -> str | None:
+    """Buy-box / Fulfilled-by seller on the PDP — used to lock Flipkart pin hits."""
+    patterns = (
+        r"Fulfilled by\s+([^<\"\\]{2,80})",
+        r'"sellerName"\s*:\s*"([^"]+)"',
+        r'"sellerDisplayName"\s*:\s*"([^"]+)"',
+        r"Sold by\s+([^<\"\\]{2,80})",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, html, re.I)
+        seller = clean_product_page_seller(match.group(1) if match else None)
+        if seller:
+            return seller
+    return None
+
+
+SUPERCOIN_BANNER_RE = re.compile(
+    r"\d[\d,]*\s*SuperCoins?\s+cashback\s+on\s+this\s+product",
+    re.I,
+)
+
+
+def has_supercoin_banner(html: str) -> bool:
+    """True when the yellow SuperCoins cashback banner is present on the PDP."""
+    return bool(SUPERCOIN_BANNER_RE.search(html or ""))
+
+
+def flipkart_cookie_header() -> str | None:
+    cookie = (os.environ.get("FLIPKART_COOKIE") or os.environ.get("FLIPKART_COOKIE_HEADER") or "").strip()
+    return cookie or None
+
+
+def fetch_product_page_html(page_url: str, cookie: str | None = None, timeout: float = 25) -> str:
+    headers = {"Accept": "text/html", "User-Agent": USER_AGENT}
+    if cookie:
+        headers["Cookie"] = cookie
+    request = urllib.request.Request(page_url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            html = response.read().decode("utf-8", "replace")
+            return response.read().decode("utf-8", "replace")
     except (urllib.error.URLError, TimeoutError) as error:
         raise ValueError("Flipkart did not open this product link") from error
+
+
+def resolve_product_pid(page_url: str, timeout: float = 25) -> str:
+    html = fetch_product_page_html(page_url, cookie=flipkart_cookie_header(), timeout=timeout)
     pid = pid_from_product_html(html)
     if not pid:
         raise ValueError("This product link has no pid, and Flipkart did not show one on the page")
     return pid
+
+
+def apply_page_seller_to_row(
+    row: dict[str, Any],
+    page_seller: str | None,
+    *,
+    channel: str,
+) -> dict[str, Any]:
+    """Demote a deliverable pin when its seller ≠ SuperCoins buy-box seller."""
+    if not page_seller or channel != "flipkart":
+        return row
+    if row.get("status") != "deliverable":
+        return row
+    wanted = normalize_seller_name(page_seller)
+    if not wanted:
+        return row
+    got = normalize_seller_name(row.get("seller") if isinstance(row.get("seller"), str) else None)
+    if got == wanted:
+        return row
+    miss = dict(row)
+    miss["status"] = "not_deliverable"
+    miss["serviceable"] = False
+    miss["sellerMismatch"] = True
+    miss["pageSeller"] = page_seller
+    return miss
+
+
+def filter_results_by_page_seller(
+    results: list[dict[str, Any]],
+    page_seller: str | None,
+    *,
+    channel: str,
+) -> list[dict[str, Any]]:
+    """Keep Flipkart deliverable rows only when pin seller matches the PDP buy-box seller."""
+    if not page_seller or channel != "flipkart":
+        return results
+    return [apply_page_seller_to_row(row, page_seller, channel=channel) for row in results]
 
 
 # QuickCommerceMap / common spellings → keys in india-city-centroids.json
@@ -2030,8 +2165,13 @@ async def check_places_async(
     page_url: str | None = None,
     channels: tuple[str, ...] = ("flipkart", "minutes"),
     max_seconds: float | None = None,
+    page_seller: str | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Return (rows, complete). complete=False when stopped by max_seconds."""
+    """Return (rows, complete). complete=False when stopped by max_seconds.
+
+    When page_seller is set (SuperCoins-eligible Flipkart), demote mismatched
+    sellers before progress hits so deep-scan live UI matches the final report.
+    """
     if "minutes" in channels:
         places = apply_verified_coords_to_places(places)
         places = prioritize_minutes_places(places)
@@ -2136,14 +2276,19 @@ async def check_places_async(
 
         def accept(row: dict[str, Any]) -> None:
             nonlocal done, hits, errors
-            results.append(row)
+            # Seller lock during emit (deep stream) — same rule as final filter.
+            row_channel = str(row.get("channel") or "")
+            if not row_channel and channels == ("flipkart",):
+                row_channel = "flipkart"
+            locked = apply_page_seller_to_row(row, page_seller, channel=row_channel)
+            results.append(locked)
             done += 1
-            status = str(row.get("status") or "?")
+            status = str(locked.get("status") or "?")
             if status == "deliverable":
                 hits += 1
             elif status == "error":
                 errors += 1
-            _log_progress(done, total, hits, errors, started, row)
+            _log_progress(done, total, hits, errors, started, locked)
 
         # Fully parallel — metro pins are already first via prioritize_minutes_places.
         tasks = [asyncio.create_task(one(place)) for place in places]
@@ -2221,9 +2366,12 @@ def check_places(
     page_url: str | None = None,
     channels: tuple[str, ...] = ("flipkart", "minutes"),
     max_seconds: float | None = None,
+    page_seller: str | None = None,
 ) -> list[dict[str, Any]]:
     rows, _complete = asyncio.run(
-        check_places_async(pid, lid, places, workers, page_url, channels, max_seconds)
+        check_places_async(
+            pid, lid, places, workers, page_url, channels, max_seconds, page_seller=page_seller
+        )
     )
     return rows
 
@@ -2234,6 +2382,8 @@ def summary(
     meta: dict[str, Any] | None = None,
     channel: str = "both",
     complete: bool = True,
+    page_seller: str | None = None,
+    has_banner: bool | None = None,
 ) -> dict[str, Any]:
     deliverable = [row for row in results if row.get("status") == "deliverable"]
     errors = [row for row in results if row.get("status") == "error"]
@@ -2241,13 +2391,16 @@ def summary(
     phase = "complete" if channel == "both" else channel
     if not complete:
         phase = f"{phase}-partial"
+    report_seller = page_seller or sample.get("seller")
     return {
         "checkedAt": datetime.now(timezone.utc).isoformat(),
         "pid": target["pid"],
         "lid": target.get("lid"),
         "url": target.get("url"),
         "title": sample.get("title"),
-        "seller": sample.get("seller"),
+        "seller": report_seller,
+        "pageSeller": page_seller,
+        "hasBanner": has_banner,
         "price": sample.get("price"),
         "mrp": sample.get("mrp"),
         "channel": channel,
@@ -2275,7 +2428,7 @@ def summary(
                 "channel": row.get("channel"),
                 "availability": row.get("availability"),
                 "shipment": row.get("shipment"),
-                "seller": row.get("seller") or sample.get("seller"),
+                "seller": row.get("seller") or report_seller,
                 "reasons": [
                     reason for reason in (row.get("reasons") or [])
                     if isinstance(reason, str) and reason.strip()
@@ -2412,6 +2565,38 @@ def main() -> None:
     else:
         channels = ("flipkart", "minutes")
 
+    # Flipkart normal/deep: lock hits to PDP buy-box seller ONLY when SuperCoins
+    # yellow banner is present. Non-eligible → old behaviour (all sellers/locations).
+    # Path-only URLs (no ?pid=) return a thin logged-out shell — always reattach pid.
+    page_seller: str | None = None
+    has_banner: bool | None = None
+    if args.channel == "flipkart":
+        page_url = product_page_url_for_seller_lock(target)
+        if page_url:
+            try:
+                cookie = flipkart_cookie_header()
+                html = fetch_product_page_html(str(page_url), cookie=cookie)
+                has_banner = has_supercoin_banner(html)
+                seller = read_product_page_seller(html)
+                if has_banner and seller:
+                    page_seller = seller
+                    _trace(f"page seller lock: {page_seller} (SuperCoins eligible)")
+                    print(f"PDP seller: {page_seller}", file=sys.stderr, flush=True)
+                elif not has_banner:
+                    _trace(
+                        "page seller lock off: not SuperCoins eligible "
+                        f"(show all sellers; cookie={'yes' if cookie else 'no'})"
+                    )
+                else:
+                    _trace(
+                        "page seller lock skipped: banner present but no Fulfilled-by "
+                        f"(cookie={'yes' if cookie else 'no'}, url={page_url})"
+                    )
+            except Exception as error:  # noqa: BLE001 — keep scan going without seller lock
+                _trace(f"page seller fetch skipped: {error}")
+        else:
+            _trace("page seller lock skipped: no product URL/pid")
+
     async def _run() -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
         proxy = optional_proxy_url()
         gate = RateGate()
@@ -2433,11 +2618,22 @@ def main() -> None:
             page_url=target.get("url"),
             channels=channels,
             max_seconds=args.max_seconds,
+            page_seller=page_seller,
         )
         return meta_row, rows, complete
 
     meta, results, complete = asyncio.run(_run())
-    report = summary(target, results, meta, channel=args.channel, complete=complete)
+    # Idempotent if accept() already locked; keeps CLI/non-async paths safe.
+    results = filter_results_by_page_seller(results, page_seller, channel=args.channel)
+    report = summary(
+        target,
+        results,
+        meta,
+        channel=args.channel,
+        complete=complete,
+        page_seller=page_seller,
+        has_banner=has_banner,
+    )
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

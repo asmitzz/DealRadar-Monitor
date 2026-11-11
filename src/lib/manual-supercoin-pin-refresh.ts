@@ -53,16 +53,20 @@ function killChildTree(child: ChildProcess | null) {
   try { process.kill(-child.pid, 'SIGTERM'); } catch { /* not group leader */ }
 }
 
-function runNormalPincodeStock(url: string, output: string) {
+async function runNormalPincodeStock(url: string, output: string) {
+  const workers = Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
+  const cookie = await flipkartCookieHeader().catch(() => '');
+  const env = cookie
+    ? { ...process.env, FLIPKART_COOKIE: cookie }
+    : { ...process.env };
   return new Promise<void>((resolve, reject) => {
-    const workers = Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
     const child = spawn('python3', [
       SCRIPT,
       url,
       '--workers', String(workers),
       '--channel', 'flipkart',
       '--output', output,
-    ], { cwd: process.cwd() });
+    ], { cwd: process.cwd(), env });
     let stderr = '';
     let settled = false;
     const finish = (error?: Error) => {

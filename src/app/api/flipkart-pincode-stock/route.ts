@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { NextResponse } from 'next/server';
 import { killAllPincodeStockScripts, killChild } from '@/lib/flipkart-pincode-stock-process';
+import { flipkartCookieHeader } from '@/lib/manual-supercoin-watches';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -41,7 +42,22 @@ function parseChannel(value: unknown): Channel {
   return 'both';
 }
 
-function runCheck(url: string, output: string, channel: Channel, signal?: AbortSignal, deep = false) {
+async function pythonEnv(): Promise<NodeJS.ProcessEnv> {
+  // Ensure PDP seller lock can see the logged-in yellow-banner buy-box.
+  const cookie = await flipkartCookieHeader().catch(() => '');
+  return cookie
+    ? { ...process.env, FLIPKART_COOKIE: cookie }
+    : { ...process.env };
+}
+
+function runCheck(
+  url: string,
+  output: string,
+  channel: Channel,
+  signal?: AbortSignal,
+  deep = false,
+  env?: NodeJS.ProcessEnv,
+) {
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
       reject(new Error('Scan cancelled.'));
@@ -50,7 +66,7 @@ function runCheck(url: string, output: string, channel: Channel, signal?: AbortS
     // Clear orphaned scanners so this run is not starved by leftovers.
     killAllPincodeStockScripts();
     const { args, limitMs } = buildArgs(url, output, channel, deep);
-    const child = spawn('python3', args, { cwd: process.cwd() });
+    const child = spawn('python3', args, { cwd: process.cwd(), env: env ?? process.env });
     let stderr = '';
     let settled = false;
 
@@ -98,7 +114,14 @@ function runCheck(url: string, output: string, channel: Channel, signal?: AbortS
   });
 }
 
-function streamCheck(url: string, output: string, channel: Channel, signal?: AbortSignal, deep = false) {
+function streamCheck(
+  url: string,
+  output: string,
+  channel: Channel,
+  signal?: AbortSignal,
+  deep = false,
+  env?: NodeJS.ProcessEnv,
+) {
   killAllPincodeStockScripts();
   const { args, limitMs } = buildArgs(url, output, channel, deep);
   const encoder = new TextEncoder();
@@ -130,7 +153,7 @@ function streamCheck(url: string, output: string, channel: Channel, signal?: Abo
         return;
       }
 
-      const proc = spawn('python3', args, { cwd: process.cwd() });
+      const proc = spawn('python3', args, { cwd: process.cwd(), env: env ?? process.env });
       child = proc;
       const timer = setTimeout(() => {
         cleanup();
@@ -243,13 +266,14 @@ export async function POST(request: Request) {
 
   const directory = await mkdtemp(path.join(os.tmpdir(), 'fk-pin-'));
   const output = path.join(directory, 'report.json');
+  const env = await pythonEnv();
 
   if (wantStream) {
-    return streamCheck(url, output, channel, request.signal, deep);
+    return streamCheck(url, output, channel, request.signal, deep, env);
   }
 
   try {
-    await runCheck(url, output, channel, request.signal, deep);
+    await runCheck(url, output, channel, request.signal, deep, env);
     const report = JSON.parse(await readFile(output, 'utf8')) as unknown;
     return NextResponse.json(report, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {

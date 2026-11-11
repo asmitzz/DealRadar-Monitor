@@ -58,6 +58,27 @@ class FlipkartPincodeStockTests(unittest.TestCase):
         )
         self.assertEqual(target["pid"], "WATGKHHBTRGYG26M")
         self.assertEqual(target["lid"], "LSTWATGKHHBTRGYG26M5BUAWQ")
+        self.assertEqual(
+            target["url"],
+            "https://www.flipkart.com/titan-metal-mechanical-analog-watch-men/p/itm704180f082dfa"
+            "?pid=WATGKHHBTRGYG26M&lid=LSTWATGKHHBTRGYG26M5BUAWQ",
+        )
+
+    def test_seller_lock_url_keeps_pid(self):
+        target = checker.parse_flipkart_target(
+            "https://www.flipkart.com/product/p/itmwathggfddygv6tjc?pid=WATHGGFDDYGV6TJC"
+        )
+        # Path-only URL would miss Fulfilled-by; lock helper must reattach pid.
+        self.assertEqual(
+            target["url"],
+            "https://www.flipkart.com/product/p/itmwathggfddygv6tjc?pid=WATHGGFDDYGV6TJC",
+        )
+        self.assertEqual(
+            checker.product_page_url_for_seller_lock(
+                {"pid": "WATHGGFDDYGV6TJC", "lid": None, "url": "https://www.flipkart.com/product/p/itmwathggfddygv6tjc"}
+            ),
+            "https://www.flipkart.com/product/p/itmwathggfddygv6tjc?pid=WATHGGFDDYGV6TJC",
+        )
 
     def test_rejects_url_without_pid(self):
         with self.assertRaises(ValueError):
@@ -152,6 +173,64 @@ class FlipkartPincodeStockTests(unittest.TestCase):
         )
         self.assertEqual([row["pincode"] for row in report["deliverable"]], ["751001"])
         self.assertEqual(report["checked"], 2)
+
+    def test_reads_fulfilled_by_seller_from_product_html(self):
+        html = '9102 SuperCoins cashback on this product Fulfilled by Wizrob Fashion</div>'
+        self.assertEqual(checker.read_product_page_seller(html), "Wizrob Fashion")
+        self.assertIsNone(checker.read_product_page_seller("Fulfilled by See other sellers"))
+        self.assertTrue(checker.has_supercoin_banner(html))
+        self.assertFalse(checker.has_supercoin_banner("Fulfilled by Wizrob Fashion"))
+
+    def test_flipkart_channel_filters_pins_to_page_seller(self):
+        wizrob = checker.interpret_sellers_payload(sellers_payload(True), "751001", "Bhubaneswar")
+        other = dict(wizrob)
+        other["pincode"] = "560001"
+        other["place"] = "Bengaluru"
+        other["seller"] = "BappaAssociates"
+        filtered = checker.filter_results_by_page_seller(
+            [wizrob, other],
+            "Wizrob Fashion",
+            channel="flipkart",
+        )
+        report = checker.summary(
+            {"pid": "WATGKHHBTRGYG26M", "lid": None, "url": None},
+            filtered,
+            channel="flipkart",
+            page_seller="Wizrob Fashion",
+            has_banner=True,
+        )
+        self.assertEqual([row["pincode"] for row in report["deliverable"]], ["751001"])
+        self.assertEqual(report["seller"], "Wizrob Fashion")
+        self.assertEqual(report["pageSeller"], "Wizrob Fashion")
+        self.assertTrue(report["hasBanner"])
+        self.assertEqual(report["checked"], 2)
+
+    def test_no_seller_filter_when_not_supercoin_eligible(self):
+        """Non-eligible Flipkart products keep every deliverable seller (old behaviour)."""
+        wizrob = checker.interpret_sellers_payload(sellers_payload(True), "751001", "Bhubaneswar")
+        other = dict(wizrob)
+        other["pincode"] = "560001"
+        other["place"] = "Bengaluru"
+        other["seller"] = "BappaAssociates"
+        # page_seller=None mimics has_banner=False path in main().
+        filtered = checker.filter_results_by_page_seller(
+            [wizrob, other],
+            None,
+            channel="flipkart",
+        )
+        report = checker.summary(
+            {"pid": "WATGKHHBTRGYG26M", "lid": None, "url": None},
+            filtered,
+            channel="flipkart",
+            page_seller=None,
+            has_banner=False,
+        )
+        self.assertEqual(
+            sorted(row["pincode"] for row in report["deliverable"]),
+            ["560001", "751001"],
+        )
+        self.assertIsNone(report["pageSeller"])
+        self.assertFalse(report["hasBanner"])
 
     def test_product_serviceability_needs_available_and_serviceable(self):
         payload = {
