@@ -22,7 +22,7 @@ import {
   formatManualSupercoinStockTelegramMessage,
   notifyManualSupercoinStockIfConfigured,
   pinsMatchingSeller,
-  preferSellerName,
+  resolveManualSupercoinSeller,
   type ManualSupercoinPriceChange,
   type StockPin,
 } from '../src/lib/manual-supercoin-notify';
@@ -211,11 +211,12 @@ async function main() {
     try {
       const stock = await checkStock(check.productUrl);
       const allPins = stockPinsFromReport(stock);
-      const seller = preferSellerName([
-        watch.seller,
-        stock.seller,
-        ...allPins.map(pin => pin.seller),
-      ]);
+      // Prefer the yellow-banner PDP seller so pins/notify match SuperCoins, not majority pin seller.
+      const seller = resolveManualSupercoinSeller({
+        hasBanner: check.hasBanner,
+        bannerSeller: check.seller ?? watch.seller,
+        candidates: [check.seller, watch.seller, stock.seller, ...allPins.map(pin => pin.seller)],
+      });
       const matchedPins = pinsMatchingSeller(allPins, seller);
       const inStock = matchedPins.length > 0;
       const stockChecked = Number(stock.checked ?? 0);

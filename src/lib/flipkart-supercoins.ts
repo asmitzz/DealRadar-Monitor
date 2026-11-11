@@ -84,6 +84,38 @@ export function readProductImageUrl(html: string) {
   return normalizeFlipkartImageUrl(html.match(flipkartCdnImagePattern)?.[0] ?? null);
 }
 
+function cleanProductPageSeller(raw: string | null | undefined) {
+  if (!raw) return null;
+  const name = raw
+    .replace(/&amp;/gi, '&')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)))
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (name.length < 2 || name.length > 80) return null;
+  if (/^(see other sellers|about seller|seller|flipkart|supercoins?)$/i.test(name)) return null;
+  return name;
+}
+
+/**
+ * Seller shown on the PDP alongside / for the buy box (often "Fulfilled by …").
+ * Used as the SuperCoins banner seller when the yellow cashback banner is present.
+ */
+export function readProductPageSeller(html: string) {
+  const patterns = [
+    /Fulfilled by\s+([^<"\\]{2,80})/i,
+    /"sellerName"\s*:\s*"([^"]+)"/i,
+    /"sellerDisplayName"\s*:\s*"([^"]+)"/i,
+    /Sold by\s+([^<"\\]{2,80})/i,
+  ];
+  for (const pattern of patterns) {
+    const match = html.match(pattern);
+    const seller = cleanProductPageSeller(match?.[1]);
+    if (seller) return seller;
+  }
+  return null;
+}
+
 export function readProductHtmlOffer(html: string) {
   const parsed = parseSuperCoinText(html);
   const priceMatch = html.match(productPricePattern) ?? html.match(sellingPricePattern);
@@ -96,6 +128,7 @@ export function readProductHtmlOffer(html: string) {
     bannerText: banner ? banner[0] : null,
     price: priceMatch ? Number(priceMatch[1]) : null,
     imageUrl: readProductImageUrl(html),
+    seller: readProductPageSeller(html),
   };
 }
 

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   pinsMatchingSeller,
-  preferSellerName,
+  resolveManualSupercoinSeller,
   type StockPin,
 } from './manual-supercoin-notify';
 import {
@@ -145,11 +145,11 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
     try {
       const stock = await checkStock(url);
       const allPins = stockPinsFromReport(stock);
-      const seller = preferSellerName([
-        watch.seller,
-        stock.seller,
-        ...allPins.map(pin => pin.seller),
-      ]);
+      const seller = resolveManualSupercoinSeller({
+        hasBanner: watch.hasBanner,
+        bannerSeller: watch.seller,
+        candidates: [watch.seller, stock.seller, ...allPins.map(pin => pin.seller)],
+      });
       const matchedPins = pinsMatchingSeller(allPins, seller);
       const inStock = matchedPins.length > 0;
       const checked = Number(stock.checked ?? 0);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deriveSuperCoinPercentage, findSuperCoinEvidence, normalizeFlipkartProductUrl, parseSuperCoinText, readProductHtmlOffer } from '../src/lib/flipkart-supercoins';
+import { deriveSuperCoinPercentage, findSuperCoinEvidence, normalizeFlipkartProductUrl, parseSuperCoinText, readProductHtmlOffer, readProductPageSeller } from '../src/lib/flipkart-supercoins';
 
 test('parses verified SuperCoins cashback banner text', () => {
   assert.deepEqual(parseSuperCoinText('4365 SuperCoins cashback on this product'), { coinAmount: 4365, explicitPercentage: null });
@@ -26,6 +26,7 @@ test('reads the SuperCoins banner and price from logged-in product HTML', () => 
     bannerText: '2567 SuperCoins cashback on this product',
     price: 2592,
     imageUrl: 'https://rukminim1.flixcart.com/image/300/300/watch.jpeg',
+    seller: null,
   });
   assert.equal(readProductHtmlOffer('<html>{"isLoggedIn":false}</html>').session, 'out');
   assert.equal(readProductHtmlOffer('<html>blocked page</html>').session, 'unknown');
@@ -35,6 +36,16 @@ test('reads the SuperCoins banner and price from logged-in product HTML', () => 
   assert.equal(sellingOffer.price, 7796);
   assert.equal(sellingOffer.bannerText, '7719 SuperCoins cashback on this product');
   assert.equal(sellingOffer.imageUrl, null);
+  assert.equal(sellingOffer.seller, null);
+});
+
+test('reads Fulfilled by seller from product HTML for banner-seller locking', () => {
+  assert.equal(
+    readProductPageSeller('9102 SuperCoins cashback on this product Fulfilled by Wizrob Fashion</div>'),
+    'Wizrob Fashion',
+  );
+  assert.equal(readProductPageSeller('"sellerName":"BappaAssociates"'), 'BappaAssociates');
+  assert.equal(readProductPageSeller('Fulfilled by See other sellers'), null);
 });
 
 test('normalizes a product URL without retaining affiliate tracking', () => {

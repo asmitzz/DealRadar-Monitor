@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   detectManualSupercoinPriceChange,
   formatManualSupercoinStockTelegramMessage,
+  preferSellerName,
+  resolveManualSupercoinSeller,
 } from '../src/lib/manual-supercoin-notify';
 
 test('detects price increased and decreased', () => {
@@ -45,4 +47,23 @@ test('formats price-change Telegram headers in English', () => {
   });
   assert.match(decreased, /<b>Price decreased<\/b>/);
   assert.match(decreased, /Price: ₹8,299 → ₹7,999/);
+});
+
+test('locks pin seller to yellow-banner PDP seller when present', () => {
+  assert.equal(
+    resolveManualSupercoinSeller({
+      hasBanner: true,
+      bannerSeller: 'Wizrob Fashion',
+      candidates: ['Wizrob Fashion', 'BappaAssociates', 'BappaAssociates', 'BappaAssociates'],
+    }),
+    'Wizrob Fashion',
+  );
+  assert.equal(
+    resolveManualSupercoinSeller({
+      hasBanner: false,
+      bannerSeller: 'Wizrob Fashion',
+      candidates: ['Wizrob Fashion', 'BappaAssociates', 'BappaAssociates', 'BappaAssociates'],
+    }),
+    preferSellerName(['Wizrob Fashion', 'BappaAssociates', 'BappaAssociates', 'BappaAssociates']),
+  );
 });

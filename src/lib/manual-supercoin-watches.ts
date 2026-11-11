@@ -69,6 +69,8 @@ export type ManualSupercoinCheck = {
   hasBanner: boolean;
   eligible: boolean;
   session: string | null;
+  /** Seller shown on the PDP with the yellow SuperCoins banner (when present). */
+  seller: string | null;
   error?: string;
 };
 
@@ -310,6 +312,8 @@ export async function checkManualSupercoinUrl(input: {
       percentage,
     }),
     session: offer.session,
+    // Lock to the buy-box / "Fulfilled by" seller when the yellow banner is on the page.
+    seller: hasBanner ? (offer.seller ?? null) : null,
   };
 }
 
@@ -439,10 +443,10 @@ export async function upsertManualSupercoinWatch(check: ManualSupercoinCheck, ac
   await db.query(
     `INSERT INTO flipkart_manual_supercoin_watches(
       product_id, label, source_short_url, product_url, listing_id, title, brand, image_url,
-      price, coin_amount, supercoin_percentage, banner_text, has_banner, eligible, session,
+      price, coin_amount, supercoin_percentage, banner_text, has_banner, eligible, session, seller,
       last_error, last_checked_at, active
     ) VALUES (
-      $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,now(),$16
+      $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NULL,now(),$17
     )
     ON CONFLICT (product_id) DO UPDATE SET
       label = EXCLUDED.label,
@@ -459,6 +463,10 @@ export async function upsertManualSupercoinWatch(check: ManualSupercoinCheck, ac
       has_banner = EXCLUDED.has_banner,
       eligible = EXCLUDED.eligible,
       session = EXCLUDED.session,
+      seller = CASE
+        WHEN EXCLUDED.has_banner AND EXCLUDED.seller IS NOT NULL THEN EXCLUDED.seller
+        ELSE flipkart_manual_supercoin_watches.seller
+      END,
       last_error = NULL,
       last_checked_at = now(),
       active = EXCLUDED.active,
@@ -479,6 +487,7 @@ export async function upsertManualSupercoinWatch(check: ManualSupercoinCheck, ac
       check.hasBanner,
       check.eligible,
       check.session,
+      check.seller,
       active,
     ],
   );

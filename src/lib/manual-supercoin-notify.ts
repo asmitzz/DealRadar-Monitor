@@ -36,6 +36,17 @@ export function preferSellerName(candidates: Array<string | null | undefined>) {
   return [...counts.values()].sort((left, right) => right.count - left.count || left.raw.localeCompare(right.raw))[0]?.raw ?? null;
 }
 
+/** When the yellow SuperCoins banner is present, lock pin matching to that PDP seller. */
+export function resolveManualSupercoinSeller(input: {
+  hasBanner?: boolean | null;
+  bannerSeller?: string | null;
+  candidates?: Array<string | null | undefined>;
+}) {
+  const bannerSeller = input.bannerSeller?.trim() || null;
+  if (input.hasBanner && bannerSeller) return bannerSeller;
+  return preferSellerName(input.candidates ?? []);
+}
+
 export function pinsMatchingSeller(pins: StockPin[], seller: string | null | undefined) {
   const expected = normalizeSellerName(seller);
   if (!expected) return [];
