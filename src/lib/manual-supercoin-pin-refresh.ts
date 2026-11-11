@@ -8,8 +8,11 @@ import {
   type StockPin,
 } from './manual-supercoin-notify';
 import {
+  checkManualSupercoinUrl,
+  flipkartCookieHeader,
   getManualSupercoinWatch,
   updateManualSupercoinStock,
+  upsertManualSupercoinWatch,
 } from './manual-supercoin-watches';
 
 const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
@@ -125,7 +128,8 @@ export type ManualSupercoinPinRefreshResult =
 
 /**
  * Same city-pin Flipkart stock pass the Manual SuperCoins scan uses.
- * Updates stored pins/inStock without touching notify/restock flags.
+ * Re-reads the yellow-banner PDP seller first (do not trust a stale DB seller),
+ * then keeps only matching pins. Does not fire channel restock notifies.
  */
 export async function refreshManualSupercoinPins(productId: string): Promise<ManualSupercoinPinRefreshResult> {
   if (refreshing.has(productId)) {
@@ -143,12 +147,32 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
     }
 
     try {
+      // Fresh PDP seller — View locations used to lock onto a stale stock seller
+      // (e.g. BappaAssociates) while the yellow banner was Fulfilled by Wizrob.
+      let hasBanner = watch.hasBanner;
+      let bannerSeller = watch.seller;
+      try {
+        const cookie = await flipkartCookieHeader();
+        const check = await checkManualSupercoinUrl({
+          label: watch.label,
+          sourceShortUrl: watch.sourceShortUrl,
+          url: watch.productUrl || watch.sourceShortUrl || '',
+          fallbackUrl: watch.sourceShortUrl && watch.productUrl ? watch.sourceShortUrl : null,
+          cookie,
+        });
+        hasBanner = check.hasBanner;
+        bannerSeller = check.seller ?? watch.seller;
+        await upsertManualSupercoinWatch(check, true);
+      } catch {
+        // Keep stored banner/seller if the PDP re-check fails; still refresh pins.
+      }
+
       const stock = await checkStock(url);
       const allPins = stockPinsFromReport(stock);
       const seller = resolveManualSupercoinSeller({
-        hasBanner: watch.hasBanner,
-        bannerSeller: watch.seller,
-        candidates: [watch.seller, stock.seller, ...allPins.map(pin => pin.seller)],
+        hasBanner,
+        bannerSeller,
+        candidates: [bannerSeller, watch.seller, stock.seller, ...allPins.map(pin => pin.seller)],
       });
       const matchedPins = pinsMatchingSeller(allPins, seller);
       const inStock = matchedPins.length > 0;
