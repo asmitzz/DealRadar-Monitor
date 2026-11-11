@@ -14,9 +14,14 @@ import {
   recordBlinkDealSuccess,
   tryBlinkDealLock,
 } from '@/lib/blinkdeal-repository';
-import { prepareBlinkDealNotification } from '@/lib/blinkdeal-notification';
+import {
+  buildBlinkDealExpiredMessage,
+  prepareBlinkDealNotification,
+} from '@/lib/blinkdeal-notification';
 
-const BLINKDEAL_CODES = ['BLINKDEAL6', 'BLINKDEAL8'] as const;
+type PendingNtfyAlert = { message: string; title: string; tags: string };
+
+const BLINKDEAL_CODES = ['BLINKDEAL6', 'BLINKDEAL8', 'BLINKDEAL60'] as const;
 
 
 const NTFY_TOPIC =
@@ -288,7 +293,13 @@ async function fetchCartCoupons(
 async function main() {
   const env = getEnv();
 
-  const lockClient = await db.connect();
+  let lockClient = await db.connect();
+  // Keep the lock session alive across Neon idle disconnects.
+  lockClient.on('error', (error) => {
+    log('blinkdeal_lock_client_error', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 
   if (!(await tryBlinkDealLock(lockClient))) {
     console.error(
@@ -311,7 +322,7 @@ async function main() {
   let failures = 0;
 
   // Keep a pending activation alert until ntfy successfully accepts it.
-  let pendingNtfyAlert: string | null = null;
+  let pendingNtfyAlerts: PendingNtfyAlert[] = [];
 
   while (!stopRequested) {
     const started = Date.now();
@@ -320,8 +331,25 @@ async function main() {
     let stage = 'heartbeat';
 
     try {
-      // 1. Maintain worker lock
-      await heartbeat(lockClient);
+      // 1. Maintain worker lock (reconnect if Neon dropped the idle session).
+      try {
+        await heartbeat(lockClient);
+      } catch (heartbeatError) {
+        log('blinkdeal_lock_reconnect', {
+          error: heartbeatError instanceof Error ? heartbeatError.message : String(heartbeatError),
+        });
+        try { lockClient.release(); } catch { /* already closed */ }
+        lockClient = await db.connect();
+        lockClient.on('error', (error) => {
+          log('blinkdeal_lock_client_error', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+        if (!(await tryBlinkDealLock(lockClient))) {
+          throw new Error('Could not re-acquire BLINKDEAL advisory lock after reconnect.');
+        }
+        await heartbeat(lockClient);
+      }
 
       // 2. Fetch Myntra gold catalogue
       stage = 'public_page_fetch';
@@ -366,7 +394,7 @@ async function main() {
 
       const durationMs = Date.now() - started;
 
-      const transition = await recordBlinkDealSuccess(
+      const { transition, previous } = await recordBlinkDealSuccess(
         snapshot,
         durationMs,
       );
@@ -377,49 +405,65 @@ async function main() {
         ? env.BLINKDEAL_ACTIVE_POLL_INTERVAL_MS
         : env.BLINKDEAL_POLL_INTERVAL_MS;
 
-      // 7. Identify actual BlinkDeal coupon codes
-      const detectedCodes = snapshot.couponCodes
-        .map((code) => code.toUpperCase())
-        .filter((code) =>
-          (BLINKDEAL_CODES as readonly string[]).includes(code),
-        );
+      // 7. Any ≥2% gold coupon code from catalogue/cart (not only BLINKDEAL*).
+      const detectedCodes = snapshot.couponCodes.map((code) => code.toUpperCase());
 
-      // 8. Queue notification only on a new active transition.
-      // Assumes recordBlinkDealSuccess returns null when unchanged.
-      const activationDetected =
-        Boolean(transition) &&
-        snapshot.active &&
-        detectedCodes.length > 0;
-
-      if (activationDetected) {
+      // 8. Live ping on activate, Current best on activate/change, ended on expire.
+      if (transition === 'expired') {
+        const liveMs = previous.lastActivationAt
+          ? Math.max(0, Date.now() - new Date(previous.lastActivationAt).getTime())
+          : null;
+        pendingNtfyAlerts.push({
+          message: buildBlinkDealExpiredMessage(
+            previous.couponCodes.map((code) => code.toUpperCase()),
+            liveMs,
+          ),
+          title: 'Myntra gold coupon ended',
+          tags: 'red_circle',
+        });
+        log('blinkdeal_expired', {
+          codes: previous.couponCodes,
+          liveDurationMs: liveMs,
+        });
+      } else if ((transition === 'activated' || transition === 'changed') && detectedCodes.length > 0) {
         const notification = await prepareBlinkDealNotification(
           detectedCodes,
           snapshot.products,
         );
-        pendingNtfyAlert = notification.message;
+        pendingNtfyAlerts.push({
+          message: notification.message,
+          title: transition === 'activated'
+            ? 'Myntra gold coupon is LIVE!'
+            : 'Myntra gold Current best',
+          tags: 'rotating_light,moneybag',
+        });
 
         log('blinkdeal_activation_detected', {
           codes: detectedCodes,
+          transition,
           eligibleProducts: snapshot.products.length,
           rankedDeals: notification.deals.length,
-          affiliateLinksGenerated: notification.deals.filter((deal) => deal.affiliateConverted).length,
-          affiliateFailures: notification.deals
-            .filter((deal) => !deal.affiliateConverted)
-            .map((deal) => ({ productId: deal.product.productId, error: deal.affiliateError })),
+          skuCount: notification.skuCount,
+          spotRatePerGram: notification.spotRatePerGram,
         });
       }
 
-      // 9. Deliver pending notification.
+      // 9. Deliver pending notifications.
       // Notification errors must never stop the monitoring worker.
       let notificationStatus = 'not_triggered';
 
-      if (pendingNtfyAlert) {
+      if (pendingNtfyAlerts.length) {
         notificationStatus = 'pending';
 
         try {
-          await sendNtfyNotification(pendingNtfyAlert);
-
-          pendingNtfyAlert = null;
+          while (pendingNtfyAlerts.length) {
+            const alert = pendingNtfyAlerts[0];
+            await sendNtfyNotification(alert.message, {
+              title: alert.title,
+              tags: alert.tags,
+            });
+            pendingNtfyAlerts.shift();
+          }
           notificationStatus = 'sent';
 
           log('ntfy_notification_sent', {
@@ -549,12 +593,25 @@ async function main() {
     }
 
     if (stopRequested) break;
-    await sleep(interval);
+    // Keep the Neon lock session warm during long idle polls.
+    let remaining = interval;
+    while (!stopRequested && remaining > 0) {
+      const slice = Math.min(15_000, remaining);
+      await sleep(slice);
+      remaining -= slice;
+      if (remaining > 0 && !stopRequested) {
+        try {
+          await lockClient.query('SELECT 1');
+        } catch {
+          break;
+        }
+      }
+    }
   }
 
   log('blinkdeal_worker_stopped', { reason: stopRequested ? 'signal' : 'failures' });
 
-  lockClient.release();
+  try { lockClient.release(); } catch { /* closed */ }
   await db.end();
 }
 

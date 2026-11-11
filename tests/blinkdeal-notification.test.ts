@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { BlinkDealProduct } from '../src/lib/blinkdeal';
 import {
+  buildBlinkDealExpiredMessage,
   buildBlinkDealNotificationMessage,
+  buildBlinkDealRateLine,
+  formatLiveDuration,
   prepareBlinkDealNotification,
   rankBlinkDealGoldProducts,
 } from '../src/lib/blinkdeal-notification';
@@ -14,55 +17,104 @@ function product(overrides: Partial<BlinkDealProduct> = {}): BlinkDealProduct {
     brand: 'BHIMA',
     productUrl: 'https://www.myntra.com/gold/1',
     imageUrl: null,
-    weightGrams: 1,
+    weightGrams: 5,
     purityFineness: 0.999,
     purityLabel: '999',
-    sellingPrice: 15_000,
-    couponPrice: 14_100,
-    couponCode: 'BLINKDEAL6',
-    couponDiscount: 900,
+    sellingPrice: 75_000,
+    couponPrice: 70_970,
+    couponCode: 'BLINKDEAL60',
+    couponDiscount: 4_030,
     couponPercent: 6,
     available: true,
-    inventoryCount: 1,
-    effectivePricePerFineGram: 14_114.11,
+    inventoryCount: 10,
+    effectivePricePerFineGram: 14_194,
     ...overrides,
   };
 }
 
-test('ranks only available verified 24K and 22K products by fine-gold price', () => {
+test('ranks in-stock 24K by ₹/g and prefers Kalyan/Malabar on near ties', () => {
   const ranked = rankBlinkDealGoldProducts([
-    product({ productId: 1, effectivePricePerFineGram: 14_100 }),
-    product({ productId: 2, purityFineness: 0.916, purityLabel: '916', effectivePricePerFineGram: 13_900 }),
-    product({ productId: 3, purityFineness: 0.75, purityLabel: '18K', effectivePricePerFineGram: 12_000 }),
-    product({ productId: 4, available: false, effectivePricePerFineGram: 10_000 }),
-    product({ productId: 5, purityFineness: null, purityLabel: null, effectivePricePerFineGram: null }),
-  ]);
-  assert.deepEqual(ranked.map((item) => item.productId), [2, 1]);
+    product({ productId: 1, brand: 'Other Brand', effectivePricePerFineGram: 14_200 }),
+    product({
+      productId: 2,
+      brand: 'Kalyan Jewellers',
+      productName: 'Kalyan Jewellers 24KT 999 Purity Lotus Gold Bar Coin - 5 g',
+      effectivePricePerFineGram: 14_210,
+    }),
+    product({
+      productId: 3,
+      brand: 'Malabar Gold & Diamonds',
+      productName: 'Malabar Gold & Diamonds 24KT 999 Purity Laxmi Gold Coin - 5 g',
+      effectivePricePerFineGram: 14_329,
+      couponPrice: 71_645,
+    }),
+    product({ productId: 4, purityFineness: 0.916, purityLabel: '916', effectivePricePerFineGram: 13_000 }),
+    product({ productId: 5, available: false, effectivePricePerFineGram: 10_000 }),
+  ], 3);
+
+  assert.deepEqual(ranked.map((item) => item.productId), [2, 1, 3]);
 });
 
-test('notification includes ranked deal facts and verified coupon percentage', () => {
-  const item = product();
+test('notification matches expected BlinkDeal format with direct product links', () => {
+  const item = product({
+    productId: 31416960,
+    brand: 'Kalyan Jewellers',
+    productName: 'Kalyan Jewellers 24KT 999 Purity Lotus Gold Bar Coin - 5 g',
+  });
   const message = buildBlinkDealNotificationMessage(
-    ['BLINKDEAL6'],
+    ['BLINKDEAL60'],
     [item],
-    [{ product: item, link: 'https://extrape.example/deal', affiliateConverted: true, affiliateError: null }],
-    new Date('2026-11-05T10:00:00Z'),
+    [{ product: item, link: 'https://www.myntra.com/31416960', affiliateConverted: false, affiliateError: null }],
+    {
+      spotRate: { ratePerGram: null, sourceOk: false, error: 'could not be read' },
+      skuCount: 15,
+    },
   );
-  assert.match(message, /BLINKDEAL6 @ 6% IS LIVE/);
-  assert.match(message, /24K · 999/);
-  assert.match(message, /Coupon price: ₹14,100/);
-  assert.match(message, /https:\/\/extrape\.example\/deal/);
-  assert.doesNotMatch(message, /market|below|above/i);
+
+  assert.match(message, /🟢 24K gold rate today: not available right now \(goodreturns\.in could not be read\)/);
+  assert.match(message, /BLINKDEAL60 \(6% off\): 15 SKUs carry it\. Best in-stock 24K picks/);
+  assert.match(message, /1\. Kalyan Jewellers 24KT 999 Purity Lotus Gold Bar Coin - 5 g/);
+  assert.match(message, /Rs 70,970 for 5 g = Rs 14,194\/g, 10 left/);
+  assert.match(message, /https:\/\/www\.myntra\.com\/31416960/);
+  assert.doesNotMatch(message, /affiliate|extrape|fine gm|Detected at|Current best/i);
 });
 
-test('affiliate conversion failure falls back to the verified product URL', async () => {
-  const item = product();
+test('prepareBlinkDealNotification lists cheapest 24K picks without spot filter', async () => {
+  const cheap = product({ productId: 42, effectivePricePerFineGram: 14_000 });
+  const expensive = product({ productId: 43, effectivePricePerFineGram: 14_900 });
   const prepared = await prepareBlinkDealNotification(
-    ['BLINKDEAL6'],
-    [item],
-    async () => { throw new Error('session expired'); },
+    ['BLINKDEAL60'],
+    [cheap, expensive],
+    {
+      fetchSpotRate: async () => ({
+        ratePerGram: null,
+        sourceOk: false,
+        error: 'goodreturns.in could not be read',
+      }),
+    },
   );
-  assert.equal(prepared.deals[0].affiliateConverted, false);
-  assert.equal(prepared.deals[0].affiliateError, 'session expired');
-  assert.match(prepared.message, new RegExp(item.productUrl));
+  assert.equal(prepared.deals.length, 2);
+  assert.equal(prepared.deals[0].product.productId, 42);
+  assert.equal(prepared.deals[0].link, 'https://www.myntra.com/42');
+  assert.equal(prepared.message, prepared.liveMessage);
+  assert.match(prepared.message, /goodreturns\.in could not be read/);
+});
+
+test('rate line formats available and missing goodreturns values', () => {
+  assert.equal(
+    buildBlinkDealRateLine({ ratePerGram: 14_650, sourceOk: true, error: null }),
+    '🟢 24K gold rate today: Rs 14,650/g (goodreturns.in)',
+  );
+  assert.equal(
+    buildBlinkDealRateLine({ ratePerGram: null, sourceOk: false, error: 'x' }),
+    '🟢 24K gold rate today: not available right now (goodreturns.in could not be read)',
+  );
+});
+
+test('expired message includes live duration on a second line', () => {
+  assert.equal(formatLiveDuration(233_000), '3m 53s');
+  assert.equal(
+    buildBlinkDealExpiredMessage(['BLINKDEAL60'], 233_000),
+    '🔴 BLINKDEAL60 has ended now.\nIt was live for about 3m 53s.',
+  );
 });

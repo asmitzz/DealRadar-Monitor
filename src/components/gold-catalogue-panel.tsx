@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, BadgeIndianRupee, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { ArrowUpRight, BadgeIndianRupee, RefreshCw, ShieldCheck, Ticket, X } from 'lucide-react';
 import BlinkDealPanel from '@/components/blinkdeal-panel';
 import { shouldSkipExtraPe } from '@/lib/affiliate-platforms';
 import {
@@ -11,6 +11,7 @@ import {
   filterAndSortItems,
   isIndependentLane,
   itemMatchesLane,
+  type GoldCatalogueCoupon,
   type GoldCatalogueItem,
   type GoldCatalogueLane,
   type GoldCatalogueLaneName,
@@ -122,19 +123,49 @@ function laneChip(lane: GoldCatalogueLane | undefined, now: number, needsRestart
   return 'Idle';
 }
 
+function CouponModal({ coupon, onClose }: { coupon: GoldCatalogueCoupon; onClose: () => void }) {
+  const endsLabel = coupon.endsAt
+    ? (() => {
+      const ms = coupon.endsAt - Date.now();
+      if (ms <= 0) return 'Ended';
+      const hours = Math.max(1, Math.round(ms / 3_600_000));
+      return hours < 48 ? `Ends in ${hours}h` : `Ends ${new Date(coupon.endsAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}`;
+    })()
+    : null;
+  return <div className="gc-coupon-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="gc-coupon-modal" role="dialog" aria-modal="true" aria-label="Coupon details">
+      <header>
+        <span className="gc-coupon-icon"><Ticket size={18}/></span>
+        <button className="icon-btn" type="button" aria-label="Close coupon details" onClick={onClose}><X size={16}/></button>
+      </header>
+      <h3>Coupon {money(coupon.saving)} off</h3>
+      {coupon.label && <p className="gc-coupon-label">{coupon.label}</p>}
+      <div className="gc-coupon-code-pill">Use code <b>{coupon.code}</b> at checkout</div>
+      {coupon.note && <p className="gc-coupon-note">{coupon.note}</p>}
+      {endsLabel && <p className="gc-coupon-ends">{endsLabel}</p>}
+      <div className="gc-coupon-warn"><b>Check before buying:</b> Verify that this coupon is available for your account and applied at checkout.</div>
+      <small>The price shown already includes this coupon.</small>
+    </div>
+  </div>;
+}
+
 function Card({
   item,
   threshold,
   convertingId,
   affiliateError,
   onBuy,
+  onOpenCoupon,
 }: {
   item: GoldCatalogueItem;
   threshold: number;
   convertingId: string | null;
   affiliateError?: string;
   onBuy: (item: GoldCatalogueItem) => void;
+  onOpenCoupon: (coupon: GoldCatalogueCoupon) => void;
 }) {
+  const coupon = item.coupon;
+  const payable = item.payablePrice ?? coupon?.price ?? item.price;
   const rate = item.ratePerGram;
   const discountPct = item.discountPct ?? (item.mrp != null && item.price != null && item.mrp > item.price
     ? ((item.mrp - item.price) / item.mrp) * 100
@@ -166,10 +197,23 @@ function Card({
         {Math.abs(vsThreshold).toFixed(1)}% {vsThreshold <= 0 ? 'below' : 'above'} threshold
       </div>}
       <dl className="gold-price-breakdown">
-        <div><dt>Product price</dt><dd>{money(item.price)}</dd></div>
+        <div>
+          <dt>Price</dt>
+          <dd className={coupon && payable != null && item.price != null && payable < item.price ? 'strike' : undefined}>{money(item.price)}</dd>
+        </div>
         {item.mrp != null && item.price != null && item.mrp > item.price && <div><dt>MRP</dt><dd className="strike">{money(item.mrp)}</dd></div>}
+        {coupon && coupon.saving > 0 && <div className="coupon">
+          <dt>
+            <button type="button" className="gc-coupon-link" onClick={() => onOpenCoupon(coupon)}>
+              <Ticket size={12}/>Coupon
+            </button>
+          </dt>
+          <dd>−{money(coupon.saving)}</dd>
+        </div>}
+        {coupon && coupon.fee > 0 && <div className="fee"><dt>Fee</dt><dd>+{money(coupon.fee)}</dd></div>}
       </dl>
-      <div className="gold-pay"><span>Effective price</span><strong>{money(item.price)}</strong></div>
+      <div className="gold-pay"><span>You pay</span><strong>{money(payable)}</strong></div>
+      {coupon?.code && <div className="gold-coupon-code">Use code <b>{coupon.code}</b> at checkout.</div>}
       <small className="gold-asof">Price as of {item.observedAt ? new Date(item.observedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'not checked yet'}</small>
     </div>
     <footer>
@@ -200,6 +244,7 @@ export default function GoldCataloguePanel() {
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [affiliateErrors, setAffiliateErrors] = useState<Record<string, string>>({});
   const [convertedLinks, setConvertedLinks] = useState<Record<string, string>>({});
+  const [couponModal, setCouponModal] = useState<GoldCatalogueCoupon | null>(null);
   const lanes = data.live?.lanes ?? data.lanes;
   const activeLane = lanes?.[tab];
 
@@ -513,6 +558,7 @@ export default function GoldCataloguePanel() {
               convertingId={convertingId}
               affiliateError={affiliateErrors[item.id]}
               onBuy={buy}
+              onOpenCoupon={setCouponModal}
             />
           ))}</div>
           : !loading && <div className="fk-watch-empty"><BadgeIndianRupee size={28}/><b>No products in this tab</b><p>Scan to refresh {activeTabMeta.label.toLowerCase()} listings, or clear filters.</p></div>}
@@ -546,10 +592,12 @@ export default function GoldCataloguePanel() {
               convertingId={convertingId}
               affiliateError={affiliateErrors[item.id]}
               onBuy={buy}
+              onOpenCoupon={setCouponModal}
             />
           ))}
         </div>}
       </aside>
     </>}
+    {couponModal && <CouponModal coupon={couponModal} onClose={() => setCouponModal(null)}/>}
   </section>;
 }

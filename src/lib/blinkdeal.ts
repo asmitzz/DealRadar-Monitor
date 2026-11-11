@@ -20,8 +20,22 @@ export type BlinkDealProduct = {
 };
 export type BlinkDealSnapshot = { active: boolean; couponCodes: string[]; products: BlinkDealProduct[]; signature: string };
 
+/** Any Myntra gold listing coupon at or above this discount is alert-worthy (not only BLINKDEAL*). */
+export const MIN_GOLD_COUPON_PERCENT = 2;
+
+/** Flat / new-account coupons that look like % off on cheap SKUs but are not gold deals. */
+export const EXCLUDED_GOLD_COUPON_CODES = new Set([
+  'MYNTRA300',
+]);
+
 type CouponFact = { code: string; percent: number | null };
-const blinkDealCode = (value: unknown) => typeof value === 'string' && /^BLINKDEAL\d*$/i.test(value.trim());
+export const isBlinkDealCode = (value: unknown) => typeof value === 'string' && /^BLINKDEAL\d*$/i.test(value.trim());
+export function isExcludedGoldCouponCode(value: unknown) {
+  return typeof value === 'string' && EXCLUDED_GOLD_COUPON_CODES.has(value.trim().toUpperCase());
+}
+export function isQualifyingGoldCouponPercent(percent: number | null | undefined) {
+  return percent != null && Number.isFinite(percent) && percent >= MIN_GOLD_COUPON_PERCENT;
+}
 function snapshotSignature(facts: CouponFact[]) {
   const normalized = facts.map(fact => [fact.code, fact.percent]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
@@ -61,13 +75,15 @@ export function parseBlinkDealHtml(html: string): BlinkDealSnapshot {
     const parsed = productSchema.safeParse(raw); if (!parsed.success) return [];
     const item = parsed.data; const code = item.couponData?.couponDescription?.couponCode?.trim().toUpperCase();
     const couponPrice = item.couponData?.couponDescription?.bestPrice;
-    if (!code || !/^BLINKDEAL\d*$/i.test(code) || typeof couponPrice !== 'number' || couponPrice <= 0) return [];
+    if (!code || isExcludedGoldCouponCode(code) || typeof couponPrice !== 'number' || couponPrice <= 0 || item.price <= 0) return [];
+    const couponPercent = money(((item.price - couponPrice) / item.price) * 100);
+    if (!isQualifyingGoldCouponPercent(couponPercent)) return [];
     const name = item.productName ?? item.product ?? item.additionalInfo ?? `Myntra product ${item.productId}`;
     const evidence = `${name} ${item.additionalInfo ?? ''}`; const weight = weightFrom(evidence); const purity = purityFrom(evidence);
     const inventories = item.inventoryInfo ?? []; const available = inventories.length ? inventories.some(value => value.available === true && (value.inventory ?? 1) > 0) : null;
     const inventoryCount = inventories.some(value => typeof value.inventory === 'number') ? inventories.reduce((sum, value) => sum + (value.inventory ?? 0), 0) : null;
     const fineGrams = weight && purity.fineness ? weight * purity.fineness : null;
-    return [{ productId: item.productId, productName: name, brand: item.brand ?? null, productUrl: new URL(item.landingPageUrl, 'https://www.myntra.com/').toString(), imageUrl: item.searchImage?.replace(/^http:/, 'https:') ?? null, weightGrams: weight, purityFineness: purity.fineness, purityLabel: purity.label, sellingPrice: item.price, couponPrice, couponCode: code, couponDiscount: item.couponData?.couponDiscount ?? money(item.price - couponPrice), couponPercent: item.price > 0 ? money(((item.price - couponPrice) / item.price) * 100) : null, available, inventoryCount, effectivePricePerFineGram: fineGrams ? money(couponPrice / fineGrams) : null } satisfies BlinkDealProduct];
+    return [{ productId: item.productId, productName: name, brand: item.brand ?? null, productUrl: new URL(item.landingPageUrl, 'https://www.myntra.com/').toString(), imageUrl: item.searchImage?.replace(/^http:/, 'https:') ?? null, weightGrams: weight, purityFineness: purity.fineness, purityLabel: purity.label, sellingPrice: item.price, couponPrice, couponCode: code, couponDiscount: item.couponData?.couponDiscount ?? money(item.price - couponPrice), couponPercent, available, inventoryCount, effectivePricePerFineGram: fineGrams ? money(couponPrice / fineGrams) : null } satisfies BlinkDealProduct];
   }).sort((a, b) => (a.effectivePricePerFineGram ?? Number.MAX_VALUE) - (b.effectivePricePerFineGram ?? Number.MAX_VALUE));
   const couponCodes = [...new Set(products.map(product => product.couponCode))].sort();
   const facts = couponCodes.map(code => {
@@ -97,19 +113,33 @@ export function parseBlinkDealCartResponse(input: unknown): BlinkDealSnapshot {
     coupons: z.array(cartCouponSchema).optional().default([]),
     potentialCoupons: z.array(cartCouponSchema).optional().default([]),
   }).passthrough().parse(input);
-  const applicable = [...payload.applicableCoupons, ...payload.coupons.filter(coupon => coupon.status && !/ERROR|DISABLED|EXPIRED|INVALID/i.test(coupon.status))]
-    .filter(coupon => blinkDealCode(coupon.code));
+  const applicable = [...payload.applicableCoupons, ...payload.coupons.filter(coupon => coupon.status && !/ERROR|DISABLED|EXPIRED|INVALID/i.test(coupon.status))];
   const facts = [...new Map(applicable.map(coupon => {
     const code = coupon.code.trim().toUpperCase();
-    return [code, { code, percent: couponPercent(coupon) }];
-  })).values()].sort((a, b) => a.code.localeCompare(b.code));
+    const percent = couponPercent(coupon);
+    return [code, { code, percent }];
+  })).values()]
+    .filter(fact => !isExcludedGoldCouponCode(fact.code))
+    .filter(fact => isQualifyingGoldCouponPercent(fact.percent) || isBlinkDealCode(fact.code))
+    .sort((a, b) => a.code.localeCompare(b.code));
   return { active: facts.length > 0, couponCodes: facts.map(fact => fact.code), products: [], signature: snapshotSignature(facts) };
 }
 
 export function mergeBlinkDealSnapshots(catalogue: BlinkDealSnapshot, cart: BlinkDealSnapshot): BlinkDealSnapshot {
   if (!cart.active) return catalogue;
-  const products = catalogue.products.filter(product => cart.couponCodes.includes(product.couponCode));
-  return { ...cart, products: products.length ? products : catalogue.products };
+  // Cart confirms live coupons; keep all catalogue SKUs that already cleared the ≥2% gold filter.
+  const codes = [...new Set([...cart.couponCodes, ...catalogue.couponCodes])].sort();
+  const facts = codes.map(code => {
+    const products = catalogue.products.filter(product => product.couponCode === code && product.couponPercent !== null);
+    const percentages = products.map(product => product.couponPercent as number).sort((a, b) => a - b);
+    return { code, percent: percentages.length ? money(percentages[Math.floor(percentages.length / 2)]) : null };
+  });
+  return {
+    active: true,
+    couponCodes: codes,
+    products: catalogue.products,
+    signature: snapshotSignature(facts),
+  };
 }
 
 export type BlinkDealTransition = 'activated' | 'changed' | 'expired' | null;

@@ -80,6 +80,20 @@ class MultiStoreGoldTests(unittest.TestCase):
         self.assertEqual(offers[0]["maximumDiscount"], 1000.0)
         self.assertEqual(offers[0]["minimumOrder"], 5000.0)
 
+    def test_picks_highest_instamart_coupon_by_net_saving(self):
+        offers = [
+            {"type": "cart_coupon", "code": "YESGOLD", "percentage": 5.0, "maximumDiscount": 1000.0, "minimumOrder": 4999.0, "text": "5% off up to ₹1,000 on ₹4,999+"},
+            {"type": "cart_coupon", "code": "RBLGOLD", "percentage": 7.5, "maximumDiscount": 1000.0, "minimumOrder": 7999.0, "text": "7.5% off up to ₹1,000 on ₹7,999+", "note": "RBL Cards"},
+        ]
+        best = scanner.best_instamart_coupon(offers, 14799.0)
+        self.assertIsNotNone(best)
+        self.assertEqual(best["code"], "RBLGOLD")
+        self.assertEqual(best["saving"], 1000.0)
+        self.assertEqual(best["price"], 13799.0)
+        low = scanner.best_instamart_coupon(offers, 6000.0)
+        self.assertEqual(low["code"], "YESGOLD")
+        self.assertEqual(low["saving"], 300.0)
+
     def test_reads_previous_items_for_zero_result_protection(self):
         with tempfile.TemporaryDirectory() as directory:
             checkpoint = Path(directory) / "instamart.json"

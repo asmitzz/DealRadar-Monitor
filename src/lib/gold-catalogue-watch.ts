@@ -1,5 +1,8 @@
+import type { GoldCatalogueCoupon } from './instamart-coupons';
+
 export type GoldCatalogueSort = 'price-asc' | 'price-desc' | 'rate-asc' | 'rate-desc';
 export type GoldCatalogueStockFilter = 'all' | 'in_stock' | 'out_of_stock';
+export type { GoldCatalogueCoupon };
 
 export type GoldCatalogueItem = {
   id: string;
@@ -23,6 +26,10 @@ export type GoldCatalogueItem = {
   error?: string | null;
   observedAt: string | null;
   detailChecked?: boolean;
+  /** Best applicable Instamart coupon (highest net saving). */
+  coupon?: GoldCatalogueCoupon | null;
+  /** Payable amount after best coupon + fee, when known. */
+  payablePrice?: number | null;
 };
 
 export type GoldCatalogueCoverage = {
@@ -166,14 +173,16 @@ export function mergeLiveItems(items: GoldCatalogueItem[], liveItems: GoldCatalo
 
 export function recomputeDeals(items: GoldCatalogueItem[], maxRatePerGram: number): GoldCatalogueItem[] {
   return items.map(item => {
-    const weightGrams = sanitizeGoldWeight(item.weightGrams, item.price);
-    const ratePerGram = item.price != null && weightGrams != null && weightGrams > 0
-      ? Math.round((item.price / weightGrams) * 100) / 100
+    const payable = item.payablePrice ?? item.coupon?.price ?? item.price;
+    const weightGrams = sanitizeGoldWeight(item.weightGrams, payable);
+    const ratePerGram = payable != null && weightGrams != null && weightGrams > 0
+      ? Math.round((payable / weightGrams) * 100) / 100
       : null;
     return {
       ...item,
       weightGrams,
       ratePerGram,
+      payablePrice: payable,
       isDeal: ratePerGram != null && ratePerGram <= maxRatePerGram,
     };
   });
@@ -200,8 +209,8 @@ export function filterAndSortItems(
   });
   rows = [...rows].sort((left, right) => {
     if (sort === 'price-asc' || sort === 'price-desc') {
-      const a = left.price ?? Number.POSITIVE_INFINITY;
-      const b = right.price ?? Number.POSITIVE_INFINITY;
+      const a = left.payablePrice ?? left.price ?? Number.POSITIVE_INFINITY;
+      const b = right.payablePrice ?? right.price ?? Number.POSITIVE_INFINITY;
       return sort === 'price-asc' ? a - b : b - a;
     }
     const a = left.ratePerGram ?? Number.POSITIVE_INFINITY;

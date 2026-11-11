@@ -19,10 +19,10 @@ export async function recordBlinkDealSuccess(snapshot: BlinkDealSnapshot, durati
     await client.query('DELETE FROM blinkdeal_products');
     for (const product of snapshot.products) await saveProduct(client, product);
     if (transition) {
-      const label = transition === 'activated' ? `BLINKDEAL activated: ${snapshot.couponCodes.join(', ')}` : transition === 'changed' ? `BLINKDEAL changed: ${snapshot.couponCodes.join(', ')}` : `BLINKDEAL expired or disappeared from public listings`;
+      const label = transition === 'activated' ? `Gold coupon activated: ${snapshot.couponCodes.join(', ')}` : transition === 'changed' ? `Gold coupon changed: ${snapshot.couponCodes.join(', ')}` : `Gold coupon expired or disappeared from public listings`;
       await client.query(`INSERT INTO blinkdeal_events(event_type,coupon_codes,previous_coupon_codes,state_signature,detection_latency_ms,message) VALUES($1,$2,$3,$4,$5,$6)`, [transition, snapshot.couponCodes, previous.couponCodes, snapshot.signature, latency, label]);
     }
-    return transition;
+    return { transition, previous };
   });
 }
 async function saveProduct(client: PoolClient, product: BlinkDealProduct) {

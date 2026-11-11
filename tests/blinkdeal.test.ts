@@ -20,12 +20,43 @@ test('parses eligible gold products without inventing missing product facts', ()
   assert.equal(parsed.products[1].effectivePricePerFineGram, null);
 });
 
+test('accepts any gold coupon at or above 2% and ignores weaker discounts', () => {
+  const parsed = parseBlinkDealHtml(htmlFor([
+    product('GOLD2', 980),
+    { ...product('BANK1', 995), productId: 99 },
+  ]));
+  assert.equal(parsed.active, true);
+  assert.deepEqual(parsed.couponCodes, ['GOLD2']);
+  assert.equal(parsed.products[0].couponPercent, 2);
+});
+
+test('excludes new-account flat coupons like MYNTRA300', () => {
+  const parsed = parseBlinkDealHtml(htmlFor([
+    { ...product('MYNTRA300', 700), productId: 50, price: 1000 },
+    product('BLINKDEAL60', 940),
+  ]));
+  assert.deepEqual(parsed.couponCodes, ['BLINKDEAL60']);
+  assert.equal(parsed.products.every((item) => item.couponCode !== 'MYNTRA300'), true);
+
+  const cart = parseBlinkDealCartResponse({
+    applicableCoupons: [
+      { code: 'MYNTRA300', description: 'Flat 300 off' },
+      { code: 'BLINKDEAL60', description: '6% off' },
+    ],
+  });
+  assert.deepEqual(cart.couponCodes, ['BLINKDEAL60']);
+});
+
 test('cart response treats applicable BLINKDEAL as active and disabled coupon as inactive', () => {
   const active = parseBlinkDealCartResponse({ applicableCoupons: [{ code: 'BLINKDEAL8', description: '8% off' }] });
   const disabled = parseBlinkDealCartResponse({ coupons: [{ code: 'BLINKDEAL8', description: '8% off', status: 'ERROR', message: 'disabled' }] });
+  const twoPercent = parseBlinkDealCartResponse({ applicableCoupons: [{ code: 'GOLD2', description: '2% off' }] });
+  const onePercent = parseBlinkDealCartResponse({ applicableCoupons: [{ code: 'BANK1', description: '1% off' }] });
   assert.equal(active.active, true);
   assert.deepEqual(active.couponCodes, ['BLINKDEAL8']);
   assert.equal(disabled.active, false);
+  assert.equal(twoPercent.active, true);
+  assert.equal(onePercent.active, false);
 });
 
 test('detects activation, expiration and material coupon changes without duplicate events', () => {
@@ -51,5 +82,6 @@ test('cart activation can be combined with catalogue product details', () => {
   const merged = mergeBlinkDealSnapshots(catalogue, cart);
   assert.equal(merged.active, true);
   assert.equal(merged.products.length, 1);
-  assert.equal(merged.signature, cart.signature);
+  assert.deepEqual(merged.couponCodes, ['BLINKDEAL8']);
+  assert.equal(merged.products[0].couponCode, 'BLINKDEAL8');
 });

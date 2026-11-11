@@ -349,7 +349,14 @@ def normalize_stock(value: Any) -> str:
     return text or "unknown"
 
 
-def build_item(product: dict[str, Any], enriched: dict[str, Any] | None, settings: dict[str, float], failed: bool, error: str | None = None) -> dict[str, Any]:
+def build_item(
+    product: dict[str, Any],
+    enriched: dict[str, Any] | None,
+    settings: dict[str, float],
+    failed: bool,
+    error: str | None = None,
+    coupon_offers: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     title = str((enriched or product).get("title") or product.get("title") or "")
     price = (enriched or {}).get("price")
     if not isinstance(price, (int, float)) or price <= 0:
@@ -357,11 +364,22 @@ def build_item(product: dict[str, Any], enriched: dict[str, Any] | None, setting
     weight = product.get("weightGrams")
     if not isinstance(weight, (int, float)) or weight <= 0:
         weight = multi.gold_weight(title, title)
-    weight = multi.sanitize_gold_weight(weight if isinstance(weight, (int, float)) else None, price if isinstance(price, (int, float)) else None)
     mrp = (enriched or {}).get("mrp")
     if not isinstance(mrp, (int, float)):
         mrp = None
-    rate = round(price / weight, 2) if isinstance(price, (int, float)) and isinstance(weight, (int, float)) and weight > 0 else None
+    coupon = None
+    if isinstance(enriched, dict) and isinstance(enriched.get("bestCoupon"), dict):
+        coupon = enriched.get("bestCoupon")
+    elif isinstance(price, (int, float)) and coupon_offers:
+        coupon = multi.best_instamart_coupon(coupon_offers, float(price))
+    elif isinstance(enriched, dict) and isinstance(price, (int, float)):
+        coupon = multi.best_instamart_coupon(list(enriched.get("offers") or []), float(price))
+    payable = coupon.get("price") if isinstance(coupon, dict) and isinstance(coupon.get("price"), (int, float)) else price
+    weight = multi.sanitize_gold_weight(
+        weight if isinstance(weight, (int, float)) else None,
+        payable if isinstance(payable, (int, float)) else price if isinstance(price, (int, float)) else None,
+    )
+    rate = round(payable / weight, 2) if isinstance(payable, (int, float)) and isinstance(weight, (int, float)) and weight > 0 else None
     stock = normalize_stock((enriched or {}).get("stockStatus") or "unknown")
     if stock not in {"in_stock", "out_of_stock", "listed", "unknown"}:
         stock = "in_stock" if "in" in stock.casefold() and "out" not in stock.casefold() else stock
@@ -396,6 +414,8 @@ def build_item(product: dict[str, Any], enriched: dict[str, Any] | None, setting
         "purity": product.get("purity") or "24K",
         "stockStatus": stock,
         "deliveryStatus": ((enriched or {}).get("delivery") or {}).get("status") if enriched else None,
+        "coupon": coupon,
+        "payablePrice": payable,
         "isDeal": bool(rate is not None and rate <= settings["maxRatePerGram"]),
         "failed": failed,
         "error": error,
@@ -454,6 +474,9 @@ def scan_site_products(
                             wait=4_000,
                             page_action=multi.authenticated_location_action(site, DEFAULT_PINCODE, DEFAULT_LOCATION, headless),
                         )
+                    # Instamart gold coupons are usually store-wide; reuse the first
+                    # cart-validated coupon set across the rest of this browser batch.
+                    instamart_coupon_offers: list[dict[str, Any]] = []
                     for product in batch:
                         if should_stop(lane):
                             break
@@ -473,7 +496,20 @@ def scan_site_products(
                         }
                         try:
                             enriched = multi.enrich_product(session, site, item, DEFAULT_PINCODE, DEFAULT_LOCATION, headless)
-                            row = build_item(product, enriched, settings, failed=False)
+                            if site_key == "instamart":
+                                fresh = [
+                                    offer for offer in (enriched.get("offers") or [])
+                                    if isinstance(offer, dict) and offer.get("type") == "cart_coupon" and offer.get("code")
+                                ]
+                                if fresh:
+                                    instamart_coupon_offers = fresh
+                            row = build_item(
+                                product,
+                                enriched,
+                                settings,
+                                failed=False,
+                                coupon_offers=instamart_coupon_offers if site_key == "instamart" else None,
+                            )
                             emit(
                                 "gold_catalogue_watch_checked",
                                 lane=lane,
@@ -483,6 +519,7 @@ def scan_site_products(
                                 ratePerGram=row.get("ratePerGram"),
                                 stock=row.get("stockStatus"),
                                 isDeal=row.get("isDeal"),
+                                coupon=((row.get("coupon") or {}).get("code") if isinstance(row.get("coupon"), dict) else None),
                             )
                         except Exception as error:
                             row = build_item(product, None, settings, failed=True, error=str(error)[:500])

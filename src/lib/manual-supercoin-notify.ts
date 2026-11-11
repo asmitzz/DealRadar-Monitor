@@ -136,10 +136,12 @@ export function detectManualSupercoinPriceChange(
   previousPrice: number | null | undefined,
   nextPrice: number | null | undefined,
 ): ManualSupercoinPriceChange | null {
-  if (previousPrice == null || nextPrice == null) return null;
-  if (!Number.isFinite(previousPrice) || !Number.isFinite(nextPrice)) return null;
-  if (nextPrice > previousPrice) return 'increased';
-  if (nextPrice < previousPrice) return 'decreased';
+  const previous = previousPrice == null ? null : Number(previousPrice);
+  const next = nextPrice == null ? null : Number(nextPrice);
+  if (previous == null || next == null) return null;
+  if (!Number.isFinite(previous) || !Number.isFinite(next)) return null;
+  if (next > previous) return 'increased';
+  if (next < previous) return 'decreased';
   return null;
 }
 

@@ -212,17 +212,19 @@ export default function FlipkartPincodeStockPanel() {
   };
 
   useEffect(() => {
-    const stop = () => {
+    // Abort only this tab's in-flight fetch. Do NOT call the global /stop API here —
+    // that pkills every flipkart-pincode-stock.py, so React Strict Mode remounts or a
+    // duplicated tab would kill scans still running in other tabs.
+    const release = () => {
       scanAbort.current?.abort();
       scanAbort.current = null;
-      void fetch('/api/flipkart-pincode-stock/stop', { method: 'POST' }).catch(() => undefined);
     };
-    window.addEventListener('pagehide', stop);
-    window.addEventListener('beforeunload', stop);
+    window.addEventListener('pagehide', release);
+    window.addEventListener('beforeunload', release);
     return () => {
-      stop();
-      window.removeEventListener('pagehide', stop);
-      window.removeEventListener('beforeunload', stop);
+      release();
+      window.removeEventListener('pagehide', release);
+      window.removeEventListener('beforeunload', release);
     };
   }, []);
 

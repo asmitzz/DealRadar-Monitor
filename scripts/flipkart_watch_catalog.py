@@ -35,11 +35,12 @@ MIN_RATING = 3.5
 PRICE_BANDS = (("2000", "5000"), ("5000", "10000"), ("10000", "20000"), ("20000", "Max"))
 AUDIENCES = ("Men", "Women", "Boys", "Girls", "Couple", "Boys & Girls", "Men & Women")
 
-# Flipkart facet title, and the query used when that brand has no facet.
+# Flipkart facet title, and the search query used to collect that brand's pids.
+# Prefer a brand facet when Flipkart exposes one; QUERY_ONLY_BRANDS skip the facet.
 BRANDS: tuple[tuple[str, str], ...] = (
     ("TIMEX", "watch"),
     ("Titan", "watch"),
-    ("Unltd.", "watch"),
+    ("Unltd.", "Unltd. by TIMEX Group Analog Watch"),
     ("Fastrack", "watch"),
     ("TOMMY HILFIGER", "watch"),
     ("CASIO", "watch"),
@@ -71,6 +72,16 @@ BRANDS: tuple[tuple[str, str], ...] = (
     ("SLAZENGER", "watch"),
     ("Zoop From Titan", "watch"),
 )
+QUERY_ONLY_BRANDS = frozenset({"Chhota Bheem", "Epic"})
+# Extra Flipkart searches merged into a brand without replacing its primary catalogue.
+EXTRA_QUERIES: dict[str, tuple[str, ...]] = {
+    "Titan": (
+        "Titan Automatic Analog Watch",
+        "Titan Ladies Workwear Sl Automatic Analog Watch",
+    ),
+    "CASIO": ("g shock analog watch",),
+    "TOMMY HILFIGER": ("TOMMY HILFIGER Automatic Analog Watch",),
+}
 
 
 def brand_matches(super_title: str | None, brand: str) -> bool:
@@ -250,22 +261,54 @@ def collect_slice(brand: str, query: str, price_from: str, price_to: str, audien
     return list(found.values()), total, truncated
 
 
-def collect_brand(brand: str, query: str, use_brand_facet: bool) -> dict[str, Any]:
+def queries_for(brand: str, primary: str, extras_only: bool = False) -> tuple[str, ...]:
+    extras = EXTRA_QUERIES.get(brand, ())
+    ordered = extras if extras_only else (primary, *extras)
+    seen: set[str] = set()
+    queries: list[str] = []
+    for query in ordered:
+        if query in seen:
+            continue
+        seen.add(query)
+        queries.append(query)
+    return tuple(queries)
+
+
+def collect_brand(brand: str, query: str, use_brand_facet: bool, extras_only: bool = False) -> dict[str, Any]:
     products: dict[str, dict[str, Any]] = {}
     slices: list[dict[str, Any]] = []
-    for price_from, price_to in PRICE_BANDS:
-        rows, total, truncated = collect_slice(brand, query, price_from, price_to, None, use_brand_facet)
-        if truncated:
-            rows = []
-            for audience in AUDIENCES:
-                audience_rows, audience_total, audience_truncated = collect_slice(brand, query, price_from, price_to, audience, use_brand_facet)
-                slices.append({"priceFrom": price_from, "priceTo": price_to, "audience": audience, "reported": audience_total, "kept": len(audience_rows), "truncated": audience_truncated})
-                for row in audience_rows:
+    for search_query in queries_for(brand, query, extras_only=extras_only):
+        for price_from, price_to in PRICE_BANDS:
+            rows, total, truncated = collect_slice(brand, search_query, price_from, price_to, None, use_brand_facet)
+            if truncated:
+                rows = []
+                for audience in AUDIENCES:
+                    audience_rows, audience_total, audience_truncated = collect_slice(
+                        brand, search_query, price_from, price_to, audience, use_brand_facet
+                    )
+                    slices.append({
+                        "query": search_query,
+                        "priceFrom": price_from,
+                        "priceTo": price_to,
+                        "audience": audience,
+                        "reported": audience_total,
+                        "kept": len(audience_rows),
+                        "truncated": audience_truncated,
+                    })
+                    for row in audience_rows:
+                        products[row["pid"]] = row
+            else:
+                slices.append({
+                    "query": search_query,
+                    "priceFrom": price_from,
+                    "priceTo": price_to,
+                    "audience": None,
+                    "reported": total,
+                    "kept": len(rows),
+                    "truncated": False,
+                })
+                for row in rows:
                     products[row["pid"]] = row
-        else:
-            slices.append({"priceFrom": price_from, "priceTo": price_to, "audience": None, "reported": total, "kept": len(rows), "truncated": False})
-            for row in rows:
-                products[row["pid"]] = row
     return {"brand": brand, "products": list(products.values()), "slices": slices}
 
 
@@ -279,8 +322,87 @@ def attach_rating(product: dict[str, Any]) -> dict[str, Any]:
     return product
 
 
+def product_row(product: dict[str, Any]) -> dict[str, Any]:
+    return {key: product.get(key) for key in ("pid", "listingId", "title", "brand", "price", "rating", "ratingCount", "assured", "url")}
+
+
+def load_existing_catalog(path: Path) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def merge_catalog(
+    existing: dict[str, Any] | None,
+    refreshed_brands: list[dict[str, Any]],
+    refreshed_products: list[dict[str, Any]],
+    replace_brands: set[str],
+    *,
+    additive: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Merge refreshed brands into an existing catalogue.
+
+    Default replaces only the refreshed brands. Additive keeps prior brand
+    products and upserts newly found pids (used for EXTRA_QUERIES top-ups).
+    """
+    kept_rows = [product_row(product) for product in refreshed_products if product.get("keep", True)]
+    if not existing or not replace_brands:
+        return refreshed_brands, kept_rows
+
+    prior_runs = existing.get("brandRuns") if isinstance(existing.get("brandRuns"), list) else []
+    prior_products = existing.get("products") if isinstance(existing.get("products"), list) else []
+    touched = {brand.casefold() for brand in replace_brands}
+
+    if additive:
+        by_pid = {
+            str(product.get("pid")): product
+            for product in prior_products
+            if isinstance(product, dict) and isinstance(product.get("pid"), str)
+        }
+        for row in kept_rows:
+            pid = row.get("pid")
+            if isinstance(pid, str):
+                by_pid[pid] = {**(by_pid.get(pid) or {}), **row}
+        brand_runs = []
+        for run in prior_runs:
+            if not isinstance(run, dict):
+                continue
+            brand = str(run.get("brand") or "")
+            if brand.casefold() not in touched:
+                brand_runs.append(run)
+                continue
+            incoming = next((item for item in refreshed_brands if str(item.get("brand") or "").casefold() == brand.casefold()), None)
+            updated = dict(run)
+            brand_count = sum(1 for product in by_pid.values() if str(product.get("brand") or "").casefold() == brand.casefold())
+            updated["kept"] = brand_count
+            if incoming and incoming.get("slices") is not None:
+                updated["extraSlices"] = incoming.get("slices")
+            brand_runs.append(updated)
+        for run in refreshed_brands:
+            brand = str(run.get("brand") or "")
+            if brand and brand.casefold() not in {str(item.get("brand") or "").casefold() for item in brand_runs}:
+                brand_runs.append(run)
+        return brand_runs, list(by_pid.values())
+
+    brand_runs = [
+        run for run in prior_runs
+        if isinstance(run, dict) and str(run.get("brand") or "").casefold() not in touched
+    ]
+    brand_runs.extend(refreshed_brands)
+
+    products = [
+        product for product in prior_products
+        if isinstance(product, dict) and str(product.get("brand") or "").casefold() not in touched
+    ]
+    products.extend(kept_rows)
+    return brand_runs, products
+
+
 def write_output(path: Path, brands: list[dict[str, Any]], products: list[dict[str, Any]]) -> None:
-    kept = [product for product in products if product.get("keep", True)]
     payload = {
         "collectedAt": datetime.now(timezone.utc).isoformat(),
         "filters": {
@@ -290,13 +412,17 @@ def write_output(path: Path, brands: list[dict[str, Any]], products: list[dict[s
             "brands": [brand for brand, _query in BRANDS],
         },
         "brandRuns": brands,
-        "count": len(kept),
-        "products": [{key: product.get(key) for key in ("pid", "listingId", "title", "brand", "price", "rating", "ratingCount", "assured", "url")} for product in kept],
+        "count": len(products),
+        "products": products,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(path)
+
+
+def uses_brand_facet(brand: str, query: str) -> bool:
+    return brand not in QUERY_ONLY_BRANDS
 
 
 def main() -> None:
@@ -305,6 +431,11 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--skip-ratings", action="store_true")
+    parser.add_argument(
+        "--extras-only",
+        action="store_true",
+        help="Only collect EXTRA_QUERIES for the selected brand(s) and merge them additively into the existing catalogue.",
+    )
     args = parser.parse_args()
     selected = BRANDS
     if args.brand:
@@ -312,14 +443,37 @@ def main() -> None:
         selected = tuple(item for item in BRANDS if item[0].casefold() in wanted or item[1].casefold() in wanted)
         if not selected:
             raise SystemExit("No matching brand. Use the facet name, for example Titan or WROGN.")
+    if args.extras_only:
+        selected = tuple(item for item in selected if item[0] in EXTRA_QUERIES)
+        if not selected:
+            raise SystemExit("No EXTRA_QUERIES configured for the selected brand(s).")
     workers = max(1, args.workers)
     brand_runs: list[dict[str, Any]] = []
     products: list[dict[str, Any]] = []
+    replace_brands = {brand for brand, _query in selected}
+    existing = load_existing_catalog(args.output) if (args.brand or args.extras_only) else None
+    additive = bool(args.extras_only)
     for brand, query in selected:
-        use_brand_facet = query == "watch"
-        print(json.dumps({"event": "brand_started", "brand": brand}), flush=True)
-        result = collect_brand(brand, query, use_brand_facet)
+        use_brand_facet = uses_brand_facet(brand, query)
+        search_queries = queries_for(brand, query, extras_only=args.extras_only)
+        print(json.dumps({
+            "event": "brand_started",
+            "brand": brand,
+            "query": query,
+            "queries": list(search_queries),
+            "brandFacet": use_brand_facet,
+            "extrasOnly": args.extras_only,
+        }), flush=True)
+        result = collect_brand(brand, query, use_brand_facet, extras_only=args.extras_only)
         rows = result["products"]
+        if additive and existing:
+            existing_pids = {
+                str(product.get("pid"))
+                for product in (existing.get("products") or [])
+                if isinstance(product, dict) and isinstance(product.get("pid"), str)
+            }
+            rows = [row for row in rows if row.get("pid") not in existing_pids]
+            print(json.dumps({"event": "extras_new_products", "brand": brand, "new": len(rows)}), flush=True)
         if not args.skip_ratings and rows:
             rated: list[dict[str, Any]] = []
             with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -333,9 +487,15 @@ def main() -> None:
         products.extend(rows)
         summary = {"brand": brand, "kept": len(rows), "slices": result["slices"]}
         brand_runs.append(summary)
-        write_output(args.output, brand_runs, products)
+        merged_runs, merged_products = merge_catalog(
+            existing, brand_runs, products, replace_brands, additive=additive
+        )
+        write_output(args.output, merged_runs, merged_products)
         print(json.dumps({"event": "brand_complete", **summary}), flush=True)
-    print(json.dumps({"event": "catalog_complete", "products": len(products), "output": str(args.output)}), flush=True)
+    merged_runs, merged_products = merge_catalog(
+        existing, brand_runs, products, replace_brands, additive=additive
+    )
+    print(json.dumps({"event": "catalog_complete", "products": len(merged_products), "output": str(args.output)}), flush=True)
 
 
 if __name__ == "__main__":

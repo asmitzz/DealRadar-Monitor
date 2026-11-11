@@ -65,7 +65,6 @@ function runCheck(url: string, output: string, channel: Channel, signal?: AbortS
 
     const onAbort = () => {
       killChild(child);
-      killAllPincodeStockScripts();
       finish(new Error('Scan cancelled.'));
     };
 
@@ -107,9 +106,10 @@ function streamCheck(url: string, output: string, channel: Channel, signal?: Abo
   let closed = false;
   let child: ChildProcess | null = null;
 
+  // Only kill THIS request's python child. Global pkill here would stop scans
+  // started from other browser tabs when this stream is cancelled/aborted.
   const cleanup = () => {
     killChild(child);
-    killAllPincodeStockScripts();
   };
 
   const stream = new ReadableStream<Uint8Array>({

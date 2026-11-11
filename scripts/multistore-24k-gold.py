@@ -235,6 +235,86 @@ def instamart_structured_offers(variation: dict[str, Any]) -> list[dict[str, Any
     return offers[:50]
 
 
+def parse_instamart_coupon_rules(text: str) -> dict[str, float | None]:
+    """Parse Instamart coupon copy like '7.5% off up to ₹1,000 on ₹7,999+'."""
+    combined = text or ""
+    percentage = numeric(DISCOUNT_PATTERN.search(combined).group(1)) if DISCOUNT_PATTERN.search(combined) else None
+    flat_match = re.search(r"\bflat\s*₹\s*([\d,]+)", combined, re.I)
+    maximum_match = re.search(r"(?:max(?:imum)?\s+)?(?:up\s*to|upto)\s*₹\s*([\d,]+)", combined, re.I)
+    minimum_match = re.search(
+        r"(?:on|above|over|(?:orders?|payments?|transactions?)\s+(?:of\s+)?(?:above|over))\s*₹\s*([\d,]+)",
+        combined,
+        re.I,
+    )
+    return {
+        "amount": numeric(flat_match.group(1)) if flat_match else None,
+        "percentage": percentage,
+        "maximumDiscount": numeric(maximum_match.group(1)) if maximum_match else None,
+        "minimumOrder": numeric(minimum_match.group(1)) if minimum_match else None,
+    }
+
+
+def coupon_saving_for_price(list_price: float, offer: dict[str, Any]) -> float:
+    if not isinstance(list_price, (int, float)) or list_price <= 0:
+        return 0.0
+    minimum = offer.get("minimumOrder")
+    if isinstance(minimum, (int, float)) and list_price < minimum:
+        return 0.0
+    percentage = offer.get("percentage")
+    if isinstance(percentage, (int, float)) and percentage > 0:
+        raw = list_price * float(percentage) / 100.0
+        maximum = offer.get("maximumDiscount")
+        if isinstance(maximum, (int, float)) and maximum > 0:
+            raw = min(raw, float(maximum))
+        return round(raw, 2)
+    amount = offer.get("amount")
+    if isinstance(amount, (int, float)) and amount > 0:
+        maximum = offer.get("maximumDiscount")
+        capped = min(float(amount), float(maximum)) if isinstance(maximum, (int, float)) and maximum > 0 else float(amount)
+        return round(min(capped, list_price), 2)
+    return 0.0
+
+
+def best_instamart_coupon(offers: list[dict[str, Any]], list_price: float | None) -> dict[str, Any] | None:
+    """Pick the highest-net-saving Instamart coupon for this list price."""
+    if not isinstance(list_price, (int, float)) or list_price <= 0:
+        return None
+    best: dict[str, Any] | None = None
+    best_net = float("-inf")
+    for offer in offers:
+        if not isinstance(offer, dict):
+            continue
+        if offer.get("type") not in {"cart_coupon", "coupon"}:
+            continue
+        code = compact(offer.get("code"), 80)
+        if not code:
+            continue
+        saving = coupon_saving_for_price(float(list_price), offer)
+        if saving <= 0:
+            continue
+        fee = float(offer.get("fee") or 0)
+        if fee < 0:
+            fee = 0.0
+        net = saving - fee
+        payable = round(float(list_price) - saving + fee, 2)
+        if best is None or net > best_net or (net == best_net and saving > float(best.get("saving") or 0)):
+            best_net = net
+            best = {
+                "code": code,
+                "label": compact(offer.get("text"), 500),
+                "saving": saving,
+                "fee": fee,
+                "price": payable,
+                "note": compact(offer.get("note"), 200),
+                "kind": "pct" if offer.get("percentage") else "flat" if offer.get("amount") else None,
+                "value": offer.get("percentage") if offer.get("percentage") else offer.get("amount"),
+                "maxOff": offer.get("maximumDiscount"),
+                "minPrice": offer.get("minimumOrder"),
+                "source": offer.get("source") or "instamart",
+            }
+    return best
+
+
 def instamart_cart_coupons(payload: Any) -> list[dict[str, Any]]:
     """Normalize only coupons that Instamart pre-validates for the live cart."""
     data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
@@ -253,21 +333,25 @@ def instamart_cart_coupons(payload: Any) -> list[dict[str, Any]]:
             title = compact(entry.get("title"), 500) or "Applicable Instamart coupon"
             description = compact(entry.get("description"), 700)
             combined = " · ".join(value for value in (title, description) if value)
-            percentage = numeric(DISCOUNT_PATTERN.search(combined).group(1)) if DISCOUNT_PATTERN.search(combined) else None
-            flat_match = re.search(r"\bflat\s*₹\s*([\d,]+)", combined, re.I)
-            maximum_match = re.search(r"max(?:imum)?\s+(?:up\s*to|upto)\s*₹\s*([\d,]+)", combined, re.I)
-            minimum_match = re.search(r"(?:orders?|payments?|transactions?)\s+(?:of\s+)?(?:above|over)\s*₹\s*([\d,]+)", combined, re.I)
+            rules = parse_instamart_coupon_rules(combined)
             tnc = entry.get("tnc") if isinstance(entry.get("tnc"), dict) else {}
+            terms = [compact(value, 400) for value in tnc.get("bulletTexts", []) if compact(value, 400)][:12] if isinstance(tnc.get("bulletTexts"), list) else []
+            note = None
+            for term in terms:
+                if re.search(r"\b(?:card|bank|rbl|yes|hdfc|sbi|axis|icici)\b", term or "", re.I):
+                    note = term
+                    break
             offers.append({
                 "type": "cart_coupon",
                 "text": combined,
                 "code": compact(entry.get("couponCode"), 80),
-                "amount": numeric(flat_match.group(1)) if flat_match else None,
-                "percentage": percentage,
-                "maximumDiscount": numeric(maximum_match.group(1)) if maximum_match else None,
-                "minimumOrder": numeric(minimum_match.group(1)) if minimum_match else None,
+                "amount": rules["amount"],
+                "percentage": rules["percentage"],
+                "maximumDiscount": rules["maximumDiscount"],
+                "minimumOrder": rules["minimumOrder"],
                 "offerId": compact(entry.get("offerId"), 100),
-                "terms": [compact(value, 400) for value in tnc.get("bulletTexts", []) if compact(value, 400)][:12] if isinstance(tnc.get("bulletTexts"), list) else [],
+                "terms": terms,
+                "note": note,
                 "source": "instamart_cart_coupon_api",
                 "applicability": "APPLICABLE",
             })
@@ -686,6 +770,7 @@ def enrich_product(session: Any, site: Site, item: dict[str, Any], pincode: str,
         stock_status = network_stock
     else:
         stock_status = rendered_stock
+    best_coupon = best_instamart_coupon(unique_offers, float(price)) if site.key == "instamart" and isinstance(price, (int, float)) else None
     enriched = {
         **item,
         "title": title,
@@ -706,6 +791,8 @@ def enrich_product(session: Any, site: Site, item: dict[str, Any], pincode: str,
         "stockStatus": stock_status,
         "delivery": {"pincode": pincode, "location": location_query, "status": delivery_status},
         "offers": unique_offers[:100],
+        "bestCoupon": best_coupon,
+        "payablePrice": best_coupon.get("price") if isinstance(best_coupon, dict) else price,
         "detailCheckedAt": datetime.now(timezone.utc).isoformat(),
         "detailEvidence": {"type": "rendered_product_page" if rendered_price else "product_page", "networkEndpoints": sorted(endpoints), "renderedPrice": rendered_price, "renderedMrp": rendered_mrp},
         "siteData": {**item.get("siteData", {}), "detail": native_fields({**product, **structured_offers}), "detailText": compact(body_text, 5000)},
@@ -1231,14 +1318,34 @@ def detail_page_action(site: Site, pincode: str, location_query: str, headless: 
         if site.key != "instamart":
             return
         page.wait_for_timeout(2500)
-        # Instamart lazily renders payment offers after the disclosure is
-        # expanded. This is a read-only UI action.
-        for label in ("Payment offers", "Apply offers", "View all offers", "Offers"):
+        # Add the SKU so Instamart can validate cart coupons for this product.
+        for label in ("Add to cart", "Add item", "ADD", "Add"):
+            locator = page.get_by_role("button", name=re.compile(rf"^{re.escape(label)}$", re.I))
+            if not locator.count():
+                locator = page.get_by_text(label, exact=True)
+            if locator.count():
+                try:
+                    locator.first.click(timeout=2200)
+                    page.wait_for_timeout(2200)
+                    break
+                except Exception:
+                    continue
+        # Open coupon / offer sheets so /checkout/v2/im-coupons is requested.
+        for label in (
+            "Apply Coupon",
+            "Apply coupon",
+            "View coupons",
+            "Coupons",
+            "Payment offers",
+            "Apply offers",
+            "View all offers",
+            "Offers",
+        ):
             locator = page.get_by_text(label, exact=False)
             if locator.count():
                 try:
                     locator.first.click(timeout=1800)
-                    page.wait_for_timeout(2500)
+                    page.wait_for_timeout(2800)
                     break
                 except Exception:
                     continue
