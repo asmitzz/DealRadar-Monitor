@@ -1,0 +1,206 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  pinsMatchingSeller,
+  preferSellerName,
+  type StockPin,
+} from './manual-supercoin-notify';
+import {
+  getManualSupercoinWatch,
+  updateManualSupercoinStock,
+} from './manual-supercoin-watches';
+
+const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
+const STOCK_TIMEOUT_MS = 25_000;
+
+/** In-process dedupe so rapid View locations clicks don't stack stock workers. */
+const refreshing = new Set<string>();
+
+type StockReport = {
+  deliverableCount?: number;
+  checked?: number;
+  seller?: string | null;
+  error?: string;
+  deliverable?: Array<{
+    pincode?: string;
+    place?: string;
+    seller?: string | null;
+    price?: number | null;
+    delivery?: string | null;
+  }>;
+};
+
+function stockPinsFromReport(report: StockReport): StockPin[] {
+  return (report.deliverable ?? [])
+    .filter(row => typeof row.pincode === 'string' && row.pincode.trim())
+    .map(row => ({
+      pincode: String(row.pincode),
+      place: String(row.place || ''),
+      seller: typeof row.seller === 'string' ? row.seller : null,
+      price: typeof row.price === 'number' ? row.price : null,
+      delivery: typeof row.delivery === 'string' ? row.delivery : null,
+    }));
+}
+
+function killChildTree(child: ChildProcess | null) {
+  if (!child?.pid || child.killed || child.exitCode != null) return;
+  try { process.kill(child.pid, 'SIGTERM'); } catch { /* gone */ }
+  try { process.kill(-child.pid, 'SIGTERM'); } catch { /* not group leader */ }
+}
+
+function runNormalPincodeStock(url: string, output: string) {
+  return new Promise<void>((resolve, reject) => {
+    const workers = Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
+    const child = spawn('python3', [
+      SCRIPT,
+      url,
+      '--workers', String(workers),
+      '--channel', 'flipkart',
+      '--output', output,
+    ], { cwd: process.cwd() });
+    let stderr = '';
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve();
+    };
+    const timer = setTimeout(() => {
+      killChildTree(child);
+      finish(new Error('Flipkart stock check took too long.'));
+    }, STOCK_TIMEOUT_MS);
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    child.on('error', error => {
+      finish(error);
+    });
+    child.on('close', code => {
+      if (code === 0) {
+        finish();
+        return;
+      }
+      const message = stderr.trim().split('\n').filter(Boolean).at(-1) ?? 'Flipkart stock check failed.';
+      finish(new Error(message.startsWith('Traceback') ? 'Flipkart stock check failed.' : message));
+    });
+  });
+}
+
+async function checkStock(url: string): Promise<StockReport> {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'manual-supercoin-pin-refresh-'));
+  const output = path.join(directory, 'report.json');
+  try {
+    await runNormalPincodeStock(url, output);
+    return JSON.parse(await readFile(output, 'utf8')) as StockReport;
+  } finally {
+    await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export type ManualSupercoinPinRefreshResult =
+  | {
+      ok: true;
+      productId: string;
+      skipped?: false;
+      inStock: boolean;
+      pins: StockPin[];
+      seller: string | null;
+      checked: number;
+    }
+  | {
+      ok: true;
+      productId: string;
+      skipped: true;
+      reason: 'already_refreshing' | 'missing_watch' | 'missing_url';
+    }
+  | {
+      ok: false;
+      productId: string;
+      error: string;
+    };
+
+/**
+ * Same city-pin Flipkart stock pass the Manual SuperCoins scan uses.
+ * Updates stored pins/inStock without touching notify/restock flags.
+ */
+export async function refreshManualSupercoinPins(productId: string): Promise<ManualSupercoinPinRefreshResult> {
+  if (refreshing.has(productId)) {
+    return { ok: true, productId, skipped: true, reason: 'already_refreshing' };
+  }
+  refreshing.add(productId);
+  try {
+    const watch = await getManualSupercoinWatch(productId);
+    if (!watch) {
+      return { ok: true, productId, skipped: true, reason: 'missing_watch' };
+    }
+    const url = watch.productUrl || watch.sourceShortUrl;
+    if (!url) {
+      return { ok: true, productId, skipped: true, reason: 'missing_url' };
+    }
+
+    try {
+      const stock = await checkStock(url);
+      const allPins = stockPinsFromReport(stock);
+      const seller = preferSellerName([
+        watch.seller,
+        stock.seller,
+        ...allPins.map(pin => pin.seller),
+      ]);
+      const matchedPins = pinsMatchingSeller(allPins, seller);
+      const inStock = matchedPins.length > 0;
+      const checked = Number(stock.checked ?? 0);
+
+      await updateManualSupercoinStock({
+        productId,
+        inStock,
+        deliverableCount: matchedPins.length,
+        checked,
+        seller,
+        pins: matchedPins,
+      });
+
+      return {
+        ok: true,
+        productId,
+        inStock,
+        pins: matchedPins,
+        seller,
+        checked,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await updateManualSupercoinStock({
+        productId,
+        inStock: false,
+        deliverableCount: 0,
+        checked: 0,
+        pins: [],
+        error: message,
+      }).catch(() => undefined);
+      return { ok: false, productId, error: message };
+    }
+  } finally {
+    refreshing.delete(productId);
+  }
+}
+
+export function scheduleManualSupercoinPinRefresh(
+  productId: string,
+  onDone?: (result: ManualSupercoinPinRefreshResult) => void | Promise<void>,
+) {
+  void refreshManualSupercoinPins(productId)
+    .then(async result => {
+      if (onDone) await onDone(result);
+    })
+    .catch(error => {
+      console.error(JSON.stringify({
+        event: 'manual_supercoin_pin_refresh_failed',
+        productId,
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    });
+}

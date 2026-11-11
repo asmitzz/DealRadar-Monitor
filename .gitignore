@@ -20,3 +20,6 @@ __pycache__/
 data/flipkart-minutes-flipkart-verified.json
 data/flipkart-watch-targets.json
 data/gold-catalogue.json
+
+# Local agent ops memory — do not commit/push
+MEMORY.md

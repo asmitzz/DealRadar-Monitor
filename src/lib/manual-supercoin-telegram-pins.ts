@@ -12,6 +12,10 @@ import {
   manualSupercoinPinsCallbackData,
   type StockPin,
 } from './manual-supercoin-notify';
+import {
+  scheduleManualSupercoinPinRefresh,
+  type ManualSupercoinPinRefreshResult,
+} from './manual-supercoin-pin-refresh';
 import { getManualSupercoinWatch } from './manual-supercoin-watches';
 
 const PINS_PER_PAGE = 12;
@@ -130,6 +134,116 @@ export function manualSupercoinPinsPagerKeyboard(productId: string, page: number
   return [row];
 }
 
+function pinsSignature(pins: StockPin[]) {
+  return pins
+    .map(pin => `${pin.pincode}|${plain(pin.place)}|${plain(pin.seller)}|${plain(pin.delivery)}`)
+    .join('\n');
+}
+
+type PinRefreshPushTarget = {
+  productId: string;
+  label: string;
+  title: string | null;
+  page: number;
+  priorPins: StockPin[];
+  userId?: number;
+  chatId?: number;
+  messageId?: number;
+  isPrivatePinsMessage: boolean;
+};
+
+async function pushRefreshedPinsToUser(
+  target: PinRefreshPushTarget,
+  result: ManualSupercoinPinRefreshResult,
+) {
+  if (!result.ok || result.skipped) return;
+  const nextPins = result.pins;
+  const priorSignature = pinsSignature(target.priorPins);
+  const nextSignature = pinsSignature(nextPins);
+  if (priorSignature === nextSignature) return;
+
+  if (!nextPins.length) {
+    const text = 'Out of stock — no delivery locations right now.';
+    if (target.isPrivatePinsMessage && target.chatId != null && target.messageId != null) {
+      try {
+        await editTelegramMessageText({
+          chatId: target.chatId,
+          messageId: target.messageId,
+          text: [
+            `<b>Locations</b>`,
+            `<b>${escapeHtml(cleanManualSupercoinTitle(target.title, target.label))}</b>`,
+            text,
+          ].join('\n'),
+        });
+      } catch {
+        // Message may be unchanged / deleted — ignore.
+      }
+      return;
+    }
+    if (target.userId != null && target.priorPins.length > 0) {
+      await sendTelegramMessage({
+        chatId: target.userId,
+        text: [
+          `<b>Locations</b>`,
+          `<b>${escapeHtml(cleanManualSupercoinTitle(target.title, target.label))}</b>`,
+          text,
+        ].join('\n'),
+      }).catch(() => undefined);
+    }
+    return;
+  }
+
+  const pagePayload = formatManualSupercoinPinsTelegramPage({
+    label: target.label,
+    title: target.title,
+    seller: result.seller,
+    pins: nextPins,
+    page: target.page,
+  });
+  const keyboard = manualSupercoinPinsPagerKeyboard(
+    target.productId,
+    pagePayload.page,
+    pagePayload.totalPages,
+  );
+
+  if (target.isPrivatePinsMessage && target.chatId != null && target.messageId != null) {
+    try {
+      await editTelegramMessageText({
+        chatId: target.chatId,
+        messageId: target.messageId,
+        text: pagePayload.text,
+        inlineKeyboard: keyboard,
+      });
+      return;
+    } catch {
+      // Fall through to DM if edit fails.
+    }
+  }
+
+  if (target.userId == null) return;
+  await sendTelegramMessage({
+    chatId: target.userId,
+    text: pagePayload.text,
+    inlineKeyboard: keyboard,
+  }).catch(() => undefined);
+}
+
+function scheduleViewLocationsPinRefresh(target: PinRefreshPushTarget) {
+  scheduleManualSupercoinPinRefresh(target.productId, async result => {
+    console.log(JSON.stringify({
+      event: 'manual_supercoin_pin_refresh',
+      productId: target.productId,
+      ok: result.ok,
+      skipped: result.ok ? Boolean(result.skipped) : false,
+      reason: result.ok && result.skipped ? result.reason : undefined,
+      inStock: result.ok && !result.skipped ? result.inStock : undefined,
+      pins: result.ok && !result.skipped ? result.pins.length : undefined,
+      error: result.ok ? undefined : result.error,
+    }));
+    await pushRefreshedPinsToUser(target, result);
+  });
+}
+
 export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) {
   const query = update.callback_query;
   if (!query?.id || !query.data) return { handled: false as const };
@@ -157,21 +271,41 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
   }
 
   const pins = parsePins(watch.stockPins);
+  const userId = query.from?.id;
+  const existingChatId = query.message?.chat?.id;
+  const existingMessageId = query.message?.message_id;
+  const isPrivatePinsMessage = query.message?.chat?.type === 'private'
+    && Boolean(query.message?.text?.includes('Locations'));
+  const refreshTarget: PinRefreshPushTarget = {
+    productId: parsed.productId,
+    label: watch.label,
+    title: watch.title,
+    page: parsed.page,
+    priorPins: pins,
+    userId,
+    chatId: existingChatId,
+    messageId: existingMessageId,
+    isPrivatePinsMessage,
+  };
+
   if (!pins.length) {
     const scanCompleted = Boolean(watch.stockCheckedAt);
     const outOfStock = watch.inStock === false;
     const text = scanCompleted && outOfStock
-      ? 'Out of stock — no delivery locations right now.'
-      : 'No locations saved yet. Wait for the next scan.';
+      ? 'Out of stock — no delivery locations right now. Checking again…'
+      : 'No locations saved yet. Checking live stock now…';
     await answerTelegramCallbackQuery({
       callbackQueryId: query.id,
       text,
       showAlert: true,
     });
+    // Full scan loop is slow; re-run the normal pin stock pass immediately.
+    scheduleViewLocationsPinRefresh(refreshTarget);
     return {
       handled: true as const,
       ok: false as const,
       reason: scanCompleted && outOfStock ? 'out_of_stock' : 'no_pins',
+      refreshQueued: true as const,
     };
   }
 
@@ -183,11 +317,6 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     page: parsed.page,
   });
   const keyboard = manualSupercoinPinsPagerKeyboard(parsed.productId, pagePayload.page, pagePayload.totalPages);
-  const userId = query.from?.id;
-  const existingChatId = query.message?.chat?.id;
-  const existingMessageId = query.message?.message_id;
-  const isPrivatePinsMessage = query.message?.chat?.type === 'private'
-    && Boolean(query.message?.text?.includes('Locations'));
 
   let answered = false;
   const answerOnce = async (input: { text?: string; showAlert?: boolean; url?: string } = {}) => {
@@ -223,8 +352,14 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
         text: pagePayload.text,
         inlineKeyboard: keyboard,
       });
-      await answerOnce();
-      return { handled: true as const, ok: true as const, mode: 'edit' as const };
+      await answerOnce({ text: 'Refreshing locations…' });
+      scheduleViewLocationsPinRefresh({
+        ...refreshTarget,
+        chatId: existingChatId,
+        messageId: existingMessageId,
+        isPrivatePinsMessage: true,
+      });
+      return { handled: true as const, ok: true as const, mode: 'edit' as const, refreshQueued: true as const };
     }
 
     if (userId == null) {
@@ -237,17 +372,27 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
 
     // Send DM first. Telegram allows only one callback answer — if we toast
     // "shortly" before send, the Start popup never appears for new users.
-    await sendTelegramMessage({
+    const sent = await sendTelegramMessage({
       chatId: userId,
       text: pagePayload.text,
       inlineKeyboard: keyboard,
     });
+    const sentMessageId = typeof (sent.result as { message_id?: unknown } | undefined)?.message_id === 'number'
+      ? (sent.result as { message_id: number }).message_id
+      : undefined;
     // Do not pass answerCallbackQuery url here: Telegram only allows t.me/<bot>?start=…
     // which re-sends /start every click. DM is already delivered above.
     await answerOnce({
-      text: 'Locations sent to your DM.',
+      text: 'Locations sent. Refreshing in background…',
     });
-    return { handled: true as const, ok: true as const, mode: 'dm' as const };
+    scheduleViewLocationsPinRefresh({
+      ...refreshTarget,
+      userId,
+      chatId: userId,
+      messageId: sentMessageId,
+      isPrivatePinsMessage: true,
+    });
+    return { handled: true as const, ok: true as const, mode: 'dm' as const, refreshQueued: true as const };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const needsStart = /can't initiate conversation|bot was blocked|forbidden|chat not found/i.test(message);
