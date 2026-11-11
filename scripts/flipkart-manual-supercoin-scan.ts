@@ -155,7 +155,9 @@ function sortWatchesEligibleFirst(watches: ManualSupercoinWatch[]) {
     const leftPct = left.supercoinPercentage ?? -1;
     const rightPct = right.supercoinPercentage ?? -1;
     if (leftPct !== rightPct) return rightPct - leftPct;
-    return right.updatedAt.localeCompare(left.updatedAt);
+    const leftAt = new Date(left.updatedAt as string | Date).getTime() || 0;
+    const rightAt = new Date(right.updatedAt as string | Date).getTime() || 0;
+    return rightAt - leftAt;
   });
 }
 
