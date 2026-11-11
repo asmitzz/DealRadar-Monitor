@@ -158,12 +158,21 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
 
   const pins = parsePins(watch.stockPins);
   if (!pins.length) {
+    const scanCompleted = Boolean(watch.stockCheckedAt);
+    const outOfStock = watch.inStock === false;
+    const text = scanCompleted && outOfStock
+      ? 'Out of stock — no delivery locations right now.'
+      : 'No locations saved yet. Wait for the next scan.';
     await answerTelegramCallbackQuery({
       callbackQueryId: query.id,
-      text: 'No locations saved yet. Wait for the next scan.',
+      text,
       showAlert: true,
     });
-    return { handled: true as const, ok: false as const, reason: 'no_pins' };
+    return {
+      handled: true as const,
+      ok: false as const,
+      reason: scanCompleted && outOfStock ? 'out_of_stock' : 'no_pins',
+    };
   }
 
   const pagePayload = formatManualSupercoinPinsTelegramPage({
