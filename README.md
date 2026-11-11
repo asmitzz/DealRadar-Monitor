@@ -51,7 +51,7 @@ Full variable list lives in `.env.example`. Common groups:
 | X worker | `AGENT_REACH_COMMAND`, `DEFAULT_POLL_INTERVAL_SECONDS`, `SOCIAL_*` |
 | ExtraPe | `EXTRAPE_ACCESS_TOKEN`, `EXTRAPE_REMEMBER_ME_TOKEN`, optional `EXTRAPE_COOKIE` |
 | Ollama AI | `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `AI_TIMEOUT_MS` |
-| Manual SuperCoins + Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (`-100…`), `FLIPKART_COOKIE`, `MANUAL_SUPERCOIN_*`, `APP_PUBLIC_BASE_URL` |
+| Manual SuperCoins + Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (`-100…`), `FLIPKART_COOKIE`, `MANUAL_SUPERCOIN_*`, `APP_PUBLIC_BASE_URL`, `EARNLY_AUTH_TOKEN` (primary Flipkart affiliate; ExtraPe fallback) |
 | VM ops / live logs | `VM_HOST`, `SSH_KEY` (used by cookie sync + `/api/vm-logs`) |
 | Assured / Scrapling | `FLIPKART_SCRAPLING_*` |
 | Gold catalogue | `GOLD_CATALOGUE_*`, `GOLD_DEALS_*` |

@@ -42,6 +42,10 @@ export type ManualSupercoinWatch = {
   affiliateStatus: 'pending' | 'ready' | 'failed';
   affiliateLastAttemptedAt: string | null;
   affiliateError: string | null;
+  earnlyAffiliateUrl: string | null;
+  earnlyAffiliateStatus: 'pending' | 'ready' | 'failed' | 'skipped';
+  earnlyAffiliateLastAttemptedAt: string | null;
+  earnlyAffiliateError: string | null;
   lastError: string | null;
   lastCheckedAt: string | null;
   firstAddedAt: string;
@@ -97,6 +101,10 @@ const columns = `product_id AS "productId",
   affiliate_status AS "affiliateStatus",
   affiliate_last_attempted_at AS "affiliateLastAttemptedAt",
   affiliate_error AS "affiliateError",
+  earnly_affiliate_url AS "earnlyAffiliateUrl",
+  earnly_affiliate_status AS "earnlyAffiliateStatus",
+  earnly_affiliate_last_attempted_at AS "earnlyAffiliateLastAttemptedAt",
+  earnly_affiliate_error AS "earnlyAffiliateError",
   last_error AS "lastError",
   last_checked_at AS "lastCheckedAt",
   first_added_at AS "firstAddedAt",
@@ -330,6 +338,8 @@ export async function getManualSupercoinWatch(productId: string) {
   return result.rows[0] ?? null;
 }
 
+export type ManualSupercoinAffiliateProvider = 'earnly' | 'extrape';
+
 export async function updateManualSupercoinAffiliate(input: {
   productId: string;
   affiliateUrl: string | null;
@@ -356,8 +366,67 @@ export async function updateManualSupercoinAffiliate(input: {
   );
 }
 
-export function buyUrlForManualSupercoinWatch(watch: Pick<ManualSupercoinWatch, 'affiliateUrl' | 'affiliateStatus' | 'productUrl' | 'sourceShortUrl'>) {
-  if (watch.affiliateStatus === 'ready' && watch.affiliateUrl) return watch.affiliateUrl;
+export async function updateManualSupercoinEarnlyAffiliate(input: {
+  productId: string;
+  earnlyAffiliateUrl: string | null;
+  earnlyAffiliateStatus: 'pending' | 'ready' | 'failed' | 'skipped';
+  earnlyAffiliateError?: string | null;
+}) {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET earnly_affiliate_url = $2,
+         earnly_affiliate_status = $3,
+         earnly_affiliate_error = $4,
+         earnly_affiliate_last_attempted_at = now(),
+         updated_at = now()
+     WHERE product_id = $1`,
+    [
+      input.productId,
+      input.earnlyAffiliateUrl,
+      input.earnlyAffiliateStatus,
+      input.earnlyAffiliateError?.slice(0, 1000) ?? null,
+    ],
+  );
+}
+
+export async function getManualSupercoinAffiliateProvider(): Promise<ManualSupercoinAffiliateProvider> {
+  const result = await db.query<{ value: string }>(
+    `SELECT value FROM app_settings WHERE key = 'manual_supercoin_affiliate_provider' LIMIT 1`,
+  );
+  return result.rows[0]?.value === 'extrape' ? 'extrape' : 'earnly';
+}
+
+export async function setManualSupercoinAffiliateProvider(provider: ManualSupercoinAffiliateProvider) {
+  await db.query(
+    `INSERT INTO app_settings(key, value, updated_at)
+     VALUES ('manual_supercoin_affiliate_provider', $1, now())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+    [provider],
+  );
+  return provider;
+}
+
+export function buyUrlForManualSupercoinWatch(
+  watch: Pick<
+    ManualSupercoinWatch,
+    | 'affiliateUrl'
+    | 'affiliateStatus'
+    | 'earnlyAffiliateUrl'
+    | 'earnlyAffiliateStatus'
+    | 'productUrl'
+    | 'sourceShortUrl'
+  >,
+  preferred: ManualSupercoinAffiliateProvider = 'earnly',
+) {
+  const earnlyReady = watch.earnlyAffiliateStatus === 'ready' && Boolean(watch.earnlyAffiliateUrl);
+  const extrapeReady = watch.affiliateStatus === 'ready' && Boolean(watch.affiliateUrl);
+  if (preferred === 'earnly') {
+    if (earnlyReady) return watch.earnlyAffiliateUrl as string;
+    if (extrapeReady) return watch.affiliateUrl as string;
+  } else {
+    if (extrapeReady) return watch.affiliateUrl as string;
+    if (earnlyReady) return watch.earnlyAffiliateUrl as string;
+  }
   return watch.productUrl || watch.sourceShortUrl || '';
 }
 

@@ -81,28 +81,45 @@ function formatPercent(value: number) {
     : value.toFixed(2).replace(/\.?0+$/, '');
 }
 
+export type ManualSupercoinPriceChange = 'increased' | 'decreased';
+
 export function formatManualSupercoinStockTelegramMessage(input: {
   label: string;
   title: string | null;
   brand: string | null;
   productId: string;
   price: number | null;
+  previousPrice?: number | null;
   coinAmount: number | null;
   supercoinPercentage: number | null;
   seller: string;
   locationCount: number;
   /** True only after an earlier alert + out-of-stock gap (not first discovery). */
   isRestock?: boolean;
+  /** Still in stock, but Flipkart selling price moved. */
+  priceChange?: ManualSupercoinPriceChange | null;
 }) {
   const name = escapeHtml(cleanManualSupercoinTitle(input.title, input.label));
   const seller = escapeHtml(decodeHtmlEntities(input.seller));
   const percent = input.supercoinPercentage != null ? formatPercent(input.supercoinPercentage) : null;
+  const header = input.priceChange === 'increased'
+    ? 'Price increased'
+    : input.priceChange === 'decreased'
+      ? 'Price decreased'
+      : input.isRestock
+        ? 'Back in stock'
+        : null;
+  const priceLine = input.price != null && input.previousPrice != null && input.priceChange
+    ? `Price: ${formatMoney(input.previousPrice)} → ${formatMoney(input.price)}`
+    : input.price != null
+      ? `Price: ${formatMoney(input.price)}`
+      : null;
   const lines = [
-    ...(input.isRestock ? [`<b>Back in stock</b>`, ``] : []),
+    ...(header ? [`<b>${header}</b>`, ``] : []),
     `<b>${name}</b>`,
     ``,
-    input.price != null ? `Price: ${formatMoney(input.price)}` : null,
-    input.price != null ? `` : null,
+    priceLine,
+    priceLine ? `` : null,
     input.coinAmount != null
       ? `SuperCoins back: ${formatMoney(input.coinAmount)}${percent ? ` (${percent}%)` : ''}`
       : null,
@@ -113,6 +130,17 @@ export function formatManualSupercoinStockTelegramMessage(input: {
   ];
 
   return lines.filter(line => line !== null).join('\n');
+}
+
+export function detectManualSupercoinPriceChange(
+  previousPrice: number | null | undefined,
+  nextPrice: number | null | undefined,
+): ManualSupercoinPriceChange | null {
+  if (previousPrice == null || nextPrice == null) return null;
+  if (!Number.isFinite(previousPrice) || !Number.isFinite(nextPrice)) return null;
+  if (nextPrice > previousPrice) return 'increased';
+  if (nextPrice < previousPrice) return 'decreased';
+  return null;
 }
 
 export function manualSupercoinStockInlineKeyboard(buyUrl: string, productId: string): TelegramInlineKeyboardButton[][] {

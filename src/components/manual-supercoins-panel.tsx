@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, Coins, MessageCircle, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2, Watch } from 'lucide-react';
+import { ArrowUpRight, Coins, Copy, MessageCircle, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2, Watch } from 'lucide-react';
 
 type Deal = {
   productId: string;
@@ -23,6 +23,10 @@ type Deal = {
   stockCheckedAt: string | null;
   stockError: string | null;
   lastCheckedAt: string | null;
+  affiliateUrl?: string | null;
+  affiliateStatus?: 'pending' | 'ready' | 'failed' | null;
+  earnlyAffiliateUrl?: string | null;
+  earnlyAffiliateStatus?: 'pending' | 'ready' | 'failed' | 'skipped' | null;
 };
 
 type ResponseBody = {
@@ -39,6 +43,7 @@ type ResponseBody = {
     failed: number;
   };
   coverage?: { total: number; withBanner: number; eligible: number; inStock?: number };
+  affiliateProvider?: 'earnly' | 'extrape';
   items?: Deal[];
   latestScan?: {
     status: string;
@@ -72,6 +77,20 @@ function formatTimer(totalSeconds: number) {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+function preferredBuyLink(deal: Deal, preferred: 'earnly' | 'extrape') {
+  const earnlyReady = deal.earnlyAffiliateStatus === 'ready' && Boolean(deal.earnlyAffiliateUrl);
+  const extrapeReady = deal.affiliateStatus === 'ready' && Boolean(deal.affiliateUrl);
+  if (preferred === 'earnly') {
+    if (earnlyReady) return { url: deal.earnlyAffiliateUrl as string, source: 'Earnly' as const };
+    if (extrapeReady) return { url: deal.affiliateUrl as string, source: 'ExtraPe' as const };
+  } else {
+    if (extrapeReady) return { url: deal.affiliateUrl as string, source: 'ExtraPe' as const };
+    if (earnlyReady) return { url: deal.earnlyAffiliateUrl as string, source: 'Earnly' as const };
+  }
+  const fallback = deal.productUrl || deal.sourceShortUrl || '';
+  return fallback ? { url: fallback, source: 'Flipkart' as const } : null;
+}
+
 export default function ManualSupercoinsPanel() {
   const [data, setData] = useState<ResponseBody>({ items: [] });
   const [loading, setLoading] = useState(true);
@@ -88,6 +107,7 @@ export default function ManualSupercoinsPanel() {
   const [telegramPollRunning, setTelegramPollRunning] = useState(false);
   const [telegramPollBusy, setTelegramPollBusy] = useState(false);
   const [resettingNotify, setResettingNotify] = useState(false);
+  const [affiliateProviderBusy, setAffiliateProviderBusy] = useState(false);
   const seenRunning = useRef(false);
   const startingRef = useRef(false);
 
@@ -244,6 +264,29 @@ export default function ManualSupercoinsPanel() {
     }
   };
 
+  const setAffiliateProvider = async (provider: 'earnly' | 'extrape') => {
+    if (data.affiliateProvider === provider || affiliateProviderBusy) return;
+    setAffiliateProviderBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set-affiliate-provider', provider }),
+      });
+      const body = await response.json() as { affiliateProvider?: 'earnly' | 'extrape'; error?: string };
+      if (!response.ok) throw new Error(body.error ?? 'Could not update affiliate provider');
+      setData(current => ({ ...current, affiliateProvider: body.affiliateProvider ?? provider }));
+      setNote(provider === 'earnly'
+        ? 'Telegram Buy links will prefer Earnly (ExtraPe fallback).'
+        : 'Telegram Buy links will prefer ExtraPe.');
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not update affiliate provider');
+    } finally {
+      setAffiliateProviderBusy(false);
+    }
+  };
+
   const toggleTelegramPoll = async () => {
     setTelegramPollBusy(true);
     try {
@@ -340,6 +383,21 @@ export default function ManualSupercoinsPanel() {
     }
   };
 
+  const copyBuyLink = async (deal: Deal) => {
+    const link = preferredBuyLink(deal, data.affiliateProvider ?? 'earnly');
+    if (!link) {
+      setError('No buy link available for this watch.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(link.url);
+      setNote(`Copied ${link.source} link for ${deal.label || deal.productId}.`);
+      setError('');
+    } catch {
+      setError('Clipboard unavailable — copy failed.');
+    }
+  };
+
   const allItems = [...(data.items ?? [])].sort((left, right) => (right.supercoinPercentage ?? 0) - (left.supercoinPercentage ?? 0));
   const inStockCount = allItems.filter(item => item.inStock === true).length;
   const outOfStockCount = allItems.filter(item => item.inStock === false).length;
@@ -353,6 +411,7 @@ export default function ManualSupercoinsPanel() {
   const busy = scanning || waiting;
   const progressPercent = progress?.percent ?? 0;
   const showStop = auto || scanning || waiting;
+  const affiliateProvider = data.affiliateProvider ?? 'earnly';
   const timerLabel = scanning
     ? (progress ? `${progress.checked}/${progress.total}` : 'Running')
     : waiting && waitSeconds != null
@@ -370,6 +429,24 @@ export default function ManualSupercoinsPanel() {
         <p>Automatic scan every 30s after each run finishes. Checks SuperCoins banners and normal Flipkart pincode stock.</p>
       </div>
       <div className="fk-watch-actions">
+        <div className="tabs" style={{ marginRight: 4 }} title="Which affiliate link Telegram Buy uses">
+          <button
+            type="button"
+            className={affiliateProvider === 'earnly' ? 'tab active' : 'tab'}
+            onClick={() => void setAffiliateProvider('earnly')}
+            disabled={adding || affiliateProviderBusy}
+          >
+            Earnly
+          </button>
+          <button
+            type="button"
+            className={affiliateProvider === 'extrape' ? 'tab active' : 'tab'}
+            onClick={() => void setAffiliateProvider('extrape')}
+            disabled={adding || affiliateProviderBusy}
+          >
+            ExtraPe
+          </button>
+        </div>
         <button className="btn secondary" type="button" onClick={() => setAddOpen(open => !open)} disabled={adding}>
           <Plus size={15}/>{addOpen ? 'Close' : 'Add link'}
         </button>
@@ -466,12 +543,35 @@ export default function ManualSupercoinsPanel() {
             </div>
             <div className="fk-watch-math"><span>Cashback-to-price ratio</span><b>{deal.supercoinPercentage ?? 0}%</b></div>
             {deal.stockCheckedAt && <div className="fk-watch-math"><span>Pincode stock</span><b>{deal.inStock ? `${deal.stockDeliverableCount ?? 0} pins` : 'None'}</b></div>}
+            {(() => {
+              const link = preferredBuyLink(deal, affiliateProvider);
+              return link ? (
+                <div className="fk-watch-math">
+                  <span>Buy link · {link.source}</span>
+                  <b style={{ maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={link.url}>
+                    {link.url.replace(/^https?:\/\//, '')}
+                  </b>
+                </div>
+              ) : null;
+            })()}
           </div>
           <footer>
             <button type="button" className="fk-watch-availability" onClick={() => void remove(deal.productId)} disabled={busy || adding}>
               <Trash2 size={15}/>Remove
             </button>
-            <button type="button" onClick={() => window.open(deal.sourceShortUrl || deal.productUrl, '_blank', 'noopener,noreferrer')}>
+            <button
+              type="button"
+              className="fk-watch-availability"
+              onClick={() => void copyBuyLink(deal)}
+              disabled={adding || !preferredBuyLink(deal, affiliateProvider)}
+              title="Copy the Telegram Buy link for the selected provider"
+            >
+              <Copy size={15}/>Copy link
+            </button>
+            <button type="button" onClick={() => {
+              const link = preferredBuyLink(deal, affiliateProvider);
+              window.open(link?.url || deal.sourceShortUrl || deal.productUrl, '_blank', 'noopener,noreferrer');
+            }}>
               Open link<ArrowUpRight size={16}/>
             </button>
           </footer>

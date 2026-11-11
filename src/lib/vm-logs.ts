@@ -1,0 +1,86 @@
+import { spawn } from 'node:child_process';
+import { homedir } from 'node:os';
+import path from 'node:path';
+
+export type VmLogSource = 'scan' | 'poll';
+
+const LOG_FILES: Record<VmLogSource, string> = {
+  scan: '/tmp/manual-scan-loop.log',
+  poll: '/tmp/telegram-poll.log',
+};
+
+export function vmLogFile(source: VmLogSource) {
+  return LOG_FILES[source];
+}
+
+export function vmSshConfig() {
+  const host = (process.env.VM_HOST || 'ubuntu@130.210.111.99').trim();
+  const key = (process.env.SSH_KEY || path.join(homedir(), '.ssh', 'id_ed25519')).trim();
+  return { host, key };
+}
+
+export function parseVmLogSource(value: string | null): VmLogSource {
+  return value === 'poll' ? 'poll' : 'scan';
+}
+
+export async function fetchVmLogTail(source: VmLogSource, lines = 120) {
+  const safeLines = Math.min(Math.max(Math.floor(lines) || 120, 20), 500);
+  const { host, key } = vmSshConfig();
+  const file = vmLogFile(source);
+  const remote = `tail -n ${safeLines} ${file} 2>/dev/null || echo "(log missing: ${file})"`;
+
+  return await new Promise<{ text: string; host: string; file: string }>((resolve, reject) => {
+    const child = spawn(
+      'ssh',
+      [
+        '-i', key,
+        '-o', 'BatchMode=yes',
+        '-o', 'StrictHostKeyChecking=no',
+        '-o', 'ConnectTimeout=8',
+        host,
+        remote,
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`SSH timed out while reading ${file}`));
+    }, 15_000);
+    child.stdout.on('data', chunk => { stdout += String(chunk); });
+    child.stderr.on('data', chunk => { stderr += String(chunk); });
+    child.on('error', error => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve({ text: stdout.replace(/\s+$/, '') + '\n', host, file });
+        return;
+      }
+      reject(new Error(stderr.trim() || `SSH exited with code ${code}`));
+    });
+  });
+}
+
+export function spawnVmLogFollow(source: VmLogSource, lines = 80) {
+  const safeLines = Math.min(Math.max(Math.floor(lines) || 80, 20), 300);
+  const { host, key } = vmSshConfig();
+  const file = vmLogFile(source);
+  const remote = `tail -n ${safeLines} -f ${file}`;
+  return spawn(
+    'ssh',
+    [
+      '-i', key,
+      '-o', 'BatchMode=yes',
+      '-o', 'StrictHostKeyChecking=no',
+      '-o', 'ConnectTimeout=8',
+      '-o', 'ServerAliveInterval=15',
+      host,
+      remote,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+}

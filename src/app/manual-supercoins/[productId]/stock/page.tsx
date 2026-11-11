@@ -6,6 +6,7 @@ import {
 } from '@/lib/manual-supercoin-notify';
 import {
   buyUrlForManualSupercoinWatch,
+  getManualSupercoinAffiliateProvider,
   getManualSupercoinWatch,
 } from '@/lib/manual-supercoin-watches';
 
@@ -56,7 +57,8 @@ export default async function ManualSupercoinStockPage({ params }: PageProps) {
 
   const pins = parsePins(watch.stockPins);
   const title = cleanManualSupercoinTitle(watch.title, watch.label);
-  const buyUrl = buyUrlForManualSupercoinWatch(watch);
+  const preferred = await getManualSupercoinAffiliateProvider();
+  const buyUrl = buyUrlForManualSupercoinWatch(watch, preferred);
   const checkedAt = watch.stockCheckedAt
     ? new Date(watch.stockCheckedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
     : null;

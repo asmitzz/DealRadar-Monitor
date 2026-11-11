@@ -19,12 +19,14 @@ import {
   failRunningManualSupercoinScanRuns,
   failStaleManualSupercoinScanRuns,
   flipkartCookieHeader,
+  getManualSupercoinAffiliateProvider,
   hasRunningManualSupercoinScan,
   isManualSupercoinScanCoolingDown,
   latestManualSupercoinScanRun,
   listManualSupercoinWatches,
   manualSupercoinNextRunAt,
   resetManualSupercoinNotifyState,
+  setManualSupercoinAffiliateProvider,
   startManualSupercoinScanRun,
   upsertManualSupercoinWatch,
 } from '@/lib/manual-supercoin-watches';
@@ -41,6 +43,10 @@ const addSchema = z.object({
 const scanSchema = z.object({ action: z.literal('scan') });
 const stopSchema = z.object({ action: z.literal('stop') });
 const resetNotifySchema = z.object({ action: z.literal('reset-notify') });
+const affiliateProviderSchema = z.object({
+  action: z.literal('set-affiliate-provider'),
+  provider: z.enum(['earnly', 'extrape']),
+});
 const removeSchema = z.object({
   action: z.literal('remove'),
   productId: z.string().trim().regex(/^[A-Z0-9]{16}$/),
@@ -56,10 +62,11 @@ async function stopScan() {
 export async function GET() {
   try {
     await failStaleManualSupercoinScanRuns();
-    const [items, latestScan, scanning] = await Promise.all([
+    const [items, latestScan, scanning, affiliateProvider] = await Promise.all([
       listManualSupercoinWatches({ activeOnly: true }),
       latestManualSupercoinScanRun(),
       hasRunningManualSupercoinScan(),
+      getManualSupercoinAffiliateProvider(),
     ]);
     const processRunning = (await listManualSupercoinScanPids()).length > 0;
     const withBanner = items.filter(item => item.hasBanner);
@@ -93,6 +100,7 @@ export async function GET() {
         eligible: eligible.length,
         inStock,
       },
+      affiliateProvider,
       latestScan,
       items: withBanner,
       allActive: items,
@@ -163,6 +171,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ started: true, runId, pid: child.pid ?? null }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
+    if (action === 'set-affiliate-provider') {
+      const parsed = affiliateProviderSchema.parse(body);
+      const provider = await setManualSupercoinAffiliateProvider(parsed.provider);
+      return NextResponse.json({ ok: true, affiliateProvider: provider }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
     if (action === 'remove') {
       const parsed = removeSchema.parse(body);
       await deactivateManualSupercoinWatch(parsed.productId);
@@ -185,7 +199,9 @@ export async function POST(request: Request) {
       }, { status: 422 });
     }
     await upsertManualSupercoinWatch(check, true);
-    const withAffiliate = await ensureManualSupercoinAffiliate(check.productId, check.productUrl);
+    const withAffiliate = await ensureManualSupercoinAffiliate(check.productId, check.productUrl, {
+      convertEarnly: true,
+    });
     return NextResponse.json({
       added: true,
       item: withAffiliate ?? check,

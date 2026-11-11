@@ -7,6 +7,7 @@ import {
   checkManualSupercoinUrl,
   finishManualSupercoinScanRun,
   flipkartCookieHeader,
+  getManualSupercoinAffiliateProvider,
   listManualSupercoinWatches,
   markManualSupercoinWatchError,
   startManualSupercoinScanRun,
@@ -15,10 +16,12 @@ import {
   upsertManualSupercoinWatch,
 } from '../src/lib/manual-supercoin-watches';
 import {
+  detectManualSupercoinPriceChange,
   formatManualSupercoinStockTelegramMessage,
   notifyManualSupercoinStockIfConfigured,
   pinsMatchingSeller,
   preferSellerName,
+  type ManualSupercoinPriceChange,
   type StockPin,
 } from '../src/lib/manual-supercoin-notify';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
@@ -207,32 +210,42 @@ async function main() {
           const inStock = matchedPins.length > 0;
           const stockChecked = Number(stock.checked ?? 0);
           const wasInStock = Boolean(watch.previouslyInStock);
+          const priceChange = wasInStock && inStock
+            ? detectManualSupercoinPriceChange(watch.price, check.price)
+            : null;
+          const shouldNotifyNewStock = Boolean(check.eligible && inStock && !wasInStock && seller);
+          const shouldNotifyPriceChange = Boolean(check.eligible && inStock && wasInStock && seller && priceChange);
           let notified = false;
 
-          if (check.eligible && inStock && !wasInStock && seller) {
+          if (shouldNotifyNewStock || shouldNotifyPriceChange) {
             try {
               const withAffiliate = await ensureManualSupercoinAffiliate(
                 check.productId,
                 check.productUrl || check.sourceShortUrl || watch.sourceShortUrl,
               );
+              const preferred = await getManualSupercoinAffiliateProvider();
               const buyUrl = buyUrlForManualSupercoinWatch(withAffiliate ?? {
                 affiliateUrl: null,
-                affiliateStatus: 'pending',
+                affiliateStatus: 'pending' as const,
+                earnlyAffiliateUrl: null,
+                earnlyAffiliateStatus: 'skipped' as const,
                 productUrl: check.productUrl,
                 sourceShortUrl: check.sourceShortUrl ?? watch.sourceShortUrl,
-              });
+              }, preferred);
               const message = formatManualSupercoinStockTelegramMessage({
                 label: check.label,
                 title: check.title,
                 brand: check.brand,
                 productId: check.productId,
                 price: check.price,
+                previousPrice: shouldNotifyPriceChange ? watch.price : null,
                 coinAmount: check.coinAmount,
                 supercoinPercentage: check.supercoinPercentage,
                 seller,
                 locationCount: matchedPins.length,
                 // Only after a prior alert (OOS → in again). Fresh first notify has no header.
-                isRestock: Boolean(watch.lastStockNotifiedAt),
+                isRestock: shouldNotifyNewStock ? Boolean(watch.lastStockNotifiedAt) : false,
+                priceChange: shouldNotifyPriceChange ? priceChange as ManualSupercoinPriceChange : null,
               });
               // Persist pins before notify so View locations DM can load them.
               await updateManualSupercoinStock({
@@ -259,6 +272,10 @@ async function main() {
                 pins: matchedPins.length,
                 buyUrl,
                 reason: 'reason' in result ? result.reason : undefined,
+                kind: shouldNotifyPriceChange ? 'price_change' : (watch.lastStockNotifiedAt ? 'restock' : 'first_stock'),
+                priceChange,
+                previousPrice: watch.price,
+                price: check.price,
               }));
             } catch (notifyError) {
               console.log(JSON.stringify({
@@ -291,6 +308,9 @@ async function main() {
             matchedPins: matchedPins.length,
             allDeliverable: allPins.length,
             newlyInStock: inStock && !wasInStock,
+            priceChange,
+            previousPrice: watch.price,
+            price: check.price,
             notified,
           }));
         } catch (stockError) {
