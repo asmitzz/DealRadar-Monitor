@@ -292,8 +292,8 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     const scanCompleted = Boolean(watch.stockCheckedAt);
     const outOfStock = watch.inStock === false;
     const text = scanCompleted && outOfStock
-      ? 'Out of stock — no delivery locations right now. Checking again…'
-      : 'No locations saved yet. Checking live stock now…';
+      ? 'Out of stock — no delivery locations right now.'
+      : 'No locations saved yet. Wait for the next scan.';
     await answerTelegramCallbackQuery({
       callbackQueryId: query.id,
       text,
@@ -352,7 +352,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
         text: pagePayload.text,
         inlineKeyboard: keyboard,
       });
-      await answerOnce({ text: 'Refreshing locations…' });
+      await answerOnce();
       scheduleViewLocationsPinRefresh({
         ...refreshTarget,
         chatId: existingChatId,
@@ -383,7 +383,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     // Do not pass answerCallbackQuery url here: Telegram only allows t.me/<bot>?start=…
     // which re-sends /start every click. DM is already delivered above.
     await answerOnce({
-      text: 'Locations sent. Refreshing in background…',
+      text: 'Locations sent to your DM.',
     });
     scheduleViewLocationsPinRefresh({
       ...refreshTarget,
