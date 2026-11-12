@@ -2,9 +2,22 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { db } from './db';
 import {
+  cleanFlipkartProductTitle,
   deriveSuperCoinPercentage,
+  flipkartCanonicalProductUrl,
+  isStubFlipkartProductTitle,
+  isStubFlipkartProductUrl,
   normalizeFlipkartProductUrl,
+  pickFlipkartProductTitle,
   readProductHtmlOffer,
+} from './flipkart-supercoins';
+
+export {
+  cleanFlipkartProductTitle,
+  flipkartCanonicalProductUrl,
+  isStubFlipkartProductTitle,
+  isStubFlipkartProductUrl,
+  pickFlipkartProductTitle,
 } from './flipkart-supercoins';
 
 export const MANUAL_SUPERCOIN_MIN_PRICE = 1200;
@@ -272,32 +285,48 @@ export async function checkManualSupercoinUrl(input: {
   cookie: string;
 }): Promise<ManualSupercoinCheck> {
   const resolved = await resolveShortOrProductUrl(input.url, input.fallbackUrl);
-  const { html, finalUrl } = await fetchProductHtml(resolved.productUrl, input.cookie);
-  const offer = readProductHtmlOffer(html);
-  const normalized = normalizeFlipkartProductUrl(finalUrl) ?? resolved.productUrl;
-  const productId = pidFromProductUrl(normalized)
+  let fetchUrl = resolved.productUrl;
+  let { html, finalUrl } = await fetchProductHtml(fetchUrl, input.cookie);
+  let offer = readProductHtmlOffer(html);
+  let normalized = normalizeFlipkartProductUrl(finalUrl) ?? resolved.productUrl;
+  let productId = pidFromProductUrl(normalized)
     ?? pidFromProductUrl(resolved.productUrl)
     ?? pidFromProductHtml(html);
   if (!productId) throw new Error(`Missing pid for ${input.url}`);
+  let listingId = lidFromProductUrl(normalized) ?? lidFromProductUrl(resolved.productUrl);
+  let title = pickFlipkartProductTitle(html, input.label);
+
+  // Stub shells (/a/p/i, /x/p/x) often have no real <title>; retry canonical PDP.
+  if (isStubFlipkartProductUrl(normalized) || isStubFlipkartProductTitle(title)) {
+    fetchUrl = flipkartCanonicalProductUrl(productId, listingId);
+    ({ html, finalUrl } = await fetchProductHtml(fetchUrl, input.cookie));
+    offer = readProductHtmlOffer(html);
+    normalized = normalizeFlipkartProductUrl(finalUrl) ?? fetchUrl;
+    productId = pidFromProductUrl(normalized) ?? productId;
+    listingId = lidFromProductUrl(normalized) ?? listingId;
+    title = pickFlipkartProductTitle(html, title ?? input.label) ?? title;
+  }
+
   const productUrl = pidFromProductUrl(normalized)
     ? normalized
     : withFlipkartProductPid(normalized, productId);
   const price = offer.price;
   const percentage = deriveSuperCoinPercentage(offer.coinAmount, price);
   const hasBanner = Boolean(offer.bannerText);
-  const titleMatch = html.match(/<title>(.*?)<\/title>/i);
-  const title = titleMatch
-    ? titleMatch[1].replace(/\s+/g, ' ').replace(/ \| Flipkart\.com.*/i, '').trim().slice(0, 300)
-    : input.label;
   const brandMatch = html.match(/"brand"\s*:\s*\{\s*"@type"\s*:\s*"Brand"\s*,\s*"name"\s*:\s*"([^"]+)"/i)
     ?? html.match(/"brand"\s*:\s*"([^"]+)"/i);
+  const resolvedTitle = title
+    ?? (!isStubFlipkartProductTitle(input.label) ? cleanFlipkartProductTitle(input.label) : null)
+    ?? `Watch ${productId}`;
   return {
-    label: input.label,
+    label: !isStubFlipkartProductTitle(input.label) ? input.label : resolvedTitle,
     sourceShortUrl: input.sourceShortUrl ?? null,
-    productUrl,
+    productUrl: isStubFlipkartProductUrl(productUrl)
+      ? flipkartCanonicalProductUrl(productId, listingId)
+      : productUrl,
     productId,
-    listingId: lidFromProductUrl(productUrl) ?? lidFromProductUrl(resolved.productUrl),
-    title,
+    listingId: listingId ?? lidFromProductUrl(resolved.productUrl),
+    title: resolvedTitle,
     brand: brandMatch?.[1] ?? null,
     imageUrl: offer.imageUrl,
     price,
@@ -449,11 +478,26 @@ export async function upsertManualSupercoinWatch(check: ManualSupercoinCheck, ac
       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NULL,now(),$17
     )
     ON CONFLICT (product_id) DO UPDATE SET
-      label = EXCLUDED.label,
+      label = CASE
+        WHEN EXCLUDED.label ~* '^(?:[AXI]|Item)[[:space:]]+Store[[:space:]]+Online'
+          OR EXCLUDED.label ~* 'Store Online[[:space:]]*-[[:space:]]*Buy'
+        THEN flipkart_manual_supercoin_watches.label
+        ELSE EXCLUDED.label
+      END,
       source_short_url = COALESCE(EXCLUDED.source_short_url, flipkart_manual_supercoin_watches.source_short_url),
-      product_url = EXCLUDED.product_url,
+      product_url = CASE
+        WHEN EXCLUDED.product_url ~* '/(x/p/x|a/p/i|flipkart/p/item)(\\?|$)'
+        THEN COALESCE(NULLIF(flipkart_manual_supercoin_watches.product_url, ''), EXCLUDED.product_url)
+        ELSE EXCLUDED.product_url
+      END,
       listing_id = COALESCE(EXCLUDED.listing_id, flipkart_manual_supercoin_watches.listing_id),
-      title = COALESCE(EXCLUDED.title, flipkart_manual_supercoin_watches.title),
+      title = CASE
+        WHEN EXCLUDED.title IS NULL THEN flipkart_manual_supercoin_watches.title
+        WHEN EXCLUDED.title ~* '^(?:[AXI]|Item)[[:space:]]+Store[[:space:]]+Online'
+          OR EXCLUDED.title ~* 'Store Online[[:space:]]*-[[:space:]]*Buy'
+        THEN COALESCE(flipkart_manual_supercoin_watches.title, EXCLUDED.title)
+        ELSE EXCLUDED.title
+      END,
       brand = COALESCE(EXCLUDED.brand, flipkart_manual_supercoin_watches.brand),
       image_url = COALESCE(EXCLUDED.image_url, flipkart_manual_supercoin_watches.image_url),
       price = EXCLUDED.price,

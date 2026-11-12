@@ -175,6 +175,26 @@ type PendingStockWork = {
   wasInStock: boolean;
 };
 
+/** Default 1 preserves sequential VM behaviour; raise on Mac for daytime speed. */
+function productWorkerCount() {
+  return Math.max(1, Math.min(8, Number(process.env.MANUAL_SUPERCOIN_PRODUCT_WORKERS || '1') || 1));
+}
+
+async function mapPool<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>) {
+  if (!items.length) return;
+  let next = 0;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(Array.from({ length: limit }, async () => {
+    for (;;) {
+      if (stopRequested()) throw new Error('Scan stopped.');
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      await worker(items[index]!);
+    }
+  }));
+}
+
 async function main() {
   const watches = sortWatchesEligibleFirst(
     await listManualSupercoinWatches({ activeOnly: true }),
@@ -196,6 +216,8 @@ async function main() {
     label: 'Starting…',
   });
   const priorEligible = watches.filter(watch => watch.eligible).length;
+  const productWorkers = productWorkerCount();
+  const stockWorkers = Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
   console.log(JSON.stringify({
     event: 'scan_started',
     runId,
@@ -203,6 +225,8 @@ async function main() {
     priorEligible,
     priorNonEligible: watches.length - priorEligible,
     order: 'eligible_first',
+    productWorkers,
+    stockWorkers,
   }));
   const cookie = await flipkartCookieHeader();
   let checked = 0;
@@ -374,7 +398,8 @@ async function main() {
   try {
     // Pass 1: offer/eligibility checks. Previously-eligible first.
     // Currently-eligible products get stock immediately; non-eligible stock is deferred.
-    for (const watch of watches) {
+    // productWorkers>1 (Mac daytime) runs several products at once; VM keeps default 1.
+    await mapPool(watches, productWorkers, async watch => {
       if (stopRequested()) throw new Error('Scan stopped.');
       await updateManualSupercoinScanProgress({
         id: runId,
@@ -447,7 +472,7 @@ async function main() {
         failed,
         label: watch.label,
       });
-    }
+    });
 
     console.log(JSON.stringify({
       event: 'scan_eligible_stock_done',
@@ -457,7 +482,7 @@ async function main() {
     }));
 
     // Pass 2: stock-check non-eligible products after all eligible stock work.
-    for (const item of deferredStock) {
+    await mapPool(deferredStock, productWorkers, async item => {
       if (stopRequested()) throw new Error('Scan stopped.');
       await updateManualSupercoinScanProgress({
         id: runId,
@@ -469,7 +494,7 @@ async function main() {
         label: item.watch.label,
       });
       await processStock(item, 'non_eligible');
-    }
+    });
 
     if (stopRequested()) throw new Error('Scan stopped.');
 

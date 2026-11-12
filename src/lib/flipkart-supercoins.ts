@@ -144,3 +144,67 @@ export function normalizeFlipkartProductUrl(value: string, base = 'https://www.f
     return null;
   }
 }
+
+/** Stub affiliate shells (/x/p/x, /a/p/i, /flipkart/p/item) — title is often "X Store Online". */
+export function isStubFlipkartProductUrl(url: string | null | undefined) {
+  if (!url) return true;
+  try {
+    const path = new URL(url).pathname.toLowerCase();
+    return (
+      path === '/x/p/x'
+      || path === '/a/p/i'
+      || path === '/flipkart/p/item'
+      || /^\/[axi]\/p\/[axi]$/i.test(path)
+    );
+  } catch {
+    return /\/x\/p\/x|\/a\/p\/i|\/flipkart\/p\/item/i.test(url);
+  }
+}
+
+export function isStubFlipkartProductTitle(title: string | null | undefined) {
+  const value = (title || '').trim();
+  if (!value) return true;
+  return /^(?:[AXI]|Item)\s+Store\s+Online\b/i.test(value)
+    || /\bStore Online\s*-\s*Buy\b/i.test(value);
+}
+
+/** Real PDP shell that usually carries the catalogue product name. */
+export function flipkartCanonicalProductUrl(productId: string, listingId?: string | null) {
+  const pid = productId.trim().toUpperCase();
+  const url = new URL(`https://www.flipkart.com/product/p/itm${pid.toLowerCase()}`);
+  url.searchParams.set('pid', pid);
+  if (listingId) url.searchParams.set('lid', listingId);
+  return url.toString();
+}
+
+export function cleanFlipkartProductTitle(raw: string | null | undefined) {
+  if (!raw) return null;
+  const title = raw
+    .replace(/&amp;/gi, '&')
+    .replace(/&#x27;/gi, "'")
+    .replace(/&#39;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*\|\s*Flipkart\.com.*$/i, '')
+    .replace(/\s*-\s*Buy\s+.+$/i, '')
+    .trim()
+    .slice(0, 300);
+  return title || null;
+}
+
+export function pickFlipkartProductTitle(html: string, fallback?: string | null) {
+  const candidates: Array<string | null | undefined> = [
+    html.match(/property="og:title"\s+content="([^"]+)"/i)?.[1],
+    html.match(/content="([^"]+)"\s+property="og:title"/i)?.[1],
+    html.match(/"@type"\s*:\s*"Product"[^]*?"name"\s*:\s*"([^"]+)"/i)?.[1],
+    html.match(/"productTitle"\s*:\s*"([^"]+)"/i)?.[1],
+    html.match(/<title>(.*?)<\/title>/i)?.[1],
+    fallback,
+  ];
+  for (const candidate of candidates) {
+    const cleaned = cleanFlipkartProductTitle(candidate);
+    if (cleaned && !isStubFlipkartProductTitle(cleaned)) return cleaned;
+  }
+  const fallbackClean = cleanFlipkartProductTitle(fallback);
+  return fallbackClean && !isStubFlipkartProductTitle(fallbackClean) ? fallbackClean : null;
+}

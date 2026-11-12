@@ -77,6 +77,13 @@ function formatTimer(totalSeconds: number) {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+function displayDealTitle(deal: Deal) {
+  const candidates = [deal.title, deal.label, deal.productId].filter(Boolean) as string[];
+  const isStub = (value: string) => /^(?:[AXI]|Item)\s+Store\s+Online\b/i.test(value)
+    || /\bStore Online\s*-\s*Buy\b/i.test(value);
+  return candidates.find(value => !isStub(value)) ?? deal.productId;
+}
+
 function preferredBuyLink(deal: Deal, preferred: 'earnly' | 'extrape') {
   const earnlyReady = deal.earnlyAffiliateStatus === 'ready' && Boolean(deal.earnlyAffiliateUrl);
   const extrapeReady = deal.affiliateStatus === 'ready' && Boolean(deal.affiliateUrl);
@@ -110,12 +117,19 @@ export default function ManualSupercoinsPanel() {
   const [affiliateProviderBusy, setAffiliateProviderBusy] = useState(false);
   const seenRunning = useRef(false);
   const startingRef = useRef(false);
+  const loadSeq = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   const scanning = data.status === 'running' || data.latestScan?.status === 'running' || starting;
   const waitDeadline = data.nextRunAt ? Date.parse(data.nextRunAt) : null;
-  // Cooldown/timer only applies while auto mode is on and stop has not been requested.
-  const waiting = auto && !scanning && !data.stopped && (data.status === 'waiting' || Boolean(waitDeadline && waitDeadline > now));
+  // Reflect server cooldown even if UI auto is off (Mac/VM scan-loop still runs).
+  const waiting = !scanning && !data.stopped && (
+    data.status === 'waiting' || Boolean(waitDeadline && waitDeadline > now)
+  );
   const waitSeconds = waiting && waitDeadline && waitDeadline > now ? secondsLeft(waitDeadline, now) : null;
+  const startingNext = !scanning && !waiting && !data.stopped && (
+    starting || (auto && seenRunning.current && data.status === 'success')
+  );
 
   const loadTelegramPoll = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -130,42 +144,35 @@ export default function ManualSupercoinsPanel() {
   }, []);
 
   const load = useCallback(async (signal?: AbortSignal) => {
+    const seq = ++loadSeq.current;
     try {
       const response = await fetch('/api/flipkart-manual-supercoins', { cache: 'no-store', signal });
       const body = await response.json() as ResponseBody;
       if (!response.ok) throw new Error(body.error ?? 'Could not load manual SuperCoins watches');
+      // Drop stale responses — overlapping polls used to re-apply an old "waiting" note.
+      if (signal?.aborted || seq !== loadSeq.current) return;
       setData(body);
       setError('');
       void loadTelegramPoll(signal);
       if (body.status === 'running' || body.latestScan?.status === 'running') {
-        const progress = body.progress;
-        setNote(progress?.label
-          ? `Scanning… ${progress.checked}/${progress.total} · ${progress.percent}%`
-          : 'Scanning banners and pincode stock…');
         startingRef.current = false;
         setStarting(false);
       } else if (body.stopped || body.status === 'stopped') {
-        setNote('Scanning stopped.');
         startingRef.current = false;
         setStarting(false);
-      } else if (body.status === 'waiting' && body.nextRunAt) {
-        setNote('Scan complete. Next automatic scan in 30s.');
+      } else if (body.status === 'waiting') {
         startingRef.current = false;
         setStarting(false);
-      } else if (body.latestScan?.status === 'success') {
-        setNote(`Last scan complete · ${body.coverage?.withBanner ?? 0} banners · ${body.coverage?.inStock ?? 0} in stock`);
-        startingRef.current = false;
-        setStarting(false);
-      } else if (body.latestScan?.status === 'failed' && body.latestScan.errorMessage) {
-        setNote(body.latestScan.errorMessage);
+      } else if (body.latestScan?.status === 'success' || body.latestScan?.status === 'failed') {
         startingRef.current = false;
         setStarting(false);
       }
     } catch (caught) {
       if ((caught as Error).name === 'AbortError') return;
+      if (seq !== loadSeq.current) return;
       setError(caught instanceof Error ? caught.message : 'Could not load manual SuperCoins watches');
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [loadTelegramPoll]);
 
@@ -176,18 +183,26 @@ export default function ManualSupercoinsPanel() {
 
   useEffect(() => {
     const controller = new AbortController();
+    loadAbortRef.current = controller;
     void load(controller.signal);
     return () => controller.abort();
   }, [load]);
 
+  // Always tick + refetch while this panel is mounted so cooldown/running stay live
+  // (scan-loop may be outside the UI; do not require auto/scanning to poll).
   useEffect(() => {
-    if (!scanning && !waiting && !auto) return;
     const timer = window.setInterval(() => {
       setNow(Date.now());
-      if (scanning) void load();
+      loadAbortRef.current?.abort();
+      const controller = new AbortController();
+      loadAbortRef.current = controller;
+      void load(controller.signal);
     }, scanning ? 2000 : 1000);
-    return () => window.clearInterval(timer);
-  }, [scanning, waiting, auto, load]);
+    return () => {
+      window.clearInterval(timer);
+      loadAbortRef.current?.abort();
+    };
+  }, [scanning, load]);
 
   const scan = useCallback(async (source: 'user' | 'auto' = 'user') => {
     if (startingRef.current) return;
@@ -408,7 +423,7 @@ export default function ManualSupercoinsPanel() {
   });
   const coverage = data.coverage;
   const progress = data.progress;
-  const busy = scanning || waiting;
+  const busy = scanning || waiting || startingNext;
   const progressPercent = progress?.percent ?? 0;
   const showStop = auto || scanning || waiting;
   const affiliateProvider = data.affiliateProvider ?? 'earnly';
@@ -416,9 +431,28 @@ export default function ManualSupercoinsPanel() {
     ? (progress ? `${progress.checked}/${progress.total}` : 'Running')
     : waiting && waitSeconds != null
       ? formatTimer(waitSeconds)
-      : auto
-        ? formatTimer(SCAN_BREAK_MS / 1000)
-        : '—';
+      : startingNext
+        ? '…'
+        : auto
+          ? formatTimer(SCAN_BREAK_MS / 1000)
+          : '—';
+  // Live status line — never rely on sticky setNote for scan/wait (that froze at "29s").
+  const statusLine = scanning
+    ? (progress?.label
+      ? `Scanning… ${progress.checked}/${progress.total} · ${progress.percent}%`
+      : 'Scanning banners and pincode stock…')
+    : data.stopped || data.status === 'stopped'
+      ? 'Scanning stopped.'
+      : waiting && waitSeconds != null
+        ? `Scan complete. Next automatic scan in ${waitSeconds}s.`
+        : waiting || startingNext
+          ? 'Starting next automatic scan…'
+          : data.latestScan?.status === 'failed' && data.latestScan.errorMessage
+            ? data.latestScan.errorMessage
+            : data.latestScan?.status === 'success'
+              ? `Last scan complete · ${coverage?.withBanner ?? 0} banners · ${coverage?.inStock ?? 0} in stock`
+              : null;
+  const displayNote = statusLine ?? note;
 
   return <section className="fk-watch-catalogue">
     <header className="fk-watch-hero">
@@ -452,7 +486,7 @@ export default function ManualSupercoinsPanel() {
         </button>
         <button className="btn primary" type="button" onClick={() => void scan('user')} disabled={busy || loading || adding}>
           <RefreshCw size={15} className={scanning ? 'spin' : ''}/>
-          {scanning ? 'Scanning…' : waiting && waitSeconds != null ? `Next ${formatTimer(waitSeconds)}` : 'Scan'}
+          {scanning ? 'Scanning…' : waiting && waitSeconds != null ? `Next ${formatTimer(waitSeconds)}` : startingNext ? 'Starting…' : 'Scan'}
         </button>
         {showStop && <button className="btn secondary fk-watch-stop" type="button" onClick={() => void stop()} disabled={adding}>
           {scanning ? 'Stop scan' : 'Stop auto'}
@@ -509,7 +543,7 @@ export default function ManualSupercoinsPanel() {
       </div>
       <span>{items.length} shown</span>
     </div>
-    {note && <p className="fk-watch-rescan-note">{note}</p>}
+    {displayNote && <p className="fk-watch-rescan-note">{displayNote}</p>}
     {error && <div className="gold-alert"><ShieldCheck size={17}/><span><b>Manual SuperCoins</b>{error}</span></div>}
 
     {loading && !allItems.length ? <div className="fk-watch-empty"><RefreshCw size={24} className="spin"/><b>Loading…</b></div>
@@ -520,7 +554,7 @@ export default function ManualSupercoinsPanel() {
           <div className="fk-watch-media">
             {deal.imageUrl
               // eslint-disable-next-line @next/next/no-img-element
-              ? <img src={deal.imageUrl} alt={deal.title ?? deal.label} loading="lazy" referrerPolicy="no-referrer"/>
+              ? <img src={deal.imageUrl} alt={displayDealTitle(deal)} loading="lazy" referrerPolicy="no-referrer"/>
               : <Watch size={40}/>}
             {deal.eligible && <em className="fk-watch-eligible">SuperCoins eligible</em>}
           </div>
@@ -532,7 +566,7 @@ export default function ManualSupercoinsPanel() {
                 {deal.inStock === false && <em className="fk-watch-unavailable">Out of stock</em>}
               </span>
             </div>
-            <h3>{deal.title ?? deal.label}</h3>
+            <h3>{displayDealTitle(deal)}</h3>
             <div className="fk-watch-price"><strong>{deal.price != null ? money(deal.price) : '—'}</strong><span>Product price</span></div>
             <div className="fk-watch-coins">
               <Coins size={18}/>

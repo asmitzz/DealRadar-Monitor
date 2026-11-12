@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const TELEGRAM_POLL_MATCH = 'scripts/telegram-bot-poll.ts';
@@ -62,20 +62,44 @@ export async function startTelegramPollProcess() {
   }
 
   mkdirSync(path.dirname(TELEGRAM_POLL_LOG), { recursive: true });
-  const log = openSync(TELEGRAM_POLL_LOG, 'a');
-  const child = spawn(
-    process.execPath,
-    ['./node_modules/tsx/dist/cli.mjs', '--env-file=.env', 'scripts/telegram-bot-poll.ts'],
+  // New session + nohup: poll must leave next-server / Cursor shell process groups.
+  // nohup alone ignores SIGHUP only — SIGTERM to the parent group still kills the poller.
+  const tsxCli = path.join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  const starter = spawn(
+    '/bin/bash',
+    [
+      '-c',
+      `nohup "$1" "$2" --env-file=.env scripts/telegram-bot-poll.ts >>"$3" 2>&1 < /dev/null & echo $!`,
+      'telegram-poll-start',
+      process.execPath,
+      tsxCli,
+      TELEGRAM_POLL_LOG,
+    ],
     {
       cwd: process.cwd(),
-      detached: true,
-      stdio: ['ignore', log, log],
       env: { ...process.env },
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
     },
   );
-  if (child.pid) writePidFile(child.pid);
-  child.unref();
-  return { started: true as const, alreadyRunning: false as const, pid: child.pid ?? null };
+  const pidText = await new Promise<string>((resolve, reject) => {
+    let out = '';
+    let err = '';
+    starter.stdout?.on('data', chunk => { out += String(chunk); });
+    starter.stderr?.on('data', chunk => { err += String(chunk); });
+    starter.on('error', reject);
+    starter.on('close', code => {
+      if (code === 0) resolve(out.trim());
+      else reject(new Error(err.trim() || `telegram poll start exited ${code}`));
+    });
+  });
+  try { starter.unref(); } catch { /* already closed */ }
+  const pid = Number(pidText.split('\n').filter(Boolean).at(-1));
+  if (!pid || !pidAlive(pid)) {
+    throw new Error('Telegram poller did not stay running after start');
+  }
+  writePidFile(pid);
+  return { started: true as const, alreadyRunning: false as const, pid };
 }
 
 export async function stopTelegramPollProcess() {
