@@ -29,7 +29,7 @@ test('reminds only after the in-stock notify interval', () => {
     lastStockNotifiedAt: new Date(now - twelveHours).toISOString(),
     now,
   }), true);
-  assert.equal(manualSupercoinReminderIntervalMs({ MANUAL_SUPERCOIN_REMINDER_HOURS: '6' } as NodeJS.ProcessEnv), 6 * 60 * 60 * 1000);
+  assert.equal(manualSupercoinReminderIntervalMs({ MANUAL_SUPERCOIN_REMINDER_HOURS: '6' } as unknown as NodeJS.ProcessEnv), 6 * 60 * 60 * 1000);
 });
 
 test('formats price-change Telegram headers in English', () => {

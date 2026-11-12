@@ -99,8 +99,15 @@ function defaultControls() {
 function readLaneControls() {
   const controls = defaultControls();
   try {
-    const payload = JSON.parse(readFileSync(LANE_CONTROL_FILE, 'utf8')) as { enabled?: Record<string, boolean> } | Record<string, boolean>;
-    const enabled = 'enabled' in payload && payload.enabled ? payload.enabled : payload as Record<string, boolean>;
+    const payload = JSON.parse(readFileSync(LANE_CONTROL_FILE, 'utf8')) as unknown;
+    const enabled =
+      payload &&
+      typeof payload === 'object' &&
+      'enabled' in payload &&
+      (payload as { enabled?: unknown }).enabled &&
+      typeof (payload as { enabled?: unknown }).enabled === 'object'
+        ? (payload as { enabled: Record<string, boolean> }).enabled
+        : (payload as Record<string, boolean>);
     for (const lane of GOLD_CATALOGUE_LANES) {
       if (lane in enabled) controls[lane] = Boolean(enabled[lane]);
     }
