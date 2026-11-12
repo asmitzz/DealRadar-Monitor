@@ -88,6 +88,8 @@ SQL migrations live in `db/migrations/` and are tracked in `schema_migrations`.
 | `npm run affiliate:manual-supercoins` | Backfill Extrape links for Manual watches |
 | `npm run flipkart:export-cookie` | Export Flipkart cookie from local Chrome profile |
 | `npm run flipkart:sync-cookie-vm` | Push cookie to VM `.env` and restart scan loop |
+| `npm run oci:vm:start` / `stop` / `status` | Soft-start / soft-stop / status the Oracle Compute VM (`scripts/oci-vm-ctl.sh`) |
+| `npm run oci:workers:start` / `stop` / `status` | Cutover scan+poll Mac ↔ VM (`scripts/oci-vm-workers.sh`) |
 | `npm run scan:flipkart-pincodes` | CLI pincode stock (`scripts/flipkart-pincode-stock.py`) |
 | `npm run scan:gold-catalogue-watch` | Gold catalogue watcher |
 | `npm run scan:multistore-gold` | Independent multi-store 24K gold POC |
@@ -128,6 +130,50 @@ Defaults: `MANUAL_SUPERCOIN_SCAN_INTERVAL_MS=60000`, `MANUAL_SUPERCOIN_STOCK_WOR
 
 Live log UI: Manual SuperCoins panel → VM logs, or `GET /api/vm-logs?source=scan|poll` (SSH tail / SSE). Requires `VM_HOST` + `SSH_KEY`.
 
+### Start / stop the Oracle VM (OCI CLI)
+
+Requires [OCI CLI](https://docs.oracle.com/en-us/iaas/Content/API/SDKDocs/cliinstall.htm) installed and authenticated (`~/.oci/config`). From the Mac repo root:
+
+```bash
+npm run oci:vm:status   # display-name + lifecycle-state
+npm run oci:vm:stop     # soft-stop; waits until STOPPED
+npm run oci:vm:start    # soft-start; waits until RUNNING
+```
+
+Same script: `./scripts/oci-vm-ctl.sh start|stop|status`.
+
+Optional overrides (env or `.env`): `OCI_INSTANCE_ID`, `OCI_REGION` (default `ap-mumbai-1`), `OCI_WAIT_SECONDS` (default `300`). The script defaults to the current Mumbai E3.Flex box (`130.210.34.20`). Soft-stop keeps the boot volume and public IP association; billing for OCPU/memory pauses while STOPPED.
+
+Power the box with `oci:vm:*`, then cut workers over with `oci:workers:*` (below).
+
+### Worker cutover Mac ↔ VM (scan + Telegram poll)
+
+`oci:workers:*` moves **both** scan-loop and telegram-poll between hosts so only one Telegram poller owns `getUpdates`.
+
+| Command | Effect |
+| --- | --- |
+| `npm run oci:workers:start` | **→ VM:** stop Mac scan+poll, then start both on the VM |
+| `npm run oci:workers:stop` | **→ Mac:** stop VM scan+poll, then start both on Mac (LaunchAgent scan + nohup poll) |
+| `npm run oci:workers:status` | Short line per host: `scan=up/down` + `poll=up/down` (pids) |
+
+Same script: `./scripts/oci-vm-workers.sh start|stop|status`.
+
+`start` needs the Compute instance **RUNNING** (`npm run oci:vm:start` first). `stop` still starts Mac even if the VM is already powered off / SSH fails. Override host/key via `VM_HOST` / `SSH_KEY` (or `.env`).
+
+Logs: VM `/tmp/manual-scan-loop.log` + `/tmp/telegram-poll.log`; Mac `/tmp/manual-scan-loop.log` + `.dealradar/telegram-bot-poll.log`.
+
+Typical night / morning:
+
+```bash
+# night → OCI
+npm run oci:vm:start
+npm run oci:workers:start
+
+# morning → Mac (then optionally power off the box)
+npm run oci:workers:stop
+npm run oci:vm:stop
+```
+
 ### Cookie refresh (Mac → VM)
 
 ```bash
@@ -135,7 +181,7 @@ Live log UI: Manual SuperCoins panel → VM logs, or `GET /api/vm-logs?source=sc
 npm run flipkart:sync-cookie-vm
 ```
 
-Exports cookie, updates VM `FLIPKART_COOKIE`, restarts the scan loop. Override host/key via `VM_HOST` / `SSH_KEY` (defaults `ubuntu@130.210.111.99`, `~/.ssh/id_ed25519`).
+Exports cookie, updates VM `FLIPKART_COOKIE`, restarts the scan loop. Override host/key via `VM_HOST` / `SSH_KEY` (defaults `ubuntu@130.210.34.20`, `~/.ssh/id_ed25519`).
 
 ### Key code
 
@@ -316,12 +362,15 @@ DealRadar ops context:
 
 - Repo: DealRadar-Monitor (branch feat/goal-deals or current working branch).
 - Shared DB: Neon Postgres via DATABASE_URL (direct host, not -pooler).
-- Oracle Always Free VM (default ubuntu@130.210.111.99, SSH ~/.ssh/id_ed25519).
-- VM workers that must stay up:
+- Oracle VM (default ubuntu@130.210.34.20, SSH ~/.ssh/id_ed25519).
+- Start/stop VM: npm run oci:vm:start|stop|status (scripts/oci-vm-ctl.sh; needs oci CLI).
+- Worker cutover: npm run oci:workers:start (→ VM, stops Mac) | stop (→ Mac, stops VM) | status.
+- VM workers that must stay up when on OCI:
   1) npm run telegram:poll → /tmp/telegram-poll.log
   2) npm run scan:flipkart-manual-supercoins:loop → /tmp/manual-scan-loop.log
 - VM uses FLIPKART_COOKIE. Mac profile: .scrapling/flipkart-profile.
 - Cookie refresh from Mac: npm run flipkart:sync-cookie-vm
+- Only one telegram poller globally — oci:workers cutover enforces Mac ↔ VM.
 - Manual SuperCoins: scan all active watches; eligible flips false when offer drops (row kept).
 - UI list is banner-filtered; Neon still holds non-banner watches.
 - View locations: DM pins; not eligible → "SuperCoins offer is no longer eligible on this product."

@@ -15,6 +15,10 @@ const TSX = path.join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
 let stopping = false;
 process.on('SIGTERM', () => { stopping = true; });
 process.on('SIGINT', () => { stopping = true; });
+// Agent/terminal hangup must not tear down a LaunchAgent / nohup loop.
+process.on('SIGHUP', () => {
+  console.log(JSON.stringify({ event: 'manual_supercoin_scan_loop_sighup_ignored' }));
+});
 
 function sleep(ms: number) {
   return new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -26,6 +30,9 @@ function runScan() {
       cwd: process.cwd(),
       stdio: 'inherit',
       env: process.env,
+      // Keep child in this session so SIGTERM to the loop can stop a mid-scan cleanly,
+      // but do not attach to a controlling TTY that Cursor may close.
+      detached: false,
     });
     child.on('error', error => {
       console.error(JSON.stringify({ event: 'scan_spawn_failed', error: error.message }));

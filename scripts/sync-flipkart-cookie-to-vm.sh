@@ -9,7 +9,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VM_HOST="${VM_HOST:-ubuntu@130.210.111.99}"
+VM_HOST="${VM_HOST:-ubuntu@130.210.34.20}"
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_ed25519}"
 REMOTE_DIR="${REMOTE_DIR:-/home/ubuntu/DealRadar-Monitor}"
 COOKIE_TMP="$(mktemp /tmp/flipkart_cookie.XXXXXX)"
@@ -17,7 +17,7 @@ COOKIE_TMP="$(mktemp /tmp/flipkart_cookie.XXXXXX)"
 cleanup() { rm -f "$COOKIE_TMP"; }
 trap cleanup EXIT
 
-echo "→ Exporting Flipkart cookie from local profile…"
+echo "→ Exporting Flipkart cookie from local profile..."
 ./node_modules/.bin/tsx --env-file=.env scripts/export-flipkart-cookie.ts > "$COOKIE_TMP"
 COOKIE_LEN="$(wc -c < "$COOKIE_TMP" | tr -d ' ')"
 if [[ "$COOKIE_LEN" -lt 50 ]]; then
@@ -27,11 +27,11 @@ if [[ "$COOKIE_LEN" -lt 50 ]]; then
 fi
 echo "  cookie length: $COOKIE_LEN"
 
-echo "→ Uploading cookie + updating FLIPKART_COOKIE on $VM_HOST…"
+echo "→ Uploading cookie + updating FLIPKART_COOKIE on ${VM_HOST}..."
 scp -i "$SSH_KEY" -o StrictHostKeyChecking=accept-new \
-  "$COOKIE_TMP" "$VM_HOST:/tmp/flipkart_cookie_raw.txt"
+  "$COOKIE_TMP" "${VM_HOST}:/tmp/flipkart_cookie_raw.txt"
 
-ssh -i "$SSH_KEY" -o StrictHostKeyChecking=accept-new "$VM_HOST" \
+ssh -i "$SSH_KEY" -o StrictHostKeyChecking=accept-new "${VM_HOST}" \
   REMOTE_DIR="$REMOTE_DIR" bash -s <<'REMOTE'
 set -euo pipefail
 python3 - <<'PY'
@@ -53,7 +53,7 @@ Path("/tmp/flipkart_cookie_raw.txt").unlink(missing_ok=True)
 print("remote_cookie_updated", len(cookie))
 PY
 
-echo "→ Restarting Manual SuperCoins scan loop…"
+echo "→ Restarting Manual SuperCoins scan loop..."
 cd "$REMOTE_DIR"
 ps aux | grep -E '[m]anual-supercoin-scan-loop|[f]lipkart-manual-supercoin-scan' | awk '{print $2}' | xargs -r kill || true
 sleep 1
@@ -65,4 +65,4 @@ echo "--- log ---"
 tail -n 8 /tmp/manual-scan-loop.log
 REMOTE
 
-echo "✓ Cookie synced + scan loop restarted on $VM_HOST"
+echo "✓ Cookie synced + scan loop restarted on ${VM_HOST}"
