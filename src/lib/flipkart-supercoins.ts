@@ -148,17 +148,85 @@ export function normalizeFlipkartProductUrl(value: string, base = 'https://www.f
   }
 }
 
-/** Reattach a known listing id. Flipkart drops the SuperCoins buy box when lid is missing. */
-export function withFlipkartListingId(url: string, listingId?: string | null) {
+/**
+ * Attach / replace listing id on a Flipkart product URL.
+ * Flipkart serves a different buy box (often no SuperCoins banner) when lid is missing.
+ */
+export function withFlipkartListingId(
+  url: string,
+  listingId?: string | null,
+  options?: { force?: boolean },
+) {
   const lid = listingId?.trim();
   if (!lid) return url;
   try {
     const parsed = new URL(url);
-    if (!parsed.searchParams.get('lid')) parsed.searchParams.set('lid', lid);
+    if (options?.force || !parsed.searchParams.get('lid')) {
+      parsed.searchParams.set('lid', lid);
+    }
     return normalizeFlipkartProductUrl(parsed.toString()) ?? parsed.toString();
   } catch {
     return url;
   }
+}
+
+export function flipkartPidFromUrl(url: string | null | undefined) {
+  if (!url) return null;
+  try {
+    const pid = new URL(url).searchParams.get('pid');
+    return pid && /^[A-Z0-9]{16}$/i.test(pid) ? pid.toUpperCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function flipkartLidFromUrl(url: string | null | undefined) {
+  if (!url) return null;
+  try {
+    return new URL(url).searchParams.get('lid')?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Single entry point for every Manual SuperCoins / eligibility / pin stock PDP fetch.
+ * Prefer productUrl, then raw url, then sourceShortUrl; always keep pid + stored lid.
+ */
+export function resolveFlipkartWatchPageUrl(input: {
+  url?: string | null;
+  productUrl?: string | null;
+  sourceShortUrl?: string | null;
+  productId?: string | null;
+  listingId?: string | null;
+}): string | null {
+  const listingId = input.listingId?.trim() || null;
+  const productId = input.productId?.trim().toUpperCase() || null;
+  const candidates = [input.productUrl, input.url, input.sourceShortUrl]
+    .map(value => (value || '').trim())
+    .filter(Boolean);
+
+  for (const candidate of candidates) {
+    const normalized = normalizeFlipkartProductUrl(candidate) ?? candidate;
+    const withLid = withFlipkartListingId(normalized, listingId, { force: Boolean(listingId) });
+    if (normalizeFlipkartProductUrl(withLid) || withLid.includes('/p/')) {
+      return withLid;
+    }
+  }
+
+  if (productId && /^[A-Z0-9]{16}$/.test(productId)) {
+    return flipkartCanonicalProductUrl(productId, listingId);
+  }
+  return null;
+}
+
+/** Check Flipkart / Deep / Minutes paste → same lid-preserving PDP URL. */
+export function normalizePincodeStockProductUrl(raw: string) {
+  return resolveFlipkartWatchPageUrl({
+    url: raw,
+    productId: flipkartPidFromUrl(raw),
+    listingId: flipkartLidFromUrl(raw),
+  });
 }
 
 /** Stub affiliate shells (/x/p/x, /a/p/i, /flipkart/p/item) — title is often "X Store Online". */

@@ -8,6 +8,7 @@ import {
   isStubFlipkartProductTitle,
   isStubFlipkartProductUrl,
   normalizeFlipkartProductUrl,
+  resolveFlipkartWatchPageUrl,
   withFlipkartListingId,
   pickFlipkartProductTitle,
   readProductHtmlOffer,
@@ -19,6 +20,8 @@ export {
   isStubFlipkartProductTitle,
   isStubFlipkartProductUrl,
   pickFlipkartProductTitle,
+  resolveFlipkartWatchPageUrl,
+  withFlipkartListingId,
 } from './flipkart-supercoins';
 
 export const MANUAL_SUPERCOIN_DEAL_PERCENT = 50;
@@ -286,8 +289,13 @@ export async function checkManualSupercoinUrl(input: {
   url: string;
   cookie: string;
 }): Promise<ManualSupercoinCheck> {
+  const requestedListingId = lidFromProductUrl(input.url) ?? lidFromProductUrl(input.fallbackUrl);
   const resolved = await resolveShortOrProductUrl(input.url, input.fallbackUrl);
-  let fetchUrl = withFlipkartListingId(resolved.productUrl, lidFromProductUrl(input.url));
+  let fetchUrl = resolveFlipkartWatchPageUrl({
+    productUrl: resolved.productUrl,
+    url: input.url,
+    listingId: requestedListingId,
+  }) ?? withFlipkartListingId(resolved.productUrl, requestedListingId);
   let { html, finalUrl } = await fetchProductHtml(fetchUrl, input.cookie);
   let offer = readProductHtmlOffer(html);
   let normalized = normalizeFlipkartProductUrl(finalUrl) ?? resolved.productUrl;
@@ -295,7 +303,9 @@ export async function checkManualSupercoinUrl(input: {
     ?? pidFromProductUrl(resolved.productUrl)
     ?? pidFromProductHtml(html);
   if (!productId) throw new Error(`Missing pid for ${input.url}`);
-  let listingId = lidFromProductUrl(normalized) ?? lidFromProductUrl(resolved.productUrl);
+  let listingId = lidFromProductUrl(normalized)
+    ?? lidFromProductUrl(resolved.productUrl)
+    ?? requestedListingId;
   let title = pickFlipkartProductTitle(html, input.label);
 
   // Stub shells (/a/p/i, /x/p/x) often have no real <title>; retry canonical PDP.
@@ -305,16 +315,21 @@ export async function checkManualSupercoinUrl(input: {
     offer = readProductHtmlOffer(html);
     normalized = normalizeFlipkartProductUrl(finalUrl) ?? fetchUrl;
     productId = pidFromProductUrl(normalized) ?? productId;
-    listingId = lidFromProductUrl(normalized) ?? listingId;
+    listingId = lidFromProductUrl(normalized) ?? listingId ?? requestedListingId;
     title = pickFlipkartProductTitle(html, title ?? input.label) ?? title;
   }
 
-  const requestedListingId = lidFromProductUrl(input.url) ?? listingId;
-  let productUrl = pidFromProductUrl(normalized)
-    ? normalized
-    : withFlipkartProductPid(normalized, productId);
-  productUrl = withFlipkartListingId(productUrl, requestedListingId);
-  listingId = lidFromProductUrl(productUrl) ?? requestedListingId;
+  // Always persist the listing that produced the banner — never write a pid-only URL back.
+  let productUrl = resolveFlipkartWatchPageUrl({
+    productUrl: pidFromProductUrl(normalized) ? normalized : withFlipkartProductPid(normalized, productId),
+    productId,
+    listingId: requestedListingId ?? listingId,
+  }) ?? withFlipkartListingId(
+    pidFromProductUrl(normalized) ? normalized : withFlipkartProductPid(normalized, productId),
+    requestedListingId ?? listingId,
+    { force: true },
+  );
+  listingId = lidFromProductUrl(productUrl) ?? requestedListingId ?? listingId;
   const price = offer.price;
   const percentage = deriveSuperCoinPercentage(offer.coinAmount, price);
   const hasBanner = Boolean(offer.bannerText);
@@ -444,6 +459,19 @@ export async function setManualSupercoinAffiliateProvider(provider: ManualSuperc
   return provider;
 }
 
+/** Catalogue / scan / View locations / Post to Telegram — one URL builder. */
+export function manualSupercoinWatchPageUrl(
+  watch: Pick<ManualSupercoinWatch, 'productUrl' | 'sourceShortUrl'>
+    & Partial<Pick<ManualSupercoinWatch, 'listingId' | 'productId'>>,
+) {
+  return resolveFlipkartWatchPageUrl({
+    productUrl: watch.productUrl,
+    sourceShortUrl: watch.sourceShortUrl,
+    productId: watch.productId ?? null,
+    listingId: watch.listingId ?? null,
+  });
+}
+
 export function buyUrlForManualSupercoinWatch(
   watch: Pick<
     ManualSupercoinWatch,
@@ -453,7 +481,7 @@ export function buyUrlForManualSupercoinWatch(
     | 'earnlyAffiliateStatus'
     | 'productUrl'
     | 'sourceShortUrl'
-  >,
+  > & Partial<Pick<ManualSupercoinWatch, 'listingId' | 'productId'>>,
   preferred: ManualSupercoinAffiliateProvider = 'earnly',
 ) {
   const earnlyReady = watch.earnlyAffiliateStatus === 'ready' && Boolean(watch.earnlyAffiliateUrl);
@@ -465,7 +493,12 @@ export function buyUrlForManualSupercoinWatch(
     if (extrapeReady) return watch.affiliateUrl as string;
     if (earnlyReady) return watch.earnlyAffiliateUrl as string;
   }
-  return watch.productUrl || watch.sourceShortUrl || '';
+  return manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl || '';
+}
+
+/** Scanner Telegram only — UI / pincode Post to Telegram ignore this. */
+export function shouldSendManualScanTelegram(watch: { scanNotify?: boolean | null }) {
+  return watch.scanNotify !== false;
 }
 
 export function manualSupercoinLocationsUrl(productId: string, baseUrl = process.env.APP_PUBLIC_BASE_URL) {

@@ -18,7 +18,7 @@ import {
 } from './manual-supercoin-pin-refresh';
 import { getManualSupercoinWatch } from './manual-supercoin-watches';
 
-const PINS_PER_PAGE = 12;
+const PINS_PER_PAGE = 50;
 
 /** Telegram retries unanswered callbacks; ignore the same query id for a short window. */
 const recentCallbackIds = new Map<string, number>();

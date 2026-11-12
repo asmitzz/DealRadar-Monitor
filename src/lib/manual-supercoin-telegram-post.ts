@@ -10,6 +10,7 @@ import {
   flipkartCookieHeader,
   getManualSupercoinAffiliateProvider,
   getManualSupercoinWatch,
+  manualSupercoinWatchPageUrl,
   updateManualSupercoinStock,
   upsertManualSupercoinWatch,
 } from './manual-supercoin-watches';
@@ -92,7 +93,7 @@ export async function postManualSupercoinTelegramAlert(
   try {
     const withAffiliate = await ensureManualSupercoinAffiliate(
       productId,
-      watch.productUrl || watch.sourceShortUrl,
+      manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl,
       { convertEarnly: true },
     );
     const preferred = await getManualSupercoinAffiliateProvider();

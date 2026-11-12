@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { deriveSuperCoinPercentage, normalizeFlipkartProductUrl, readProductHtmlOffer } from '@/lib/flipkart-supercoins';
+import { deriveSuperCoinPercentage, flipkartPidFromUrl, normalizePincodeStockProductUrl, readProductHtmlOffer } from '@/lib/flipkart-supercoins';
 import { flipkartCookieHeader } from '@/lib/manual-supercoin-watches';
 
 export const runtime = 'nodejs';
@@ -8,14 +8,12 @@ export const dynamic = 'force-dynamic';
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function productUrl(input: string) {
-  const normalized = normalizeFlipkartProductUrl(input);
-  if (!normalized) throw new Error('Paste a Flipkart product URL.');
-  const url = new URL(normalized);
-  const pid = (url.searchParams.get('pid') ?? '').trim().toUpperCase();
-  const hasItemPath = /\/p\/itm[a-z0-9]+/i.test(url.pathname);
+  const target = normalizePincodeStockProductUrl(input);
+  if (!target) throw new Error('Paste a Flipkart product URL.');
+  const pid = flipkartPidFromUrl(target) ?? '';
+  const hasItemPath = /\/p\/itm[a-z0-9]+/i.test(new URL(target).pathname);
   if (!hasItemPath && !/^[A-Z0-9]{16}$/.test(pid)) throw new Error('Paste a Flipkart product URL with pid.');
-  if (/^[A-Z0-9]{16}$/.test(pid)) url.searchParams.set('pid', pid);
-  return url.toString();
+  return target;
 }
 
 export async function POST(request: Request) {

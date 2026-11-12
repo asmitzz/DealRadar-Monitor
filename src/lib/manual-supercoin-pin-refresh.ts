@@ -7,11 +7,11 @@ import {
   resolveManualSupercoinSeller,
   type StockPin,
 } from './manual-supercoin-notify';
-import { withFlipkartListingId } from './flipkart-supercoins';
 import {
   checkManualSupercoinUrl,
   flipkartCookieHeader,
   getManualSupercoinWatch,
+  manualSupercoinWatchPageUrl,
   updateManualSupercoinStock,
   upsertManualSupercoinWatch,
 } from './manual-supercoin-watches';
@@ -150,7 +150,7 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
     if (!watch) {
       return { ok: true, productId, skipped: true, reason: 'missing_watch' };
     }
-    const url = withFlipkartListingId(watch.productUrl || watch.sourceShortUrl || '', watch.listingId);
+    const url = manualSupercoinWatchPageUrl(watch);
     if (!url) {
       return { ok: true, productId, skipped: true, reason: 'missing_url' };
     }
@@ -176,6 +176,7 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
         // Keep stored banner/seller if the PDP re-check fails; still refresh pins.
       }
 
+      // Always stock-check the lid-bearing URL (same as eligibility / scan).
       const stock = await checkStock(url);
       const allPins = stockPinsFromReport(stock);
       const seller = resolveManualSupercoinSeller({

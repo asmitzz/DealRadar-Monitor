@@ -274,10 +274,15 @@ def product_page_url_for_seller_lock(target: dict[str, str | None]) -> str | Non
             base = f"https://www.flipkart.com{path}"
             return f"{base}?{'&'.join(params)}" if params else base
         if use_pid:
-            return f"https://www.flipkart.com/a/p/itm{str(use_pid).lower()}?pid={use_pid}"
+            # Same rule as TypeScript resolveFlipkartWatchPageUrl: never drop lid.
+            query = f"pid={use_pid}" + (f"&lid={use_lid}" if use_lid else "")
+            return f"https://www.flipkart.com/a/p/itm{str(use_pid).lower()}?{query}"
         return str(raw)
     if pid:
-        return f"https://www.flipkart.com/a/p/itm{str(pid).lower()}?pid={pid}"
+        use_pid = _valid_pid(pid)
+        use_lid = (lid or "").strip() or None
+        query = f"pid={use_pid}" + (f"&lid={use_lid}" if use_lid else "")
+        return f"https://www.flipkart.com/a/p/itm{str(use_pid).lower()}?{query}"
     return None
 
 

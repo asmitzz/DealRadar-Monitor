@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NextResponse } from 'next/server';
+import { normalizePincodeStockProductUrl } from '@/lib/flipkart-supercoins';
 import { killAllPincodeStockScripts, killChild } from '@/lib/flipkart-pincode-stock-process';
 import { flipkartCookieHeader } from '@/lib/manual-supercoin-watches';
 
@@ -258,8 +259,10 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ error: 'Paste a Flipkart product URL.' }, { status: 400 });
   }
-  const url = typeof body.url === 'string' ? body.url.trim() : '';
-  if (!url || url.length > 2000) return NextResponse.json({ error: 'Paste a Flipkart product URL.' }, { status: 400 });
+  const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+  if (!rawUrl || rawUrl.length > 2000) return NextResponse.json({ error: 'Paste a Flipkart product URL.' }, { status: 400 });
+  const url = normalizePincodeStockProductUrl(rawUrl);
+  if (!url) return NextResponse.json({ error: 'Paste a Flipkart product URL.' }, { status: 400 });
   const channel = parseChannel(body.channel);
   const deep = body.deep === true && channel === 'flipkart';
   const wantStream = body.stream === true || channel === 'minutes' || deep;

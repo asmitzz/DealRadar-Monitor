@@ -9,7 +9,9 @@ import {
   flipkartCookieHeader,
   getManualSupercoinAffiliateProvider,
   listManualSupercoinWatches,
+  manualSupercoinWatchPageUrl,
   markManualSupercoinWatchError,
+  shouldSendManualScanTelegram,
   startManualSupercoinScanRun,
   updateManualSupercoinScanProgress,
   updateManualSupercoinStock,
@@ -28,7 +30,6 @@ import {
   type StockPin,
 } from '../src/lib/manual-supercoin-notify';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
-import { withFlipkartListingId } from '../src/lib/flipkart-supercoins';
 import {
   clearManualSupercoinScanPid,
   manualSupercoinStopRequested,
@@ -275,7 +276,7 @@ async function main() {
             ? 'reminder'
             : (watch.lastStockNotifiedAt ? 'restock' : 'first_stock');
         // Catalogue scan_notify=false: skip scanner Telegram only (UI / pincode Post still work).
-        if (watch.scanNotify === false) {
+        if (!shouldSendManualScanTelegram(watch)) {
           console.log(JSON.stringify({
             event: 'telegram_skipped',
             pid: check.productId,
@@ -301,6 +302,8 @@ async function main() {
               earnlyAffiliateStatus: 'skipped' as const,
               productUrl: check.productUrl,
               sourceShortUrl: check.sourceShortUrl ?? watch.sourceShortUrl,
+              listingId: check.listingId ?? watch.listingId,
+              productId: check.productId,
             }, preferred);
             const message = formatManualSupercoinStockTelegramMessage({
               label: check.label,
@@ -430,10 +433,12 @@ async function main() {
       try {
         // Prefer stored Flipkart product URL. Short links (fkrt.co) often fail
         // from datacenter IPs even when the product page is fine.
+        const pageUrl = manualSupercoinWatchPageUrl(watch);
+        if (!pageUrl) throw new Error(`Missing product URL for ${watch.productId}`);
         const check = await checkManualSupercoinUrl({
           label: watch.label,
           sourceShortUrl: watch.sourceShortUrl,
-          url: withFlipkartListingId(watch.productUrl || watch.sourceShortUrl || '', watch.listingId),
+          url: pageUrl,
           fallbackUrl: watch.sourceShortUrl && watch.productUrl ? watch.sourceShortUrl : null,
           cookie,
         });

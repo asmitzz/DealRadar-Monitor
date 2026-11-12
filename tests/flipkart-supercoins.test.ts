@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deriveSuperCoinPercentage, findSuperCoinEvidence, normalizeFlipkartProductUrl, parseSuperCoinText, readProductHtmlOffer, readProductPageSeller, withFlipkartListingId } from '../src/lib/flipkart-supercoins';
+import { deriveSuperCoinPercentage, findSuperCoinEvidence, normalizeFlipkartProductUrl, parseSuperCoinText, readProductHtmlOffer, readProductPageSeller, resolveFlipkartWatchPageUrl, withFlipkartListingId } from '../src/lib/flipkart-supercoins';
 
 test('parses verified SuperCoins cashback banner text', () => {
   assert.deepEqual(parseSuperCoinText('4365 SuperCoins cashback on this product'), { coinAmount: 4365, explicitPercentage: null });
@@ -65,5 +65,30 @@ test('normalizes a product URL without retaining affiliate tracking', () => {
   assert.equal(
     withFlipkartListingId('https://www.flipkart.com/watch/p/itm123?pid=WATHGWHZWXTHNDHP', 'LSTWATHGWHZWXTHNDHPUUHTK1'),
     'https://www.flipkart.com/watch/p/itm123?pid=WATHGWHZWXTHNDHP&lid=LSTWATHGWHZWXTHNDHPUUHTK1',
+  );
+  assert.equal(
+    withFlipkartListingId(
+      'https://www.flipkart.com/watch/p/itm123?pid=WATHGWHZWXTHNDHP&lid=OLD',
+      'LSTWATHGWHZWXTHNDHPUUHTK1',
+      { force: true },
+    ),
+    'https://www.flipkart.com/watch/p/itm123?pid=WATHGWHZWXTHNDHP&lid=LSTWATHGWHZWXTHNDHPUUHTK1',
+  );
+});
+
+test('resolves every Manual SuperCoins fetch URL with pid + stored lid', () => {
+  assert.equal(
+    resolveFlipkartWatchPageUrl({
+      productUrl: 'https://www.flipkart.com/sonata/p/itm8eb8f533ce0b6?pid=WATHGWHZWXTHNDHP',
+      listingId: 'LSTWATHGWHZWXTHNDHPUUHTK1',
+    }),
+    'https://www.flipkart.com/sonata/p/itm8eb8f533ce0b6?pid=WATHGWHZWXTHNDHP&lid=LSTWATHGWHZWXTHNDHPUUHTK1',
+  );
+  assert.equal(
+    resolveFlipkartWatchPageUrl({
+      productId: 'WATHGWHZWXTHNDHP',
+      listingId: 'LSTWATHGWHZWXTHNDHPUUHTK1',
+    }),
+    'https://www.flipkart.com/product/p/itmwathgwhzwxthndhp?pid=WATHGWHZWXTHNDHP&lid=LSTWATHGWHZWXTHNDHPUUHTK1',
   );
 });
