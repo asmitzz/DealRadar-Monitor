@@ -23,6 +23,7 @@ import {
   notifyManualSupercoinStockIfConfigured,
   pinsMatchingSeller,
   resolveManualSupercoinSeller,
+  shouldRemindManualSupercoinStock,
   type ManualSupercoinPriceChange,
   type StockPin,
 } from '../src/lib/manual-supercoin-notify';
@@ -225,9 +226,18 @@ async function main() {
         : null;
       const shouldNotifyNewStock = Boolean(check.eligible && inStock && !wasInStock && seller);
       const shouldNotifyPriceChange = Boolean(check.eligible && inStock && wasInStock && seller && priceChange);
+      // Still eligible + stocked at same price: re-post normal template every N hours.
+      const shouldNotifyReminder = Boolean(
+        check.eligible
+        && inStock
+        && wasInStock
+        && seller
+        && !priceChange
+        && shouldRemindManualSupercoinStock({ lastStockNotifiedAt: watch.lastStockNotifiedAt }),
+      );
       let notified = false;
 
-      if (shouldNotifyNewStock || shouldNotifyPriceChange) {
+      if (shouldNotifyNewStock || shouldNotifyPriceChange || shouldNotifyReminder) {
         try {
           const withAffiliate = await ensureManualSupercoinAffiliate(
             check.productId,
@@ -253,7 +263,7 @@ async function main() {
             supercoinPercentage: check.supercoinPercentage,
             seller,
             locationCount: matchedPins.length,
-            // Only after a prior alert (OOS → in again). Fresh first notify has no header.
+            // Only after a prior alert (OOS → in again). Fresh first / reminder: no header.
             isRestock: shouldNotifyNewStock ? Boolean(watch.lastStockNotifiedAt) : false,
             priceChange: shouldNotifyPriceChange ? priceChange as ManualSupercoinPriceChange : null,
           });
@@ -282,7 +292,11 @@ async function main() {
             pins: matchedPins.length,
             buyUrl,
             reason: 'reason' in result ? result.reason : undefined,
-            kind: shouldNotifyPriceChange ? 'price_change' : (watch.lastStockNotifiedAt ? 'restock' : 'first_stock'),
+            kind: shouldNotifyPriceChange
+              ? 'price_change'
+              : shouldNotifyReminder
+                ? 'reminder'
+                : (watch.lastStockNotifiedAt ? 'restock' : 'first_stock'),
             priceChange,
             previousPrice,
             price: check.price,

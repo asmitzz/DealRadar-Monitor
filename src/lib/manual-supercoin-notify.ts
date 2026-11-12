@@ -156,6 +156,28 @@ export function detectManualSupercoinPriceChange(
   return null;
 }
 
+/** Default in-stock reminder cadence (still eligible + stocked, no price change). */
+export const MANUAL_SUPERCOIN_REMINDER_HOURS_DEFAULT = 12;
+
+export function manualSupercoinReminderIntervalMs(env: NodeJS.ProcessEnv = process.env) {
+  const raw = Number(env.MANUAL_SUPERCOIN_REMINDER_HOURS ?? MANUAL_SUPERCOIN_REMINDER_HOURS_DEFAULT);
+  const hours = Number.isFinite(raw) && raw > 0 ? raw : MANUAL_SUPERCOIN_REMINDER_HOURS_DEFAULT;
+  return hours * 60 * 60 * 1000;
+}
+
+/** True when we already alerted once and ≥ reminder interval has passed (still in stock). */
+export function shouldRemindManualSupercoinStock(input: {
+  lastStockNotifiedAt: string | null | undefined;
+  now?: number;
+  intervalMs?: number;
+}) {
+  if (!input.lastStockNotifiedAt) return false;
+  const at = Date.parse(input.lastStockNotifiedAt);
+  if (!Number.isFinite(at)) return false;
+  const interval = input.intervalMs ?? manualSupercoinReminderIntervalMs();
+  return (input.now ?? Date.now()) - at >= interval;
+}
+
 export function manualSupercoinStockInlineKeyboard(buyUrl: string, productId: string): TelegramInlineKeyboardButton[][] {
   return [[
     { text: '🛒 Buy on Flipkart', url: buyUrl },
