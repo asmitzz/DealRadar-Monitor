@@ -14,6 +14,10 @@ import {
 } from '@/lib/manual-supercoin-scan-process';
 import { ensureManualSupercoinAffiliate } from '@/lib/manual-supercoin-affiliate';
 import {
+  postManualSupercoinTelegramAlert,
+  postManualSupercoinTelegramAlertFromUrl,
+} from '@/lib/manual-supercoin-telegram-post';
+import {
   checkManualSupercoinUrl,
   deactivateManualSupercoinWatch,
   failRunningManualSupercoinScanRuns,
@@ -33,6 +37,8 @@ import {
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+/** Stock pass + Telegram can exceed the default serverless budget. */
+export const maxDuration = 120;
 
 const addSchema = z.object({
   action: z.literal('add').optional(),
@@ -50,6 +56,14 @@ const affiliateProviderSchema = z.object({
 const removeSchema = z.object({
   action: z.literal('remove'),
   productId: z.string().trim().regex(/^[A-Z0-9]{16}$/),
+});
+const postTelegramSchema = z.object({
+  action: z.literal('post-telegram'),
+  productId: z.string().trim().regex(/^[A-Z0-9]{16}$/),
+});
+const postTelegramUrlSchema = z.object({
+  action: z.literal('post-telegram-url'),
+  url: z.string().url().max(2048),
 });
 
 async function stopScan() {
@@ -81,7 +95,6 @@ export async function GET() {
     const total = latestScan?.productsTotal || items.length;
     return NextResponse.json({
       thresholdPercentage: 50,
-      minPrice: 1200,
       status: running ? 'running' : stopped ? 'stopped' : waiting ? 'waiting' : latestScan?.status ?? 'not_started',
       stopped,
       nextRunAt,
@@ -181,6 +194,34 @@ export async function POST(request: Request) {
       const parsed = removeSchema.parse(body);
       await deactivateManualSupercoinWatch(parsed.productId);
       return NextResponse.json({ removed: true, productId: parsed.productId }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'post-telegram') {
+      const parsed = postTelegramSchema.parse(body);
+      const result = await postManualSupercoinTelegramAlert(parsed.productId);
+      if (!result.posted) {
+        const status = result.reason === 'out_of_stock' || result.reason === 'no_seller'
+          ? 409
+          : result.reason === 'missing_watch'
+            ? 404
+            : 422;
+        return NextResponse.json(result, { status, headers: { 'Cache-Control': 'no-store' } });
+      }
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'post-telegram-url') {
+      const parsed = postTelegramUrlSchema.parse(body);
+      const result = await postManualSupercoinTelegramAlertFromUrl(parsed.url);
+      if (!result.posted) {
+        const status = result.reason === 'out_of_stock' || result.reason === 'no_seller'
+          ? 409
+          : result.reason === 'invalid_url'
+            ? 400
+            : 422;
+        return NextResponse.json(result, { status, headers: { 'Cache-Control': 'no-store' } });
+      }
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
     }
 
     const parsed = addSchema.parse(body);

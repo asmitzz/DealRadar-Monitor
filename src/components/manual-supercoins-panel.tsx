@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, Coins, Copy, MessageCircle, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2, Watch } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, Coins, Copy, MessageCircle, Plus, RefreshCw, RotateCcw, Send, ShieldCheck, Trash2, Watch, XCircle } from 'lucide-react';
 
 type Deal = {
   productId: string;
@@ -115,6 +115,9 @@ export default function ManualSupercoinsPanel() {
   const [telegramPollBusy, setTelegramPollBusy] = useState(false);
   const [resettingNotify, setResettingNotify] = useState(false);
   const [affiliateProviderBusy, setAffiliateProviderBusy] = useState(false);
+  const [postingProductId, setPostingProductId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
+  const toastTimer = useRef<number | null>(null);
   const seenRunning = useRef(false);
   const startingRef = useRef(false);
   const loadSeq = useRef(0);
@@ -259,6 +262,54 @@ export default function ManualSupercoinsPanel() {
     seenRunning.current = true;
     void scan('auto');
   }, [auto, scanning, waiting, loading, data.items, data.coverage?.total, data.stopped, scan]);
+
+  const showToast = (kind: 'ok' | 'bad', text: string) => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    setToast({ kind, text });
+    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
+  };
+
+  const postToTelegram = async (deal: Deal) => {
+    if (postingProductId) return;
+    setPostingProductId(deal.productId);
+    setError('');
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'post-telegram', productId: deal.productId }),
+      });
+      const body = await response.json() as {
+        posted?: boolean;
+        reason?: string;
+        error?: string;
+        pins?: number;
+        seller?: string | null;
+      };
+      if (body.posted) {
+        showToast('ok', `Posted to Telegram · ${body.pins ?? 0} pins`);
+        await load();
+        return;
+      }
+      const reason = body.reason ?? '';
+      if (reason === 'out_of_stock') {
+        showToast('bad', 'Out of stock — not posted');
+      } else if (reason === 'already_refreshing') {
+        showToast('bad', 'Stock check already running — try again');
+      } else if (reason === 'telegram_not_configured') {
+        showToast('bad', 'Telegram is not configured');
+      } else if (reason === 'no_seller') {
+        showToast('bad', 'No seller match — not posted');
+      } else {
+        showToast('bad', body.error ?? 'Could not post to Telegram');
+      }
+      await load();
+    } catch (caught) {
+      showToast('bad', caught instanceof Error ? caught.message : 'Could not post to Telegram');
+    } finally {
+      setPostingProductId(null);
+    }
+  };
 
   const resetNotify = async () => {
     setResettingNotify(true);
@@ -455,6 +506,12 @@ export default function ManualSupercoinsPanel() {
   const displayNote = statusLine ?? note;
 
   return <section className="fk-watch-catalogue">
+    {toast && (
+      <div className={`toast${toast.kind === 'bad' ? ' toast-bad' : ''}`}>
+        {toast.kind === 'ok' ? <CheckCircle2 size={17}/> : <XCircle size={17}/>}
+        {toast.text}
+      </div>
+    )}
     <header className="fk-watch-hero">
       <div className="fk-watch-icon"><Coins size={24}/></div>
       <div>
@@ -590,22 +647,32 @@ export default function ManualSupercoinsPanel() {
             })()}
           </div>
           <footer>
-            <button type="button" className="fk-watch-availability" onClick={() => void remove(deal.productId)} disabled={busy || adding}>
+            <button type="button" className="fk-watch-availability" onClick={() => void remove(deal.productId)} disabled={busy || adding || Boolean(postingProductId)}>
               <Trash2 size={15}/>Remove
             </button>
             <button
               type="button"
               className="fk-watch-availability"
               onClick={() => void copyBuyLink(deal)}
-              disabled={adding || !preferredBuyLink(deal, affiliateProvider)}
+              disabled={adding || Boolean(postingProductId) || !preferredBuyLink(deal, affiliateProvider)}
               title="Copy the Telegram Buy link for the selected provider"
             >
               <Copy size={15}/>Copy link
             </button>
+            <button
+              type="button"
+              className="fk-watch-availability"
+              onClick={() => void postToTelegram(deal)}
+              disabled={adding || Boolean(postingProductId)}
+              title="Run a live pincode stock check, then post to Telegram only if in stock"
+            >
+              <Send size={15}/>
+              {postingProductId === deal.productId ? 'Checking…' : 'Post to Telegram'}
+            </button>
             <button type="button" onClick={() => {
               const link = preferredBuyLink(deal, affiliateProvider);
               window.open(link?.url || deal.sourceShortUrl || deal.productUrl, '_blank', 'noopener,noreferrer');
-            }}>
+            }} disabled={Boolean(postingProductId)}>
               Open link<ArrowUpRight size={16}/>
             </button>
           </footer>

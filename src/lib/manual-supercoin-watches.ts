@@ -20,7 +20,6 @@ export {
   pickFlipkartProductTitle,
 } from './flipkart-supercoins';
 
-export const MANUAL_SUPERCOIN_MIN_PRICE = 1200;
 export const MANUAL_SUPERCOIN_DEAL_PERCENT = 50;
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const PROFILE = path.resolve(process.env.FLIPKART_SCRAPLING_PROFILE_DIR ?? '.scrapling/flipkart-profile');
@@ -271,7 +270,6 @@ export function isManualSupercoinEligible(input: {
     input.session === 'in'
     && input.hasBanner
     && input.price != null
-    && input.price >= MANUAL_SUPERCOIN_MIN_PRICE
     && input.percentage != null
     && input.percentage > MANUAL_SUPERCOIN_DEAL_PERCENT,
   );

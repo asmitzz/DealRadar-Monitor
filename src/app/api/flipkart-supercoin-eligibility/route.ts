@@ -44,10 +44,22 @@ export async function POST(request: Request) {
     const offer = readProductHtmlOffer(await response.text());
     if (offer.session !== 'in') return NextResponse.json({ state: 'unknown', label: 'SuperCoins needs login' }, { headers: { 'Cache-Control': 'no-store' } });
     const percentage = deriveSuperCoinPercentage(offer.coinAmount, offer.price);
-    const eligible = Boolean(offer.bannerText && offer.price !== null && offer.price >= 1200 && percentage !== null && percentage > 50);
+    // Same rules as Manual SuperCoins: login + yellow banner + cashback > 50% (no min price).
+    const eligible = Boolean(
+      offer.bannerText
+      && offer.price !== null
+      && percentage !== null
+      && percentage > 50,
+    );
     return NextResponse.json({
       state: eligible ? 'eligible' : 'ineligible',
-      label: eligible ? `SuperCoins eligible · ${percentage}%` : offer.bannerText && percentage !== null ? `SuperCoins ${percentage}%` : 'No SuperCoins offer',
+      label: eligible
+        ? `SuperCoins eligible · ${percentage}%`
+        : offer.bannerText && percentage !== null
+          ? `SuperCoins ${percentage}% (needs >50%)`
+          : offer.bannerText
+            ? 'SuperCoins banner present'
+            : 'No SuperCoins offer',
       percentage,
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {

@@ -104,7 +104,6 @@ Hand-picked Flipkart products. A watch is **added** only when the yellow SuperCo
 
 - logged-in session (`session === 'in'`)
 - banner present
-- price ≥ ₹1200
 - SuperCoins cashback **> 50%** of price
 
 ### Behaviour
@@ -113,6 +112,7 @@ Hand-picked Flipkart products. A watch is **added** only when the yellow SuperCo
 - The catalogue UI currently lists **banner** watches (`has_banner`); non-banner rows remain in Neon and keep scanning.
 - Stock uses normal Flipkart pincode workers; pins + seller are stored for Telegram DMs.
 - Telegram channel alert fires when an **eligible** watch goes newly in stock (seller-matched pins). Restocks use a “Back in stock” header only after a prior notify.
+- Catalogue / Pincode stock **Post to Telegram**: live Flipkart city-pin stock pass; posts to the channel only if seller-matched pins are in stock (success/fail toast). Pincode page button sits next to Stop.
 - **View locations** (inline button):
   - success → DM pin list + toast `Locations sent to your DM.` (no `?start=` redirect on success)
   - bot never started → open `t.me/<bot>?start=view_locations`

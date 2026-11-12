@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Coins, Loader2, MapPin, Radar, Search, Sparkles, Square, Timer } from 'lucide-react';
+import { CheckCircle2, Coins, Loader2, MapPin, Radar, Search, Send, Sparkles, Square, Timer, XCircle } from 'lucide-react';
 import XPostModal from '@/components/x-post-modal';
 
 type Deliverable = {
@@ -184,16 +184,25 @@ export default function FlipkartPincodeStockPanel() {
   const [query, setQuery] = useState('');
   const [postOpen, setPostOpen] = useState(false);
   const [eligibility, setEligibility] = useState<Eligibility | null>(null);
+  const [postingTelegram, setPostingTelegram] = useState(false);
+  const [toast, setToast] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
   const eligibilityRequest = useRef(0);
   const scanRequest = useRef(0);
   const switchedToMinutes = useRef(false);
   const scanAbort = useRef<AbortController | null>(null);
+  const toastTimer = useRef<number | null>(null);
 
   const activeReport = tab === 'flipkart' ? flipkartReport : minutesReport;
   const activeLoading = tab === 'flipkart' ? flipkartLoading : minutesLoading;
   const activeError = tab === 'flipkart' ? flipkartError : minutesError;
   const productReport = flipkartReport || minutesReport;
   const scanning = flipkartLoading || minutesLoading;
+
+  const showToast = (kind: 'ok' | 'bad', text: string) => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    setToast({ kind, text });
+    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
+  };
 
   const stopAllScans = async () => {
     setStopping(true);
@@ -208,6 +217,38 @@ export default function FlipkartPincodeStockPanel() {
       // best-effort kill
     } finally {
       setStopping(false);
+    }
+  };
+
+  const postToTelegram = async () => {
+    if (!url.trim() || postingTelegram || scanning || stopping) return;
+    setPostingTelegram(true);
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'post-telegram-url', url: url.trim() }),
+      });
+      const body = await response.json() as {
+        posted?: boolean;
+        reason?: string;
+        error?: string;
+        pins?: number;
+      };
+      if (body.posted) {
+        showToast('ok', `Posted to Telegram · ${body.pins ?? 0} pins`);
+        return;
+      }
+      const reason = body.reason ?? '';
+      if (reason === 'out_of_stock') showToast('bad', 'Out of stock — not posted');
+      else if (reason === 'already_refreshing') showToast('bad', 'Stock check already running — try again');
+      else if (reason === 'telegram_not_configured') showToast('bad', 'Telegram is not configured');
+      else if (reason === 'no_seller') showToast('bad', 'No seller match — not posted');
+      else showToast('bad', body.error ?? 'Could not post to Telegram');
+    } catch (caught) {
+      showToast('bad', caught instanceof Error ? caught.message : 'Could not post to Telegram');
+    } finally {
+      setPostingTelegram(false);
     }
   };
 
@@ -460,6 +501,12 @@ export default function FlipkartPincodeStockPanel() {
   const minutesColSpan = 6;
 
   return <section className="pin-stock">
+    {toast && (
+      <div className={`toast${toast.kind === 'bad' ? ' toast-bad' : ''}`}>
+        {toast.kind === 'ok' ? <CheckCircle2 size={17}/> : <XCircle size={17}/>}
+        {toast.text}
+      </div>
+    )}
     <div className="pin-stock-form">
       <label htmlFor="flipkart-product-url">Flipkart product URL</label>
       <div>
@@ -470,12 +517,12 @@ export default function FlipkartPincodeStockPanel() {
           value={url}
           onChange={event => setUrl(event.target.value)}
           placeholder="https://www.flipkart.com/..."
-          disabled={scanning || stopping}
+          disabled={scanning || stopping || postingTelegram}
         />
         <button
           className="btn primary"
           type="button"
-          disabled={!url.trim() || scanning || stopping}
+          disabled={!url.trim() || scanning || stopping || postingTelegram}
           onClick={() => void runFlipkart()}
         >
           {flipkartLoading && !flipkartDeep ? <Loader2 size={15} className="spin"/> : <MapPin size={15}/>}
@@ -484,7 +531,7 @@ export default function FlipkartPincodeStockPanel() {
         <button
           className="btn secondary"
           type="button"
-          disabled={!url.trim() || scanning || stopping}
+          disabled={!url.trim() || scanning || stopping || postingTelegram}
           onClick={() => void runDeepScan()}
           title="Flipkart sellers API across every unique India pincode (~23,915)"
         >
@@ -494,16 +541,26 @@ export default function FlipkartPincodeStockPanel() {
         <button
           className="btn secondary"
           type="button"
-          disabled={!url.trim() || scanning || stopping}
+          disabled={!url.trim() || scanning || stopping || postingTelegram}
           onClick={() => void runMinutes()}
         >
           {minutesLoading ? <Loader2 size={15} className="spin"/> : <Timer size={15}/>}
           {minutesLoading ? 'Minutes…' : 'Check Minutes'}
         </button>
         <button
+          className="btn secondary"
+          type="button"
+          disabled={!url.trim() || scanning || stopping || postingTelegram}
+          onClick={() => void postToTelegram()}
+          title="Run a live city-pin stock check, then post to Telegram only if in stock"
+        >
+          {postingTelegram ? <Loader2 size={15} className="spin"/> : <Send size={15}/>}
+          {postingTelegram ? 'Posting…' : 'Post to Telegram'}
+        </button>
+        <button
           className="btn secondary pin-stock-stop"
           type="button"
-          disabled={!scanning || stopping}
+          disabled={!scanning || stopping || postingTelegram}
           onClick={() => void stopAllScans()}
           title="Kill all Flipkart / Minutes scanner processes"
         >
