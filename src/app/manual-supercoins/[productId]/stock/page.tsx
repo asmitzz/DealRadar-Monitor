@@ -4,6 +4,7 @@ import {
   cleanManualSupercoinTitle,
   type StockPin,
 } from '@/lib/manual-supercoin-notify';
+import { ManualSupercoinStockTable } from '@/components/manual-supercoin-stock-table';
 import {
   buyUrlForManualSupercoinWatch,
   getManualSupercoinAffiliateProvider,
@@ -43,9 +44,9 @@ function money(value: number) {
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { productId } = await params;
   const watch = await getManualSupercoinWatch(productId);
-  if (!watch) return { title: 'Locations — DealRadar' };
+  if (!watch) return { title: 'Locations · Tapworthy' };
   const title = cleanManualSupercoinTitle(watch.title, watch.label);
-  return { title: `${title} · Locations — DealRadar` };
+  return { title: `${title} · Locations · Tapworthy` };
 }
 
 export default async function ManualSupercoinStockPage({ params }: PageProps) {
@@ -65,13 +66,22 @@ export default async function ManualSupercoinStockPage({ params }: PageProps) {
 
   return (
     <main className="msc-stock-page">
+      <header className="msc-stock-brand" aria-label="Tapworthy">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="msc-stock-brand-mark" src="/tapworthy-mark.svg" alt="" width={38} height={38} />
+        <div>
+          <b>Tapworthy</b>
+          <small>Worth you tap</small>
+        </div>
+      </header>
+
       <header className="msc-stock-hero">
-        <p className="msc-stock-kicker">Manual SuperCoins · Locations</p>
+        <p className="msc-stock-kicker">Delivery locations</p>
         <h1>{title}</h1>
         <p className="msc-stock-meta">
           {watch.brand && !/^#[0-9A-Fa-f]{3,8}$/.test(watch.brand) ? <span>{watch.brand}</span> : null}
           {watch.seller ? <span>Seller · {watch.seller}</span> : null}
-          <span>PID · {watch.productId}</span>
+          <span>{pins.length} location{pins.length === 1 ? '' : 's'}</span>
         </p>
         <div className="msc-stock-facts">
           {watch.price != null ? <div><small>Price</small><strong>{money(watch.price)}</strong></div> : null}
@@ -98,29 +108,10 @@ export default async function ManualSupercoinStockPage({ params }: PageProps) {
           <p>Run a Manual SuperCoins scan after stock is found for this watch.</p>
         </section>
       ) : (
-        <section className="msc-stock-table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Pincode</th>
-                <th>City</th>
-                <th>Price</th>
-                <th>Delivery</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pins.map(pin => (
-                <tr key={`${pin.pincode}-${pin.place}`}>
-                  <td>{pin.pincode}</td>
-                  <td>{pin.place || '—'}</td>
-                  <td>{pin.price != null ? money(pin.price) : '—'}</td>
-                  <td>{pin.delivery || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
+        <ManualSupercoinStockTable pins={pins} />
       )}
+
+      <p className="msc-stock-foot">Tapworthy · SuperCoin deal locations</p>
     </main>
   );
 }

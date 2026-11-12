@@ -15,9 +15,15 @@ export type StockPin = {
 };
 
 export const MANUAL_SUPERCOIN_PINS_CALLBACK_PREFIX = 'mscpins';
+export const MANUAL_SUPERCOIN_PINS_HTML_CALLBACK_TOKEN = 'html';
 
 export function manualSupercoinPinsCallbackData(productId: string, page = 0) {
   return `${MANUAL_SUPERCOIN_PINS_CALLBACK_PREFIX}:${productId}:${page}`;
+}
+
+/** Opens a self-contained HTML filter page (sent as a Telegram document). */
+export function manualSupercoinPinsHtmlCallbackData(productId: string) {
+  return `${MANUAL_SUPERCOIN_PINS_CALLBACK_PREFIX}:${productId}:${MANUAL_SUPERCOIN_PINS_HTML_CALLBACK_TOKEN}`;
 }
 
 export function normalizeSellerName(value: string | null | undefined) {

@@ -173,27 +173,57 @@
 @media(max-width:760px){.gc-hero{flex-direction:column;align-items:stretch}.gc-hero-actions{justify-content:stretch}.gc-hero-actions .btn{flex:1}.gc-lane-strip-head{flex-direction:column}.gc-lane-actions{width:100%}.gc-lane-actions .btn{flex:1}.gc-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}.gc-stats{grid-template-columns:1fr}.gc-toolbar{flex-direction:column;align-items:stretch}.gc-filters{width:100%}.gc-filters label{flex:1;min-width:140px}.gc-filters select{width:100%;min-width:0}}
 
 /* Public Manual SuperCoins locations page (Telegram deep link) */
-.msc-stock-page{max-width:920px;margin:0 auto;padding:28px 18px 48px;display:grid;gap:18px}
-.msc-stock-hero{padding:22px 22px 18px;border:1px solid #e5e8f1;border-radius:16px;background:linear-gradient(135deg,#fff,#f5f8ff);box-shadow:var(--shadow)}
-.msc-stock-kicker{margin:0;font-size:10px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:#4469b4}
-.msc-stock-hero h1{margin:8px 0 10px;font:800 24px/1.25 Manrope,sans-serif;color:#252a3c;letter-spacing:-.4px}
-.msc-stock-meta{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
-.msc-stock-meta span{font-size:11px;color:#6d7384;background:#eef2fb;border-radius:999px;padding:5px 9px}
+.msc-stock-page{max-width:860px;margin:0 auto;padding:18px 12px 36px;display:grid;gap:12px;min-height:100vh;background:#0B0D17;color:#e8eadf}
+.msc-stock-brand{display:flex;align-items:center;gap:10px}
+.msc-stock-brand-mark{width:38px;height:38px;border-radius:999px;display:block;flex:none}
+.msc-stock-brand b{display:block;font:800 16px/1.1 Manrope,system-ui,sans-serif;letter-spacing:-.3px;color:#fff}
+.msc-stock-brand small{display:block;margin-top:2px;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#8b9278}
+.msc-stock-hero{padding:16px 14px;border:1px solid #243018;border-radius:16px;background:linear-gradient(160deg,#141722,#0f121c 70%)}
+.msc-stock-kicker{margin:0;font:800 10px/1 Manrope,system-ui,sans-serif;letter-spacing:.16em;text-transform:uppercase;color:#C6FF00}
+.msc-stock-hero h1{margin:8px 0 10px;font:800 clamp(1.1rem,4vw,1.45rem)/1.25 Manrope,system-ui,sans-serif;color:#fff;letter-spacing:-.4px}
+.msc-stock-meta{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 14px}
+.msc-stock-meta span{font-size:12px;color:#c9d0b4;background:#151a10;border:1px solid #2a3418;border-radius:999px;padding:5px 9px}
 .msc-stock-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}
-.msc-stock-facts>div{padding:12px;border:1px solid #e7eaf2;border-radius:10px;background:#fff}
+.msc-stock-facts>div{padding:12px;border:1px solid #243018;border-radius:12px;background:#12151f}
 .msc-stock-facts small,.msc-stock-facts strong{display:block}
-.msc-stock-facts small{font-size:10px;color:#8a90a0}
-.msc-stock-facts strong{margin-top:4px;font:800 16px Manrope,sans-serif;color:#2d3344}
+.msc-stock-facts small{font-size:10px;color:#8b9278}
+.msc-stock-facts strong{margin-top:4px;font:800 16px Manrope,system-ui,sans-serif;color:#fff}
 .msc-stock-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.msc-stock-checked{font-size:11px;color:#8b91a1}
-.msc-stock-empty{padding:36px 18px;border:1px dashed #d8ddeb;border-radius:14px;background:#fff;text-align:center;color:#6b7280}
-.msc-stock-empty b{display:block;font-size:14px;color:#374151;margin-bottom:6px}
+.msc-stock-actions .btn.primary{background:#C6FF00;border-color:#C6FF00;color:#0B0D17}
+.msc-stock-actions .btn.primary:hover{filter:brightness(.95)}
+.msc-stock-checked{font-size:11px;color:#8b9278}
+.msc-stock-empty{padding:36px 18px;border:1px dashed #2a3418;border-radius:14px;background:#12151f;text-align:center;color:#8b9278}
+.msc-stock-empty b{display:block;font-size:14px;color:#eef2e0;margin-bottom:6px}
 .msc-stock-empty p{margin:0;font-size:12px}
-.msc-stock-table-wrap{overflow:auto;border:1px solid #e7eaf2;border-radius:14px;background:#fff;box-shadow:var(--shadow);max-height:70vh}
-.msc-stock-table-wrap table{width:100%;border-collapse:collapse;font-size:13px}
-.msc-stock-table-wrap th{position:sticky;top:0;background:#f7f8fc;text-align:left;padding:11px 14px;font-size:10px;letter-spacing:.45px;text-transform:uppercase;color:#7d8494;border-bottom:1px solid #eef0f4}
-.msc-stock-table-wrap td{padding:11px 14px;border-top:1px solid #f1f2f6;color:#33394a}
-.msc-stock-table-wrap td:first-child{font-variant-numeric:tabular-nums;font-weight:700}
-@media(max-width:700px){.msc-stock-facts{grid-template-columns:1fr}.msc-stock-hero h1{font-size:20px}}
+.msc-stock-results{display:grid;gap:0}
+.msc-stock-search-sticky{position:sticky;top:0;z-index:5;padding:8px 0 10px;background:linear-gradient(#0B0D17 60%,transparent)}
+.msc-stock-search{display:flex;align-items:center;gap:10px;border:1px solid #2f3a1c;border-radius:12px;padding:11px 12px;background:#12151f}
+.msc-stock-search input{flex:1;min-width:0;border:0;outline:0;background:transparent;font:inherit;font-size:16px;color:#fff}
+.msc-stock-search input::placeholder{color:#7d846c}
+.msc-stock-filter-count{margin:10px 0 0;font-size:12px;color:#8b9278;font-weight:500}
+.msc-stock-table-wrap{overflow:auto;border:1px solid #243018;border-radius:16px;background:#12151f;max-height:70vh}
+.msc-stock-desktop{width:100%;border-collapse:collapse;font-size:13px}
+.msc-stock-desktop th{position:sticky;top:0;background:#151a10;text-align:left;padding:11px 12px;font:800 10px/1 Manrope,system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#8b9278;border-bottom:1px solid #243018}
+.msc-stock-desktop td{padding:11px 12px;border-top:1px solid #1a1f14;color:#d7dcc8}
+.msc-stock-pin{font-variant-numeric:tabular-nums;font-weight:700;color:#C6FF00}
+.msc-stock-price{font-weight:700;white-space:nowrap;color:#fff}
+.msc-stock-cards{display:none}
+.msc-stock-card{padding:13px 12px;border-bottom:1px solid #1a1f14}
+.msc-stock-card:last-child{border-bottom:0}
+.msc-stock-card-top{display:flex;justify-content:space-between;gap:8px;align-items:baseline;margin-bottom:5px}
+.msc-stock-card-top strong{font:800 16px/1.1 Manrope,system-ui,sans-serif;color:#C6FF00;letter-spacing:-.2px}
+.msc-stock-card-top span{font:700 14px Manrope,system-ui,sans-serif;color:#fff}
+.msc-stock-card>b{display:block;font-weight:600;color:#eef2e0;margin-bottom:4px}
+.msc-stock-card-sub{display:flex;flex-wrap:wrap;gap:6px 10px;color:#8b9278;font-size:12px}
+.msc-stock-empty-filter{padding:32px 14px;text-align:center;color:#8b9278}
+.msc-stock-empty-filter b{display:block;color:#eef2e0;margin-bottom:6px;font:700 14px Manrope,system-ui,sans-serif}
+.msc-stock-empty-filter p{margin:0;font-size:12px}
+.msc-stock-foot{margin:4px 0 0;text-align:center;color:#5f6650;font-size:11px}
+@media(max-width:720px){
+  .msc-stock-facts{grid-template-columns:1fr}
+  .msc-stock-desktop{display:none}
+  .msc-stock-cards{display:block}
+  .msc-stock-table-wrap{max-height:none}
+}
 .toast.toast-bad{background:#4a2a2a}.toast.toast-bad svg{color:#f0a0a0}
 .fk-watch-card footer{flex-wrap:wrap}
