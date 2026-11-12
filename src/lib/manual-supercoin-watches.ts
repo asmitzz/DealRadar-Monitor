@@ -659,7 +659,7 @@ export async function resetManualSupercoinNotifyState() {
   return result.rowCount ?? 0;
 }
 
-export const MANUAL_SUPERCOIN_SCAN_BREAK_MS = 30_000;
+export const MANUAL_SUPERCOIN_SCAN_BREAK_MS = 3_000;
 
 export async function startManualSupercoinScanRun(productsTotal = 0) {
   const result = await db.query<{ id: string }>(

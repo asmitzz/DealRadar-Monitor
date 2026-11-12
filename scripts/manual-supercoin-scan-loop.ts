@@ -1,13 +1,13 @@
 /**
  * Background loop for Manual SuperCoins scans on a VM.
- * Runs one full scan, then waits MANUAL_SUPERCOIN_SCAN_INTERVAL_MS (default 60s).
+ * Runs one full scan, then waits MANUAL_SUPERCOIN_SCAN_INTERVAL_MS (default 3s).
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 
 const INTERVAL_MS = Math.max(
-  10_000,
-  Number(process.env.MANUAL_SUPERCOIN_SCAN_INTERVAL_MS || '60000') || 60_000,
+  3_000,
+  Number(process.env.MANUAL_SUPERCOIN_SCAN_INTERVAL_MS || '3000') || 3_000,
 );
 const SCAN_SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-manual-supercoin-scan.ts');
 const TSX = path.join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');

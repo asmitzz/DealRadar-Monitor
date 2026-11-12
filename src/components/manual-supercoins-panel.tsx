@@ -65,7 +65,7 @@ type ResponseBody = {
 type StockFilter = 'in-stock' | 'out-of-stock' | 'all';
 
 const AUTO_KEY = 'dealradar-manual-supercoin-auto';
-const SCAN_BREAK_MS = 30_000;
+const SCAN_BREAK_MS = 3_000;
 
 const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
 
@@ -542,7 +542,7 @@ export default function ManualSupercoinsPanel() {
       <div>
         <span>MANUAL SUPERCOINS</span>
         <h2>Hand-picked watches with yellow banners</h2>
-        <p>Automatic scan every 30s after each run finishes. Checks SuperCoins banners and normal Flipkart pincode stock.</p>
+        <p>Automatic scan every 3s after each run finishes. Checks SuperCoins banners and normal Flipkart pincode stock.</p>
       </div>
       <div className="fk-watch-actions">
         <div className="tabs" style={{ marginRight: 4 }} title="Which affiliate link Telegram Buy uses">
@@ -616,7 +616,7 @@ export default function ManualSupercoinsPanel() {
     </div>
     {scanning && progress && <div className="fk-watch-math"><span>{progress.label ?? `Checking ${progress.checked} of ${progress.total}`}</span><b>{progressPercent}%</b></div>}
     {waiting && waitSeconds != null && <div className="fk-watch-math"><span>Next automatic scan</span><b>{formatTimer(waitSeconds)}</b></div>}
-    {!scanning && !waiting && auto && <div className="fk-watch-math"><span>Auto scan</span><b>Every 30s</b></div>}
+    {!scanning && !waiting && auto && <div className="fk-watch-math"><span>Auto scan</span><b>Every 3s</b></div>}
     <div className="feed-heading">
       <div className="tabs">
         <button type="button" className={stockFilter === 'in-stock' ? 'tab active' : 'tab'} onClick={() => setStockFilter('in-stock')}>In stock · {inStockCount}</button>
