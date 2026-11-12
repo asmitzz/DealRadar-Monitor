@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, CheckCircle2, Coins, Copy, MessageCircle, Plus, RefreshCw, RotateCcw, Send, ShieldCheck, Trash2, Watch, XCircle } from 'lucide-react';
+import { ArrowUpRight, Bell, BellOff, CheckCircle2, Coins, Copy, MessageCircle, Plus, RefreshCw, RotateCcw, Send, ShieldCheck, Trash2, Watch, XCircle } from 'lucide-react';
 
 type Deal = {
   productId: string;
@@ -23,6 +23,8 @@ type Deal = {
   stockCheckedAt: string | null;
   stockError: string | null;
   lastCheckedAt: string | null;
+  /** Scanner Telegram alerts; manual Post to Telegram ignores this. Default true. */
+  scanNotify?: boolean;
   affiliateUrl?: string | null;
   affiliateStatus?: 'pending' | 'ready' | 'failed' | null;
   earnlyAffiliateUrl?: string | null;
@@ -449,6 +451,29 @@ export default function ManualSupercoinsPanel() {
     }
   };
 
+  const toggleScanNotify = async (deal: Deal) => {
+    const next = deal.scanNotify === false;
+    setAdding(true);
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set-scan-notify', productId: deal.productId, scanNotify: next }),
+      });
+      const body = await response.json() as { error?: string; scanNotify?: boolean };
+      if (!response.ok) throw new Error(body.error ?? 'Could not update scan notify');
+      setNote(next
+        ? `Scan Telegram alerts on for ${deal.label || deal.productId}.`
+        : `Scan Telegram alerts off for ${deal.label || deal.productId}. Manual Post still works.`);
+      setError('');
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not update scan notify');
+    } finally {
+      setAdding(false);
+    }
+  };
+
   const copyBuyLink = async (deal: Deal) => {
     const link = preferredBuyLink(deal, data.affiliateProvider ?? 'earnly');
     if (!link) {
@@ -653,6 +678,18 @@ export default function ManualSupercoinsPanel() {
             <button
               type="button"
               className="fk-watch-availability"
+              onClick={() => void toggleScanNotify(deal)}
+              disabled={busy || adding || Boolean(postingProductId)}
+              title={deal.scanNotify === false
+                ? 'Scanner Telegram alerts are off — click to enable. Manual Post is always allowed.'
+                : 'Scanner Telegram alerts are on — click to mute scan alerts only'}
+            >
+              {deal.scanNotify === false ? <BellOff size={15}/> : <Bell size={15}/>}
+              {deal.scanNotify === false ? 'Scan alerts off' : 'Scan alerts on'}
+            </button>
+            <button
+              type="button"
+              className="fk-watch-availability"
               onClick={() => void copyBuyLink(deal)}
               disabled={adding || Boolean(postingProductId) || !preferredBuyLink(deal, affiliateProvider)}
               title="Copy the Telegram Buy link for the selected provider"
@@ -664,7 +701,7 @@ export default function ManualSupercoinsPanel() {
               className="fk-watch-availability"
               onClick={() => void postToTelegram(deal)}
               disabled={adding || Boolean(postingProductId)}
-              title="Run a live pincode stock check, then post to Telegram only if in stock"
+              title="Run a live pincode stock check, then post to Telegram only if in stock (ignores scan-alerts flag)"
             >
               <Send size={15}/>
               {postingProductId === deal.productId ? 'Checking…' : 'Post to Telegram'}

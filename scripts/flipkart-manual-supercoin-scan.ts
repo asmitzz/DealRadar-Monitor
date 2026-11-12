@@ -268,75 +268,91 @@ async function main() {
       let notified = false;
 
       if (shouldNotifyNewStock || shouldNotifyPriceChange || shouldNotifyReminder) {
-        try {
-          const withAffiliate = await ensureManualSupercoinAffiliate(
-            check.productId,
-            check.productUrl || check.sourceShortUrl || watch.sourceShortUrl,
-          );
-          const preferred = await getManualSupercoinAffiliateProvider();
-          const buyUrl = buyUrlForManualSupercoinWatch(withAffiliate ?? {
-            affiliateUrl: null,
-            affiliateStatus: 'pending' as const,
-            earnlyAffiliateUrl: null,
-            earnlyAffiliateStatus: 'skipped' as const,
-            productUrl: check.productUrl,
-            sourceShortUrl: check.sourceShortUrl ?? watch.sourceShortUrl,
-          }, preferred);
-          const message = formatManualSupercoinStockTelegramMessage({
-            label: check.label,
-            title: check.title,
-            brand: check.brand,
-            productId: check.productId,
-            price: check.price,
-            previousPrice: shouldNotifyPriceChange ? previousPrice : null,
-            coinAmount: check.coinAmount,
-            supercoinPercentage: check.supercoinPercentage,
-            seller,
-            locationCount: matchedPins.length,
-            // Only after a prior alert (OOS → in again). Fresh first / reminder: no header.
-            isRestock: shouldNotifyNewStock ? Boolean(watch.lastStockNotifiedAt) : false,
-            priceChange: shouldNotifyPriceChange ? priceChange as ManualSupercoinPriceChange : null,
-          });
-          // Persist pins before notify so View locations DM can load them.
-          await updateManualSupercoinStock({
-            productId: check.productId,
-            inStock,
-            deliverableCount: matchedPins.length,
-            checked: stockChecked,
-            seller,
-            pins: matchedPins,
-            previouslyInStock: false,
-            markNotified: false,
-          });
-          const result = await notifyManualSupercoinStockIfConfigured({
-            text: message,
-            buyUrl,
-            productId: check.productId,
-            imageUrl: check.imageUrl ?? watch.imageUrl,
-          });
-          notified = result.sent;
+        const notifyKind = shouldNotifyPriceChange
+          ? 'price_change'
+          : shouldNotifyReminder
+            ? 'reminder'
+            : (watch.lastStockNotifiedAt ? 'restock' : 'first_stock');
+        // Catalogue scan_notify=false: skip scanner Telegram only (UI / pincode Post still work).
+        if (watch.scanNotify === false) {
           console.log(JSON.stringify({
-            event: result.sent ? 'telegram_notified' : 'telegram_skipped',
+            event: 'telegram_skipped',
             pid: check.productId,
             seller,
             pins: matchedPins.length,
-            buyUrl,
-            reason: 'reason' in result ? result.reason : undefined,
-            kind: shouldNotifyPriceChange
-              ? 'price_change'
-              : shouldNotifyReminder
-                ? 'reminder'
-                : (watch.lastStockNotifiedAt ? 'restock' : 'first_stock'),
+            reason: 'scan_notify_disabled',
+            kind: notifyKind,
             priceChange,
             previousPrice,
             price: check.price,
           }));
-        } catch (notifyError) {
-          console.log(JSON.stringify({
-            event: 'telegram_failed',
-            pid: check.productId,
-            error: notifyError instanceof Error ? notifyError.message : String(notifyError),
-          }));
+        } else {
+          try {
+            const withAffiliate = await ensureManualSupercoinAffiliate(
+              check.productId,
+              check.productUrl || check.sourceShortUrl || watch.sourceShortUrl,
+            );
+            const preferred = await getManualSupercoinAffiliateProvider();
+            const buyUrl = buyUrlForManualSupercoinWatch(withAffiliate ?? {
+              affiliateUrl: null,
+              affiliateStatus: 'pending' as const,
+              earnlyAffiliateUrl: null,
+              earnlyAffiliateStatus: 'skipped' as const,
+              productUrl: check.productUrl,
+              sourceShortUrl: check.sourceShortUrl ?? watch.sourceShortUrl,
+            }, preferred);
+            const message = formatManualSupercoinStockTelegramMessage({
+              label: check.label,
+              title: check.title,
+              brand: check.brand,
+              productId: check.productId,
+              price: check.price,
+              previousPrice: shouldNotifyPriceChange ? previousPrice : null,
+              coinAmount: check.coinAmount,
+              supercoinPercentage: check.supercoinPercentage,
+              seller,
+              locationCount: matchedPins.length,
+              // Only after a prior alert (OOS → in again). Fresh first / reminder: no header.
+              isRestock: shouldNotifyNewStock ? Boolean(watch.lastStockNotifiedAt) : false,
+              priceChange: shouldNotifyPriceChange ? priceChange as ManualSupercoinPriceChange : null,
+            });
+            // Persist pins before notify so View locations DM can load them.
+            await updateManualSupercoinStock({
+              productId: check.productId,
+              inStock,
+              deliverableCount: matchedPins.length,
+              checked: stockChecked,
+              seller,
+              pins: matchedPins,
+              previouslyInStock: false,
+              markNotified: false,
+            });
+            const result = await notifyManualSupercoinStockIfConfigured({
+              text: message,
+              buyUrl,
+              productId: check.productId,
+              imageUrl: check.imageUrl ?? watch.imageUrl,
+            });
+            notified = result.sent;
+            console.log(JSON.stringify({
+              event: result.sent ? 'telegram_notified' : 'telegram_skipped',
+              pid: check.productId,
+              seller,
+              pins: matchedPins.length,
+              buyUrl,
+              reason: 'reason' in result ? result.reason : undefined,
+              kind: notifyKind,
+              priceChange,
+              previousPrice,
+              price: check.price,
+            }));
+          } catch (notifyError) {
+            console.log(JSON.stringify({
+              event: 'telegram_failed',
+              pid: check.productId,
+              error: notifyError instanceof Error ? notifyError.message : String(notifyError),
+            }));
+          }
         }
       }
 

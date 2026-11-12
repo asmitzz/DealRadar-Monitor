@@ -31,6 +31,7 @@ import {
   manualSupercoinNextRunAt,
   resetManualSupercoinNotifyState,
   setManualSupercoinAffiliateProvider,
+  setManualSupercoinScanNotify,
   startManualSupercoinScanRun,
   upsertManualSupercoinWatch,
 } from '@/lib/manual-supercoin-watches';
@@ -56,6 +57,11 @@ const affiliateProviderSchema = z.object({
 const removeSchema = z.object({
   action: z.literal('remove'),
   productId: z.string().trim().regex(/^[A-Z0-9]{16}$/),
+});
+const scanNotifySchema = z.object({
+  action: z.literal('set-scan-notify'),
+  productId: z.string().trim().regex(/^[A-Z0-9]{16}$/),
+  scanNotify: z.boolean(),
 });
 const postTelegramSchema = z.object({
   action: z.literal('post-telegram'),
@@ -194,6 +200,19 @@ export async function POST(request: Request) {
       const parsed = removeSchema.parse(body);
       await deactivateManualSupercoinWatch(parsed.productId);
       return NextResponse.json({ removed: true, productId: parsed.productId }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'set-scan-notify') {
+      const parsed = scanNotifySchema.parse(body);
+      const watch = await setManualSupercoinScanNotify(parsed.productId, parsed.scanNotify);
+      if (!watch) {
+        return NextResponse.json({ error: 'Watch not found.' }, { status: 404 });
+      }
+      return NextResponse.json({
+        ok: true,
+        productId: watch.productId,
+        scanNotify: watch.scanNotify,
+      }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
     if (action === 'post-telegram') {

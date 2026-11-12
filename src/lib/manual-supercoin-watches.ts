@@ -63,6 +63,8 @@ export type ManualSupercoinWatch = {
   firstAddedAt: string;
   updatedAt: string;
   active: boolean;
+  /** When false, scanner skips Telegram alerts. Manual Post to Telegram ignores this. */
+  scanNotify: boolean;
 };
 
 export type ManualSupercoinCheck = {
@@ -123,7 +125,8 @@ const columns = `product_id AS "productId",
   last_checked_at AS "lastCheckedAt",
   first_added_at AS "firstAddedAt",
   updated_at AS "updatedAt",
-  active`;
+  active,
+  scan_notify AS "scanNotify"`;
 
 export function extractFlipkartProductUrl(text: string | null | undefined) {
   if (!text) return null;
@@ -595,6 +598,17 @@ export async function deactivateManualSupercoinWatch(productId: string) {
      WHERE product_id = $1`,
     [productId],
   );
+}
+
+export async function setManualSupercoinScanNotify(productId: string, scanNotify: boolean) {
+  const result = await db.query<ManualSupercoinWatch>(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET scan_notify = $2, updated_at = now()
+     WHERE product_id = $1
+     RETURNING ${columns}`,
+    [productId, scanNotify],
+  );
+  return result.rows[0] ?? null;
 }
 
 export async function resetManualSupercoinNotifyState() {
