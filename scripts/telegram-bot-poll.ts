@@ -9,6 +9,7 @@ import {
 } from '../src/lib/manual-supercoin-telegram-pins';
 import { TELEGRAM_POLL_PID_FILE } from '../src/lib/telegram-poll-process';
 import { db } from '../src/lib/db';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -19,6 +20,28 @@ function writePollPid() {
 
 function clearPollPid() {
   try { unlinkSync(TELEGRAM_POLL_PID_FILE); } catch { /* already gone */ }
+}
+
+/** Other real poll loops (tsx loader workers), excluding this process. */
+function otherLoaderPollPids() {
+  try {
+    const out = execFileSync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8' });
+    const pids: number[] = [];
+    for (const line of out.split('\n')) {
+      if (!line.includes('loader.mjs') || !line.includes('telegram-bot-poll.ts')) continue;
+      const pid = Number(line.trim().split(/\s+/)[0]);
+      if (pid > 0 && pid !== process.pid) pids.push(pid);
+    }
+    return pids;
+  } catch {
+    return [];
+  }
+}
+
+function assertSinglePoller() {
+  const others = otherLoaderPollPids();
+  if (others.length === 0) return;
+  throw new Error(`Another telegram-bot-poll is already running (pids: ${others.join(', ')}). Stop it first.`);
 }
 
 function sleep(ms: number) {
@@ -42,6 +65,7 @@ async function telegramCall(method: string, payload: Record<string, unknown> = {
 }
 
 async function main() {
+  assertSinglePoller();
   writePollPid();
   process.on('SIGTERM', () => { clearPollPid(); process.exit(0); });
   process.on('SIGINT', () => { clearPollPid(); process.exit(0); });

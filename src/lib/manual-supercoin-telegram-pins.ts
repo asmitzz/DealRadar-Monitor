@@ -20,6 +20,20 @@ import { getManualSupercoinWatch } from './manual-supercoin-watches';
 
 const PINS_PER_PAGE = 12;
 
+/** Telegram retries unanswered callbacks; ignore the same query id for a short window. */
+const recentCallbackIds = new Map<string, number>();
+const CALLBACK_DEDUP_MS = 120_000;
+
+function rememberCallbackQueryId(id: string) {
+  const now = Date.now();
+  for (const [key, at] of recentCallbackIds) {
+    if (now - at > CALLBACK_DEDUP_MS) recentCallbackIds.delete(key);
+  }
+  if (recentCallbackIds.has(id)) return false;
+  recentCallbackIds.set(id, now);
+  return true;
+}
+
 function shortDelivery(value: string | null) {
   if (!value) return '—';
   const cleaned = value
@@ -248,6 +262,16 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
   const query = update.callback_query;
   if (!query?.id || !query.data) return { handled: false as const };
 
+  // Drop Telegram retries of the same button press (common when DM send is slow).
+  if (!rememberCallbackQueryId(String(query.id))) {
+    try {
+      await answerTelegramCallbackQuery({ callbackQueryId: query.id });
+    } catch {
+      // Already answered / expired — fine.
+    }
+    return { handled: true as const, ok: true as const, mode: 'deduped' as const };
+  }
+
   const parsed = parseManualSupercoinPinsCallback(query.data);
   if (!parsed) return { handled: false as const };
 
@@ -370,8 +394,11 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
       return { handled: true as const, ok: false as const, reason: 'no_user' };
     }
 
-    // Send DM first. Telegram allows only one callback answer — if we toast
-    // "shortly" before send, the Start popup never appears for new users.
+    // Answer first so Telegram does not retry the click while the DM is sending
+    // (retries were producing duplicate location DMs). New users still hit needsStart.
+    await answerOnce({
+      text: 'Locations sent to your DM.',
+    });
     const sent = await sendTelegramMessage({
       chatId: userId,
       text: pagePayload.text,
@@ -380,11 +407,6 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     const sentMessageId = typeof (sent.result as { message_id?: unknown } | undefined)?.message_id === 'number'
       ? (sent.result as { message_id: number }).message_id
       : undefined;
-    // Do not pass answerCallbackQuery url here: Telegram only allows t.me/<bot>?start=…
-    // which re-sends /start every click. DM is already delivered above.
-    await answerOnce({
-      text: 'Locations sent to your DM.',
-    });
     scheduleViewLocationsPinRefresh({
       ...refreshTarget,
       userId,

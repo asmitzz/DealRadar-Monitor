@@ -107,10 +107,16 @@ function runNormalPincodeStock(url: string, output: string) {
       if (error) reject(error);
       else resolve();
     };
+    // City-pin pass (~144 pins) usually finishes in a few seconds; under Flipkart
+    // lag / low workers it can exceed the old 25s kill and falsely look like OOS.
+    const timeoutMs = Math.max(
+      30_000,
+      Number(process.env.MANUAL_SUPERCOIN_STOCK_TIMEOUT_MS || '60000') || 60_000,
+    );
     const timer = setTimeout(() => {
       killChildTree(child);
       finish(new Error('Flipkart stock check took too long.'));
-    }, 25_000);
+    }, timeoutMs);
     const stopPoll = setInterval(() => {
       if (!stopRequested()) return;
       killChildTree(child);
@@ -341,15 +347,17 @@ async function main() {
     } catch (stockError) {
       if (isStopError(stockError) || stopRequested()) throw new Error('Scan stopped.');
       const message = stockError instanceof Error ? stockError.message : String(stockError);
+      // Timeout/transport failures are not real OOS. Clearing previously_in_stock
+      // here caused false "Back in stock" Telegram alerts on the next success.
       await updateManualSupercoinStock({
         productId: check.productId,
-        inStock: false,
-        deliverableCount: 0,
-        checked: 0,
-        pins: [],
-        previouslyInStock: false,
+        inStock: Boolean(watch.inStock),
+        deliverableCount: Number(watch.stockDeliverableCount ?? 0),
+        checked: Number(watch.stockChecked ?? 0),
+        // keep pins / previously_in_stock unchanged (omit pins + previouslyInStock)
         error: message,
       });
+      failed += 1;
       console.log(JSON.stringify({
         event: 'stock_failed',
         current: stockDone,
@@ -357,6 +365,8 @@ async function main() {
         phase,
         pid: check.productId,
         error: message,
+        preservedInStock: Boolean(watch.inStock),
+        preservedPreviouslyInStock: wasInStock,
       }));
     }
   };

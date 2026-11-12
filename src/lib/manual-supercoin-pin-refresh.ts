@@ -16,7 +16,11 @@ import {
 } from './manual-supercoin-watches';
 
 const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
-const STOCK_TIMEOUT_MS = 25_000;
+/** City-pin stock pass budget (was 25s — too tight under Flipkart lag). */
+const STOCK_TIMEOUT_MS = Math.max(
+  30_000,
+  Number(process.env.MANUAL_SUPERCOIN_STOCK_TIMEOUT_MS || '60000') || 60_000,
+);
 
 /** In-process dedupe so rapid View locations clicks don't stack stock workers. */
 const refreshing = new Set<string>();
@@ -201,12 +205,12 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      // Don't wipe stock / pins on timeout — that falsely looks like OOS for notify + View locations.
       await updateManualSupercoinStock({
         productId,
-        inStock: false,
-        deliverableCount: 0,
-        checked: 0,
-        pins: [],
+        inStock: Boolean(watch.inStock),
+        deliverableCount: Number(watch.stockDeliverableCount ?? 0),
+        checked: Number(watch.stockChecked ?? 0),
         error: message,
       }).catch(() => undefined);
       return { ok: false, productId, error: message };
