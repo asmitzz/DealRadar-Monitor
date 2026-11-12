@@ -139,6 +139,9 @@ export function normalizeFlipkartProductUrl(value: string, base = 'https://www.f
     const normalized = new URL(`https://www.flipkart.com${url.pathname}`);
     const pid = url.searchParams.get('pid');
     if (pid) normalized.searchParams.set('pid', pid);
+    // Listing id picks the buy box. Dropping it serves a different seller with no SuperCoins banner.
+    const lid = url.searchParams.get('lid')?.trim();
+    if (lid) normalized.searchParams.set('lid', lid);
     return normalized.toString();
   } catch {
     return null;

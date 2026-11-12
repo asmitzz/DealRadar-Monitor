@@ -1,13 +1,11 @@
-import path from 'node:path';
-import { chromium } from 'playwright';
 import { NextResponse } from 'next/server';
 import { deriveSuperCoinPercentage, normalizeFlipkartProductUrl, readProductHtmlOffer } from '@/lib/flipkart-supercoins';
+import { flipkartCookieHeader } from '@/lib/manual-supercoin-watches';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const PROFILE = path.resolve(process.env.FLIPKART_SCRAPLING_PROFILE_DIR ?? '.scrapling/flipkart-profile');
 
 function productUrl(input: string) {
   const normalized = normalizeFlipkartProductUrl(input);
@@ -20,25 +18,13 @@ function productUrl(input: string) {
   return url.toString();
 }
 
-async function cookieHeader() {
-  const context = await chromium.launchPersistentContext(PROFILE, { channel: 'chrome', headless: true });
-  try {
-    const cookies = await context.cookies('https://www.flipkart.com');
-    const header = cookies.filter(cookie => cookie.domain.includes('flipkart.com')).map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
-    if (!header) throw new Error('The Flipkart Chrome profile has no Flipkart cookies.');
-    return header;
-  } finally {
-    await context.close();
-  }
-}
-
 export async function POST(request: Request) {
   let url = '';
   try {
     const body = await request.json() as { url?: unknown };
     url = typeof body.url === 'string' ? body.url.trim() : '';
     const target = productUrl(url);
-    const header = await cookieHeader();
+    const header = await flipkartCookieHeader();
     const response = await fetch(target, { headers: { Accept: 'text/html', 'User-Agent': USER_AGENT, Cookie: header }, redirect: 'follow' });
     if (!response.ok) return NextResponse.json({ state: 'unknown', label: 'SuperCoins check failed' }, { headers: { 'Cache-Control': 'no-store' } });
     const offer = readProductHtmlOffer(await response.text());

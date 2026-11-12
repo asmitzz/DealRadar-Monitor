@@ -54,6 +54,10 @@ test('normalizes a product URL without retaining affiliate tracking', () => {
     'https://www.flipkart.com/watch/p/itm123?pid=WATCH1',
   );
   assert.equal(
+    normalizeFlipkartProductUrl('https://www.flipkart.com/watch/p/itm123?pid=WATHGWHZWXTHNDHP&lid=LSTWATHGWHZWXTHNDHPUUHTK1&affid=adminnxtify'),
+    'https://www.flipkart.com/watch/p/itm123?pid=WATHGWHZWXTHNDHP&lid=LSTWATHGWHZWXTHNDHPUUHTK1',
+  );
+  assert.equal(
     normalizeFlipkartProductUrl('https://www.flipkart.com/x/p/x?pid=WATHF4D5ZTD4RXBZ&affid=rohanpouri&affExtParam1=ENKR'),
     'https://www.flipkart.com/x/p/x?pid=WATHF4D5ZTD4RXBZ',
   );

@@ -198,6 +198,10 @@ vm_stop_workers() {
   ssh_vm SCAN_MATCH="$SCAN_MATCH" POLL_MATCH="$POLL_MATCH" SCAN_CHILD="$SCAN_CHILD" \
     VM_SCAN_PID="$VM_SCAN_PID" VM_POLL_PID="$VM_POLL_PID" bash -s <<'REMOTE'
 set -euo pipefail
+if command -v pm2 >/dev/null 2>&1; then
+  pm2 delete dealradar-scan dealradar-poll >/dev/null 2>&1 || true
+  pm2 save >/dev/null 2>&1 || true
+fi
 pkill -f "$SCAN_MATCH" 2>/dev/null || true
 pkill -f "$POLL_MATCH" 2>/dev/null || true
 pkill -f "$SCAN_CHILD" 2>/dev/null || true
@@ -238,22 +242,38 @@ TSX="./node_modules/.bin/tsx"
 [[ -x "$TSX" ]] || { echo "missing tsx" >&2; exit 1; }
 [[ -f .env ]] || { echo "missing .env" >&2; exit 1; }
 
-start_one() {
-  local match="$1" script="$2" log="$3" pidfile="$4"
-  if pgrep -f "$match" >/dev/null 2>&1; then
+if ! command -v pm2 >/dev/null 2>&1; then
+  echo "pm2 missing — npm i -g pm2" >&2
+  exit 1
+fi
+
+# Drop any leftover nohup copies so PM2 is the only owner.
+if ! pm2 describe dealradar-scan >/dev/null 2>&1; then
+  pkill -f "$SCAN_MATCH" 2>/dev/null || true
+  pkill -f "$SCAN_CHILD" 2>/dev/null || true
+fi
+if ! pm2 describe dealradar-poll >/dev/null 2>&1; then
+  pkill -f "$POLL_MATCH" 2>/dev/null || true
+fi
+sleep 1
+
+start_pm2() {
+  local name="$1" script="$2" log="$3"
+  if pm2 describe "$name" >/dev/null 2>&1; then
+    pm2 start "$name" >/dev/null 2>&1 || true
     return 0
   fi
-  nohup "$TSX" --env-file=.env "$script" >>"$log" 2>&1 </dev/null &
-  echo $! >"$pidfile"
-  sleep 1
-  kill -0 "$(cat "$pidfile")" 2>/dev/null
+  pm2 start "$TSX" --name "$name" \
+    --cwd "$REMOTE_DIR" \
+    --output "$log" --error "$log" --merge-logs \
+    --restart-delay 3000 \
+    -- --env-file=.env "$script"
 }
 
-start_one "$SCAN_MATCH" scripts/manual-supercoin-scan-loop.ts "$VM_SCAN_LOG" "$VM_SCAN_PID" \
-  || { echo "scan-loop failed" >&2; tail -n 8 "$VM_SCAN_LOG" >&2 || true; exit 1; }
-start_one "$POLL_MATCH" scripts/telegram-bot-poll.ts "$VM_POLL_LOG" "$VM_POLL_PID" \
-  || { echo "telegram-poll failed" >&2; tail -n 8 "$VM_POLL_LOG" >&2 || true; exit 1; }
-
+start_pm2 dealradar-scan scripts/manual-supercoin-scan-loop.ts "$VM_SCAN_LOG"
+start_pm2 dealradar-poll scripts/telegram-bot-poll.ts "$VM_POLL_LOG"
+pm2 save >/dev/null
+sleep 2
 pgrep -f "$SCAN_MATCH" >/dev/null && pgrep -f "$POLL_MATCH" >/dev/null
 REMOTE
   then
