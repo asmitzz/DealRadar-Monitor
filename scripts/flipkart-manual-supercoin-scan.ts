@@ -28,6 +28,7 @@ import {
   type StockPin,
 } from '../src/lib/manual-supercoin-notify';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
+import { withFlipkartListingId } from '../src/lib/flipkart-supercoins';
 import {
   clearManualSupercoinScanPid,
   manualSupercoinStopRequested,
@@ -432,7 +433,7 @@ async function main() {
         const check = await checkManualSupercoinUrl({
           label: watch.label,
           sourceShortUrl: watch.sourceShortUrl,
-          url: watch.productUrl || watch.sourceShortUrl || '',
+          url: withFlipkartListingId(watch.productUrl || watch.sourceShortUrl || '', watch.listingId),
           fallbackUrl: watch.sourceShortUrl && watch.productUrl ? watch.sourceShortUrl : null,
           cookie,
         });

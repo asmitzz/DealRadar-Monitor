@@ -148,6 +148,19 @@ export function normalizeFlipkartProductUrl(value: string, base = 'https://www.f
   }
 }
 
+/** Reattach a known listing id. Flipkart drops the SuperCoins buy box when lid is missing. */
+export function withFlipkartListingId(url: string, listingId?: string | null) {
+  const lid = listingId?.trim();
+  if (!lid) return url;
+  try {
+    const parsed = new URL(url);
+    if (!parsed.searchParams.get('lid')) parsed.searchParams.set('lid', lid);
+    return normalizeFlipkartProductUrl(parsed.toString()) ?? parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
 /** Stub affiliate shells (/x/p/x, /a/p/i, /flipkart/p/item) — title is often "X Store Online". */
 export function isStubFlipkartProductUrl(url: string | null | undefined) {
   if (!url) return true;

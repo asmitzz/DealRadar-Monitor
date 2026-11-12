@@ -8,6 +8,7 @@ import {
   isStubFlipkartProductTitle,
   isStubFlipkartProductUrl,
   normalizeFlipkartProductUrl,
+  withFlipkartListingId,
   pickFlipkartProductTitle,
   readProductHtmlOffer,
 } from './flipkart-supercoins';
@@ -286,7 +287,7 @@ export async function checkManualSupercoinUrl(input: {
   cookie: string;
 }): Promise<ManualSupercoinCheck> {
   const resolved = await resolveShortOrProductUrl(input.url, input.fallbackUrl);
-  let fetchUrl = resolved.productUrl;
+  let fetchUrl = withFlipkartListingId(resolved.productUrl, lidFromProductUrl(input.url));
   let { html, finalUrl } = await fetchProductHtml(fetchUrl, input.cookie);
   let offer = readProductHtmlOffer(html);
   let normalized = normalizeFlipkartProductUrl(finalUrl) ?? resolved.productUrl;
@@ -308,9 +309,12 @@ export async function checkManualSupercoinUrl(input: {
     title = pickFlipkartProductTitle(html, title ?? input.label) ?? title;
   }
 
-  const productUrl = pidFromProductUrl(normalized)
+  const requestedListingId = lidFromProductUrl(input.url) ?? listingId;
+  let productUrl = pidFromProductUrl(normalized)
     ? normalized
     : withFlipkartProductPid(normalized, productId);
+  productUrl = withFlipkartListingId(productUrl, requestedListingId);
+  listingId = lidFromProductUrl(productUrl) ?? requestedListingId;
   const price = offer.price;
   const percentage = deriveSuperCoinPercentage(offer.coinAmount, price);
   const hasBanner = Boolean(offer.bannerText);

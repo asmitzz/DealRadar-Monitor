@@ -7,6 +7,7 @@ import {
   resolveManualSupercoinSeller,
   type StockPin,
 } from './manual-supercoin-notify';
+import { withFlipkartListingId } from './flipkart-supercoins';
 import {
   checkManualSupercoinUrl,
   flipkartCookieHeader,
@@ -149,7 +150,7 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
     if (!watch) {
       return { ok: true, productId, skipped: true, reason: 'missing_watch' };
     }
-    const url = watch.productUrl || watch.sourceShortUrl;
+    const url = withFlipkartListingId(watch.productUrl || watch.sourceShortUrl || '', watch.listingId);
     if (!url) {
       return { ok: true, productId, skipped: true, reason: 'missing_url' };
     }
@@ -164,7 +165,7 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
         const check = await checkManualSupercoinUrl({
           label: watch.label,
           sourceShortUrl: watch.sourceShortUrl,
-          url: watch.productUrl || watch.sourceShortUrl || '',
+          url,
           fallbackUrl: watch.sourceShortUrl && watch.productUrl ? watch.sourceShortUrl : null,
           cookie,
         });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deriveSuperCoinPercentage, findSuperCoinEvidence, normalizeFlipkartProductUrl, parseSuperCoinText, readProductHtmlOffer, readProductPageSeller } from '../src/lib/flipkart-supercoins';
+import { deriveSuperCoinPercentage, findSuperCoinEvidence, normalizeFlipkartProductUrl, parseSuperCoinText, readProductHtmlOffer, readProductPageSeller, withFlipkartListingId } from '../src/lib/flipkart-supercoins';
 
 test('parses verified SuperCoins cashback banner text', () => {
   assert.deepEqual(parseSuperCoinText('4365 SuperCoins cashback on this product'), { coinAmount: 4365, explicitPercentage: null });
@@ -62,4 +62,8 @@ test('normalizes a product URL without retaining affiliate tracking', () => {
     'https://www.flipkart.com/x/p/x?pid=WATHF4D5ZTD4RXBZ',
   );
   assert.equal(normalizeFlipkartProductUrl('https://example.com/watch/p/itm123'), null);
+  assert.equal(
+    withFlipkartListingId('https://www.flipkart.com/watch/p/itm123?pid=WATHGWHZWXTHNDHP', 'LSTWATHGWHZWXTHNDHPUUHTK1'),
+    'https://www.flipkart.com/watch/p/itm123?pid=WATHGWHZWXTHNDHP&lid=LSTWATHGWHZWXTHNDHPUUHTK1',
+  );
 });
