@@ -70,10 +70,20 @@ export function manualSupercoinOutboxClaimBatchSize(env: NodeJS.ProcessEnv = pro
  * Stable dedupe key for at-least-once Telegram.
  * Reminders bucket by reminder interval; restocks key off prior notify time.
  */
+/** pg may return timestamptz as a Date; never call .trim on that. */
+export function manualSupercoinNotifyAnchor(value: string | Date | null | undefined) {
+  if (value == null) return 'none';
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? 'none' : value.toISOString();
+  }
+  const text = String(value).trim();
+  return text || 'none';
+}
+
 export function buildManualSupercoinNotifyEventKey(input: {
   productId: string;
   kind: ManualSupercoinNotifyKind;
-  lastStockNotifiedAt?: string | null;
+  lastStockNotifiedAt?: string | Date | null;
   previousPrice?: number | null;
   price?: number | null;
   nowMs?: number;
@@ -82,11 +92,10 @@ export function buildManualSupercoinNotifyEventKey(input: {
   const pid = input.productId.trim().toUpperCase();
   if (input.kind === 'first_stock') return `msc:${pid}:first_stock`;
   if (input.kind === 'restock') {
-    const anchor = input.lastStockNotifiedAt?.trim() || 'none';
-    return `msc:${pid}:restock:${anchor}`;
+    return `msc:${pid}:restock:${manualSupercoinNotifyAnchor(input.lastStockNotifiedAt)}`;
   }
   if (input.kind === 'price_change') {
-    return `msc:${pid}:price:${input.previousPrice ?? 'x'}->${input.price ?? 'x'}:${input.lastStockNotifiedAt?.trim() || 'none'}`;
+    return `msc:${pid}:price:${input.previousPrice ?? 'x'}->${input.price ?? 'x'}:${manualSupercoinNotifyAnchor(input.lastStockNotifiedAt)}`;
   }
   const interval = input.reminderIntervalMs && input.reminderIntervalMs > 0
     ? input.reminderIntervalMs

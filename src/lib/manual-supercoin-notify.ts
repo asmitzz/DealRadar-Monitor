@@ -274,12 +274,14 @@ export function manualSupercoinReminderIntervalMs(env: NodeJS.ProcessEnv = proce
 
 /** True when we already alerted once and ≥ reminder interval has passed (still in stock). */
 export function shouldRemindManualSupercoinStock(input: {
-  lastStockNotifiedAt: string | null | undefined;
+  lastStockNotifiedAt: string | Date | null | undefined;
   now?: number;
   intervalMs?: number;
 }) {
   if (!input.lastStockNotifiedAt) return false;
-  const at = Date.parse(input.lastStockNotifiedAt);
+  const at = input.lastStockNotifiedAt instanceof Date
+    ? input.lastStockNotifiedAt.getTime()
+    : Date.parse(input.lastStockNotifiedAt);
   if (!Number.isFinite(at)) return false;
   const interval = input.intervalMs ?? manualSupercoinReminderIntervalMs();
   return (input.now ?? Date.now()) - at >= interval;

@@ -168,6 +168,14 @@ test('notify event keys dedupe first_stock and bucket reminders', () => {
     }),
     'msc:WATXYZ:restock:2026-11-13T10:00:00.000Z',
   );
+  assert.equal(
+    buildManualSupercoinNotifyEventKey({
+      productId: 'watxyz',
+      kind: 'restock',
+      lastStockNotifiedAt: new Date('2026-11-13T10:00:00.000Z'),
+    }),
+    'msc:WATXYZ:restock:2026-11-13T10:00:00.000Z',
+  );
   const interval = 4 * 60 * 60 * 1000;
   const a = buildManualSupercoinNotifyEventKey({
     productId: 'watxyz',
