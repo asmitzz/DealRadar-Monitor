@@ -79,21 +79,22 @@ class FlipkartPincodeStockTests(unittest.TestCase):
             ),
             "https://www.flipkart.com/product/p/itmwathggfddygv6tjc?pid=WATHGGFDDYGV6TJC",
         )
+        # Sticky lids must not pin the lock PDP to an OOS listing.
         self.assertEqual(
             checker.product_page_url_for_seller_lock(
                 {
                     "pid": "WATHGWHZWXTHNDHP",
                     "lid": "LSTWATHGWHZWXTHNDHPUUHTK1",
-                    "url": "https://www.flipkart.com/sonata/p/itm8eb8f533ce0b6?pid=WATHGWHZWXTHNDHP",
+                    "url": "https://www.flipkart.com/sonata/p/itm8eb8f533ce0b6?pid=WATHGWHZWXTHNDHP&lid=LSTWATHGWHZWXTHNDHPUUHTK1",
                 }
             ),
-            "https://www.flipkart.com/sonata/p/itm8eb8f533ce0b6?pid=WATHGWHZWXTHNDHP&lid=LSTWATHGWHZWXTHNDHPUUHTK1",
+            "https://www.flipkart.com/sonata/p/itm8eb8f533ce0b6?pid=WATHGWHZWXTHNDHP",
         )
         self.assertEqual(
             checker.product_page_url_for_seller_lock(
                 {"pid": "WATHGWHZWXTHNDHP", "lid": "LSTWATHGWHZWXTHNDHPUUHTK1", "url": None}
             ),
-            "https://www.flipkart.com/a/p/itmwathgwhzwxthndhp?pid=WATHGWHZWXTHNDHP&lid=LSTWATHGWHZWXTHNDHPUUHTK1",
+            "https://www.flipkart.com/a/p/itmwathgwhzwxthndhp?pid=WATHGWHZWXTHNDHP",
         )
 
     def test_rejects_url_without_pid(self):

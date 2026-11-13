@@ -255,34 +255,26 @@ def _product_page_url(parsed) -> str | None:
 
 
 def product_page_url_for_seller_lock(target: dict[str, str | None]) -> str | None:
-    """URL Flipkart needs to render Fulfilled-by / yellow banner (always include pid when known)."""
+    """Buy-box PDP for SuperCoins banner + Fulfilled-by.
+
+    Pid only — drop sticky affiliate lids. ExtraPe lids often point at an OOS
+    listing while the live buy-box has the yellow banner + stock under another seller.
+    """
     pid = target.get("pid")
-    lid = target.get("lid")
     raw = target.get("url")
+    use_pid = _valid_pid(pid)
     if raw:
         parsed = urlparse(str(raw))
         query = parse_qs(parsed.query)
-        use_pid = _valid_pid(pid) or _valid_pid((query.get("pid") or [None])[0])
-        use_lid = (lid or (query.get("lid") or [None])[0] or "").strip() or None
-        params: list[str] = []
-        if use_pid:
-            params.append(f"pid={use_pid}")
-        if use_lid:
-            params.append(f"lid={use_lid}")
+        use_pid = use_pid or _valid_pid((query.get("pid") or [None])[0])
         path = parsed.path or ""
-        if re.search(r"/p/itm[a-z0-9]+", path, re.I):
-            base = f"https://www.flipkart.com{path}"
-            return f"{base}?{'&'.join(params)}" if params else base
+        if use_pid and re.search(r"/p/itm[a-z0-9]+", path, re.I):
+            return f"https://www.flipkart.com{path}?pid={use_pid}"
         if use_pid:
-            # Same rule as TypeScript resolveFlipkartWatchPageUrl: never drop lid.
-            query = f"pid={use_pid}" + (f"&lid={use_lid}" if use_lid else "")
-            return f"https://www.flipkart.com/a/p/itm{str(use_pid).lower()}?{query}"
+            return f"https://www.flipkart.com/a/p/itm{str(use_pid).lower()}?pid={use_pid}"
         return str(raw)
-    if pid:
-        use_pid = _valid_pid(pid)
-        use_lid = (lid or "").strip() or None
-        query = f"pid={use_pid}" + (f"&lid={use_lid}" if use_lid else "")
-        return f"https://www.flipkart.com/a/p/itm{str(use_pid).lower()}?{query}"
+    if use_pid:
+        return f"https://www.flipkart.com/a/p/itm{str(use_pid).lower()}?pid={use_pid}"
     return None
 
 
@@ -2205,7 +2197,7 @@ async def check_places_async(
     early_exit=True only for stop_after_matched (seller-matched hits).
 
     When page_seller is set (SuperCoins-eligible Flipkart), demote mismatched
-    sellers before progress hits so deep-scan live UI matches the final report.
+    sellers before progress hits so notifies match the yellow-banner buy-box.
 
     stop_after_matched only applies when page_seller is set — otherwise Node may
     filter sellers and falsely see OOS after a short any-seller sample.
@@ -2649,9 +2641,9 @@ def main() -> None:
     else:
         channels = ("flipkart", "minutes")
 
-    # Flipkart normal/deep: lock hits to PDP buy-box seller ONLY when SuperCoins
-    # yellow banner is present. Non-eligible → old behaviour (all sellers/locations).
-    # Path-only URLs (no ?pid=) return a thin logged-out shell — always reattach pid.
+    # Lock pins to yellow-banner Fulfilled-by when eligible — but resolve that
+    # seller from a pid-only PDP (ignore sticky affiliate lid). Stock API also
+    # omits lid so buy-box listing stock is visible (Timex HS lid vs RetailNet).
     page_seller: str | None = None
     has_banner: bool | None = None
     if args.channel == "flipkart":
@@ -2664,7 +2656,7 @@ def main() -> None:
                 seller = read_product_page_seller(html)
                 if has_banner and seller:
                     page_seller = seller
-                    _trace(f"page seller lock: {page_seller} (SuperCoins eligible)")
+                    _trace(f"page seller lock: {page_seller} (SuperCoins eligible, pid-only PDP)")
                     print(f"PDP seller: {page_seller}", file=sys.stderr, flush=True)
                 elif not has_banner:
                     _trace(
@@ -2687,6 +2679,9 @@ def main() -> None:
         else None
     )
 
+    # Omit lid on sellers API — sticky OOS lids hide the live buy-box listing.
+    stock_lid: str | None = None
+
     async def _run() -> tuple[dict[str, Any], list[dict[str, Any]], bool, bool]:
         proxy = optional_proxy_url()
         gate = RateGate()
@@ -2694,7 +2689,7 @@ def main() -> None:
         session = FlipkartSession(client, gate)
         try:
             meta_row = (
-                await fetch_product_metadata(session, str(target["pid"]), target.get("lid"))
+                await fetch_product_metadata(session, str(target["pid"]), stock_lid)
                 if args.channel != "minutes"
                 else {}
             )
@@ -2702,7 +2697,7 @@ def main() -> None:
             await client.aclose()
         rows, complete, early_exit = await check_places_async(
             str(target["pid"]),
-            target.get("lid"),
+            stock_lid,
             places,
             args.workers,
             page_url=target.get("url"),

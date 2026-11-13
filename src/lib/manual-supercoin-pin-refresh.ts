@@ -30,6 +30,8 @@ type StockReport = {
   deliverableCount?: number;
   checked?: number;
   seller?: string | null;
+  pageSeller?: string | null;
+  hasBanner?: boolean | null;
   error?: string;
   complete?: boolean;
   earlyExit?: boolean;
@@ -141,8 +143,8 @@ export type ManualSupercoinPinRefreshResult =
 /**
  * Full city-pin Flipkart stock pass for View locations / Post.
  * Never uses scan early-exit (--stop-after-matched) so the pin list is complete.
- * Re-reads the yellow-banner PDP seller first (do not trust a stale DB seller),
- * then keeps only matching pins. Does not fire channel restock notifies.
+ * Stock script resolves banner seller on a pid-only PDP (ignores sticky lids), then
+ * keeps only matching pins. Does not fire channel restock notifies.
  */
 export async function refreshManualSupercoinPins(productId: string): Promise<ManualSupercoinPinRefreshResult> {
   if (refreshing.has(productId)) {
@@ -180,13 +182,15 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
         // Keep stored banner/seller if the PDP re-check fails; still refresh pins.
       }
 
-      // Always stock-check the lid-bearing URL (same as eligibility / scan).
+      // Pid stock path ignores sticky lid; prefer live buy-box pageSeller from report.
       const stock = await checkStock(url);
       const allPins = stockPinsFromReport(stock);
+      const liveBanner = Boolean(stock.hasBanner ?? hasBanner);
+      const liveBannerSeller = stock.pageSeller ?? stock.seller ?? bannerSeller;
       const seller = resolveManualSupercoinSeller({
-        hasBanner,
-        bannerSeller,
-        candidates: [bannerSeller, watch.seller, stock.seller, ...allPins.map(pin => pin.seller)],
+        hasBanner: liveBanner,
+        bannerSeller: liveBannerSeller,
+        candidates: [liveBannerSeller, bannerSeller, watch.seller, stock.seller, ...allPins.map(pin => pin.seller)],
       });
       const matchedPins = pinsMatchingSeller(allPins, seller);
       const inStock = matchedPins.length > 0;

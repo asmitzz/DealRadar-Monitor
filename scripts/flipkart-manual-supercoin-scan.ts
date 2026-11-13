@@ -61,6 +61,8 @@ type StockReport = {
   deliverableCount?: number;
   checked?: number;
   seller?: string | null;
+  pageSeller?: string | null;
+  hasBanner?: boolean | null;
   error?: string;
   complete?: boolean;
   earlyExit?: boolean;
@@ -267,11 +269,13 @@ async function main() {
     try {
       const stock = await checkStock(check.productUrl);
       const allPins = stockPinsFromReport(stock);
-      // Prefer the yellow-banner PDP seller so pins/notify match SuperCoins, not majority pin seller.
+      // Banner seller from pid-only stock PDP (live buy-box), not sticky affiliate lid.
+      const liveBanner = Boolean(stock.hasBanner ?? check.hasBanner);
+      const liveBannerSeller = stock.pageSeller ?? stock.seller ?? check.seller ?? watch.seller;
       const seller = resolveManualSupercoinSeller({
-        hasBanner: check.hasBanner,
-        bannerSeller: check.seller ?? watch.seller,
-        candidates: [check.seller, watch.seller, stock.seller, ...allPins.map(pin => pin.seller)],
+        hasBanner: liveBanner,
+        bannerSeller: liveBannerSeller,
+        candidates: [liveBannerSeller, check.seller, watch.seller, stock.seller, ...allPins.map(pin => pin.seller)],
       });
       const matchedPins = pinsMatchingSeller(allPins, seller);
       const inStock = matchedPins.length > 0;
