@@ -108,7 +108,7 @@ function killChildTree(child: ChildProcess | null) {
   try { process.kill(-child.pid, 'SIGTERM'); } catch { /* not group leader */ }
 }
 
-function runNormalPincodeStock(url: string, output: string, opts?: { stopAfterMatched?: number }) {
+function runNormalPincodeStock(url: string, output: string, opts?: { stopAfterMatched?: number; pageSeller?: string | null }) {
   return new Promise<void>((resolve, reject) => {
     if (stopRequested()) {
       reject(new Error('Scan stopped.'));
@@ -125,6 +125,9 @@ function runNormalPincodeStock(url: string, output: string, opts?: { stopAfterMa
     const stopAfter = opts?.stopAfterMatched ?? 0;
     if (stopAfter > 0) {
       args.push('--stop-after-matched', String(stopAfter));
+    }
+    if (opts?.pageSeller?.trim()) {
+      args.push('--page-seller', opts.pageSeller.trim());
     }
     const child = spawn('python3', args, { cwd: process.cwd() });
     let stderr = '';
@@ -173,12 +176,13 @@ function runNormalPincodeStock(url: string, output: string, opts?: { stopAfterMa
   });
 }
 
-async function checkStock(url: string): Promise<StockReport> {
+async function checkStock(url: string, pageSeller?: string | null): Promise<StockReport> {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'manual-supercoin-stock-'));
   const output = path.join(directory, 'report.json');
   try {
     await runNormalPincodeStock(url, output, {
       stopAfterMatched: manualSupercoinStockStopAfterMatched(),
+      pageSeller,
     });
     const report = JSON.parse(await readFile(output, 'utf8')) as StockReport;
     return report;
@@ -372,6 +376,7 @@ export async function runManualSupercoinScan(options?: {
   const eligibleStock: PendingStockWork[] = [];
 
   const processStock = async (item: PendingStockWork) => {
+    const phase = 'eligible' as const;
     const claim = claimFor(item.watch.productId);
     const held = manualSupercoinScanLeaseStore.getStore();
     if (claim) {
@@ -401,7 +406,7 @@ export async function runManualSupercoinScan(options?: {
     const { watch, check, previousPrice, wasInStock } = item;
     stockDone += 1;
     try {
-      const stock = await checkStock(check.productUrl);
+      const stock = await checkStock(check.productUrl, check.seller);
       const allPins = stockPinsFromReport(stock);
       // Trust stock.pageSeller only when THAT pid-only PDP has the yellow banner.
       // Else fall back to eligibility banner seller — never majority pin seller
