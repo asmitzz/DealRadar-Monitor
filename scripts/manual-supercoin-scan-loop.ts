@@ -13,10 +13,11 @@ import {
   refreshManualSupercoinQueueModeFromEnvFile,
 } from '../src/lib/manual-supercoin-scan-queue';
 
-const INTERVAL_MS = Math.max(
-  3_000,
-  Number(process.env.MANUAL_SUPERCOIN_SCAN_INTERVAL_MS || '3000') || 3_000,
-);
+const rawInterval = Number(process.env.MANUAL_SUPERCOIN_SCAN_INTERVAL_MS ?? '3000');
+/** Inter-catalogue sleep. 0 = no pause (allowed). Default 3000 when unset/invalid. */
+const INTERVAL_MS = Number.isFinite(rawInterval) && rawInterval >= 0
+  ? Math.floor(rawInterval)
+  : 3_000;
 const SENDER_INTERVAL_MS = Math.max(
   1_000,
   Number(process.env.MANUAL_SUPERCOIN_OUTBOX_INTERVAL_MS || '2000') || 2_000,
