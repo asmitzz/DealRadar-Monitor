@@ -150,7 +150,7 @@ export function manualSupercoinScanClaimBatchSize(env: NodeJS.ProcessEnv = proce
   const explicit = env.MANUAL_SUPERCOIN_SCAN_CLAIM_BATCH;
   const fallback = Number(env.MANUAL_SUPERCOIN_PRODUCT_WORKERS || '1') || 1;
   const raw = explicit == null || explicit === '' ? fallback : Number(explicit);
-  return Math.max(1, Math.min(16, Number.isFinite(raw) && raw > 0 ? raw : 1));
+  return Math.max(1, Math.min(32, Number.isFinite(raw) && raw > 0 ? raw : 1));
 }
 
 export type ManualSupercoinQueueCatalogueCounts = {
