@@ -853,11 +853,6 @@ export async function runManualSupercoinScan(options?: {
       }
     });
 
-    stockQueueClosed = true;
-    for (const wake of stockQueueWaiters.splice(0)) wake();
-    await Promise.all(stockWorkerTasks);
-    if (stockWorkerError) throw stockWorkerError;
-
     console.log(JSON.stringify({
       event: 'eligibility_scan_done',
       checked,
@@ -866,6 +861,17 @@ export async function runManualSupercoinScan(options?: {
       stockQueued: eligibleStock.length,
       failed,
       elapsedMs: Date.now() - eligibilityStartedAt,
+    }));
+
+    stockQueueClosed = true;
+    for (const wake of stockQueueWaiters.splice(0)) wake();
+    await Promise.all(stockWorkerTasks);
+    if (stockWorkerError) throw stockWorkerError;
+    console.log(JSON.stringify({
+      event: 'eligible_stock_scan_done',
+      queued: eligibleStock.length,
+      completed: stockDone,
+      failed,
     }));
 
     if (stopRequested()) throw new Error('Scan stopped.');
