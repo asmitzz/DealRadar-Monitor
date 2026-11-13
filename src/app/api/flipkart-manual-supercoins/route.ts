@@ -16,6 +16,9 @@ import { stopManualScanLoopProcess } from '@/lib/manual-scan-loop-process';
 import {
   enqueueDueManualSupercoinScanJobs,
   manualSupercoinPanelScanPlan,
+  manualSupercoinQueueCatalogueCounts,
+  manualSupercoinQueueCatalogueView,
+  refreshManualSupercoinQueueModeFromEnvFile,
 } from '@/lib/manual-supercoin-scan-queue';
 import { ensureManualSupercoinAffiliate } from '@/lib/manual-supercoin-affiliate';
 import {
@@ -103,26 +106,45 @@ export async function GET() {
     const withBanner = items.filter(item => item.hasBanner);
     const eligible = items.filter(item => item.eligible);
     const inStock = withBanner.filter(item => item.inStock === true).length;
-    const running = scanning || processRunning;
+    const queueMode = refreshManualSupercoinQueueModeFromEnvFile();
+    const queueCounts = queueMode
+      ? await manualSupercoinQueueCatalogueCounts().catch(() => null)
+      : null;
+    const queueView = queueCounts ? manualSupercoinQueueCatalogueView(queueCounts) : null;
+    const running = queueView ? queueView.running : (scanning || processRunning);
     const stopped = manualSupercoinStopRequested();
     // Stop clears the cooldown so the UI does not keep showing "Next scan".
-    const nextRunAt = running || stopped ? null : manualSupercoinNextRunAt(latestScan);
+    const nextRunAt = running || stopped ? null : manualSupercoinNextRunAt(queueView ? {
+      id: 'queue',
+      startedAt: queueView.startedAt ?? new Date().toISOString(),
+      completedAt: queueView.completedAt,
+      status: 'success',
+      productsChecked: queueView.checked,
+      productsTotal: queueView.total,
+      productsWithBanner: 0,
+      productsEligible: 0,
+      productsFailed: queueView.failed,
+      progressLabel: queueView.label,
+      errorMessage: null,
+    } : latestScan);
     const waiting = Boolean(nextRunAt && Date.now() < Date.parse(nextRunAt));
-    const checked = latestScan?.productsChecked ?? 0;
-    const total = latestScan?.productsTotal || items.length;
+    const checked = queueView?.checked ?? latestScan?.productsChecked ?? 0;
+    const total = queueView?.total || latestScan?.productsTotal || items.length;
+    const progressLabel = queueView?.label ?? latestScan?.progressLabel ?? null;
+    const failed = queueView?.failed ?? latestScan?.productsFailed ?? 0;
     return NextResponse.json({
       thresholdPercentage: 50,
-      status: running ? 'running' : stopped ? 'stopped' : waiting ? 'waiting' : latestScan?.status ?? 'not_started',
+      status: running ? 'running' : stopped ? 'stopped' : waiting ? 'waiting' : queueView ? 'success' : latestScan?.status ?? 'not_started',
       stopped,
       nextRunAt,
       progress: {
         checked,
         total,
         percent: total > 0 ? Math.round((checked / total) * 100) : 0,
-        label: latestScan?.progressLabel ?? null,
+        label: progressLabel,
         withBanner: latestScan?.productsWithBanner ?? 0,
         eligible: latestScan?.productsEligible ?? 0,
-        failed: latestScan?.productsFailed ?? 0,
+        failed,
       },
       coverage: {
         total: items.length,
@@ -131,7 +153,18 @@ export async function GET() {
         inStock,
       },
       affiliateProvider,
-      latestScan,
+      latestScan: queueView ? {
+        status: queueView.running ? 'running' : 'success',
+        startedAt: queueView.startedAt ?? new Date().toISOString(),
+        completedAt: queueView.completedAt,
+        productsChecked: queueView.checked,
+        productsTotal: queueView.total,
+        productsWithBanner: latestScan?.productsWithBanner ?? 0,
+        productsEligible: latestScan?.productsEligible ?? 0,
+        productsFailed: queueView.failed,
+        progressLabel: queueView.label,
+        errorMessage: null,
+      } : latestScan,
       items: withBanner,
       allActive: items,
     }, { headers: { 'Cache-Control': 'no-store' } });

@@ -153,6 +153,76 @@ export function manualSupercoinScanClaimBatchSize(env: NodeJS.ProcessEnv = proce
   return Math.max(1, Math.min(8, Number.isFinite(raw) && raw > 0 ? raw : 1));
 }
 
+export type ManualSupercoinQueueCatalogueCounts = {
+  total: number;
+  checked: number;
+  failed: number;
+  queued: number;
+  leased: number;
+  startedAt: string | null;
+  completedAt: string | null;
+};
+
+/** Panel numbers for one shared catalogue pass (Mac and VM claim the same batch). */
+export function manualSupercoinQueueCatalogueView(counts: ManualSupercoinQueueCatalogueCounts) {
+  const running = counts.queued + counts.leased > 0;
+  const total = Math.max(0, counts.total);
+  const checked = Math.min(Math.max(0, counts.checked), total || counts.checked);
+  return {
+    running,
+    checked,
+    total,
+    failed: counts.failed,
+    percent: total > 0 ? Math.round((checked / total) * 100) : 0,
+    label: total > 0 ? `${checked} / ${total}` : null,
+    startedAt: counts.startedAt,
+    completedAt: running ? null : counts.completedAt,
+  };
+}
+
+/**
+ * Current pass = the insert that still has queued/leased rows.
+ * When the queue is idle, the newest insert (one `now()` for the whole catalogue).
+ */
+export async function manualSupercoinQueueCatalogueCounts(): Promise<ManualSupercoinQueueCatalogueCounts | null> {
+  const result = await db.query<{
+    total: number;
+    checked: number;
+    failed: number;
+    queued: number;
+    leased: number;
+    startedAt: string | null;
+    completedAt: string | null;
+  }>(
+    `WITH open_start AS (
+       SELECT min(created_at) AS started
+       FROM manual_supercoin_scan_jobs
+       WHERE status IN ('queued', 'leased')
+     ),
+     latest AS (
+       SELECT max(created_at) AS started
+       FROM manual_supercoin_scan_jobs
+     ),
+     anchor AS (
+       SELECT COALESCE((SELECT started FROM open_start), (SELECT started FROM latest)) AS started
+     )
+     SELECT
+       count(*)::int AS total,
+       count(*) FILTER (WHERE status IN ('done', 'dead'))::int AS checked,
+       count(*) FILTER (WHERE status = 'dead')::int AS failed,
+       count(*) FILTER (WHERE status = 'queued')::int AS queued,
+       count(*) FILTER (WHERE status = 'leased')::int AS leased,
+       min(created_at) AS "startedAt",
+       max(completed_at) AS "completedAt"
+     FROM manual_supercoin_scan_jobs
+     WHERE created_at >= (SELECT started FROM anchor)
+       AND created_at < (SELECT started FROM anchor) + interval '2 seconds'`,
+  );
+  const row = result.rows[0];
+  if (!row || row.total === 0) return null;
+  return row;
+}
+
 export function manualSupercoinDeadRequeueSeconds(env: NodeJS.ProcessEnv = process.env) {
   const raw = Number(env.MANUAL_SUPERCOIN_DEAD_REQUEUE_SECONDS || '900');
   return Number.isFinite(raw) && raw >= 0 ? raw : 900;

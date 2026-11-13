@@ -318,16 +318,23 @@ export async function runManualSupercoinScan(options?: {
     return { code: 0, outcomes: Object.fromEntries(productOutcomes) };
   }
 
-  const runId = process.env.MANUAL_SUPERCOIN_SCAN_RUN_ID || await startManualSupercoinScanRun(watches.length);
-  await updateManualSupercoinScanProgress({
-    id: runId,
-    checked: 0,
-    total: watches.length,
-    withBanner: 0,
-    eligible: 0,
-    failed: 0,
-    label: 'Starting…',
-  });
+  // A queue wave is a few claimed products. Catalogue progress lives on the job
+  // table so the panel can show one Mac+VM bar instead of this wave's 1/3.
+  const trackCatalogueRun = !(options?.productIds?.length);
+  const runId = trackCatalogueRun
+    ? (process.env.MANUAL_SUPERCOIN_SCAN_RUN_ID || await startManualSupercoinScanRun(watches.length))
+    : '';
+  if (runId) {
+    await updateManualSupercoinScanProgress({
+      id: runId,
+      checked: 0,
+      total: watches.length,
+      withBanner: 0,
+      eligible: 0,
+      failed: 0,
+      label: 'Starting…',
+    });
+  }
   const priorEligible = watches.filter(watch => watch.eligible).length;
   const productWorkers = productWorkerCount();
   const stockWorkers = Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
@@ -683,15 +690,17 @@ export async function runManualSupercoinScan(options?: {
         }
       }
       const scanWatch = async () => {
-      await updateManualSupercoinScanProgress({
-        id: runId,
-        checked,
-        total: watches.length,
-        withBanner,
-        eligible,
-        failed,
-        label: watch.label,
-      });
+      if (runId) {
+        await updateManualSupercoinScanProgress({
+          id: runId,
+          checked,
+          total: watches.length,
+          withBanner,
+          eligible,
+          failed,
+          label: watch.label,
+        });
+      }
       try {
         // Prefer stored Flipkart product URL. Short links (fkrt.co) often fail
         // from datacenter IPs even when the product page is fine.
@@ -764,15 +773,17 @@ export async function runManualSupercoinScan(options?: {
           error: message,
         }));
       }
-      await updateManualSupercoinScanProgress({
-        id: runId,
-        checked,
-        total: watches.length,
-        withBanner,
-        eligible,
-        failed,
-        label: watch.label,
-      });
+      if (runId) {
+        await updateManualSupercoinScanProgress({
+          id: runId,
+          checked,
+          total: watches.length,
+          withBanner,
+          eligible,
+          failed,
+          label: watch.label,
+        });
+      }
       };
       if (claim) {
         await manualSupercoinScanLeaseStore.run(
@@ -794,29 +805,33 @@ export async function runManualSupercoinScan(options?: {
     // Pass 2: stock-check non-eligible products after all eligible stock work.
     await mapPool(deferredStock, productWorkers, async item => {
       if (stopRequested()) throw new Error('Scan stopped.');
-      await updateManualSupercoinScanProgress({
-        id: runId,
-        checked,
-        total: watches.length,
-        withBanner,
-        eligible,
-        failed,
-        label: item.watch.label,
-      });
+      if (runId) {
+        await updateManualSupercoinScanProgress({
+          id: runId,
+          checked,
+          total: watches.length,
+          withBanner,
+          eligible,
+          failed,
+          label: item.watch.label,
+        });
+      }
       await processStock(item, 'non_eligible');
     });
 
     if (stopRequested()) throw new Error('Scan stopped.');
 
-    await finishManualSupercoinScanRun({
-      id: runId,
-      status: 'success',
-      checked,
-      withBanner,
-      eligible,
-      failed,
-      total: watches.length,
-    });
+    if (runId) {
+      await finishManualSupercoinScanRun({
+        id: runId,
+        status: 'success',
+        checked,
+        withBanner,
+        eligible,
+        failed,
+        total: watches.length,
+      });
+    }
     console.log(JSON.stringify({
       event: 'scan_complete',
       checked,
@@ -839,16 +854,18 @@ export async function runManualSupercoinScan(options?: {
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    await finishManualSupercoinScanRun({
-      id: runId,
-      status: 'failed',
-      checked,
-      withBanner,
-      eligible,
-      failed,
-      total: watches.length,
-      error: message,
-    });
+    if (runId) {
+      await finishManualSupercoinScanRun({
+        id: runId,
+        status: 'failed',
+        checked,
+        withBanner,
+        eligible,
+        failed,
+        total: watches.length,
+        error: message,
+      });
+    }
     console.error(JSON.stringify({ event: 'scan_failed', error: message }));
     if (options?.closeDb !== false) process.exitCode = 1;
     return { code: 1, outcomes: Object.fromEntries(productOutcomes) };

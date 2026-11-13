@@ -6,6 +6,7 @@ import {
 } from '../src/lib/manual-supercoin-notify-outbox';
 import {
   manualSupercoinPanelScanPlan,
+  manualSupercoinQueueCatalogueView,
   manualSupercoinQueueDuties,
   manualSupercoinQueueModeEnabled,
   manualSupercoinQueueModeFromEnvText,
@@ -18,6 +19,37 @@ import {
 function env( partial: Record<string, string | undefined>): NodeJS.ProcessEnv {
   return partial as unknown as NodeJS.ProcessEnv;
 }
+
+test('queue catalogue progress is one shared bar, not a claim wave', () => {
+  const mid = manualSupercoinQueueCatalogueView({
+    total: 115,
+    checked: 42,
+    failed: 1,
+    queued: 60,
+    leased: 13,
+    startedAt: '2026-11-13T14:00:00.000Z',
+    completedAt: null,
+  });
+  assert.equal(mid.running, true);
+  assert.equal(mid.checked, 42);
+  assert.equal(mid.total, 115);
+  assert.equal(mid.percent, 37);
+  assert.equal(mid.completedAt, null);
+
+  const done = manualSupercoinQueueCatalogueView({
+    total: 115,
+    checked: 115,
+    failed: 0,
+    queued: 0,
+    leased: 0,
+    startedAt: '2026-11-13T14:00:00.000Z',
+    completedAt: '2026-11-13T14:03:00.000Z',
+  });
+  assert.equal(done.running, false);
+  assert.equal(done.checked, 115);
+  assert.equal(done.percent, 100);
+  assert.equal(done.completedAt, '2026-11-13T14:03:00.000Z');
+});
 
 test('panel Scan stays a catalogue spawn until queue mode, then enqueue-only', () => {
   const classic = manualSupercoinPanelScanPlan(env({}));
