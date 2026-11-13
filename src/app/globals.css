@@ -108,6 +108,27 @@
 .fk-watch-card footer button.fk-watch-availability{background:#fff;color:#2874f0;border:1px solid #c9d8f8;box-shadow:none}.fk-watch-card footer button.fk-watch-availability:hover{background:#f3f7ff}
 
 .fk-watch-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}.fk-watch-actions .fk-watch-stop{color:#8d2f2f;border-color:#f0cfcf;background:#fff}.fk-watch-rescan-note{margin:0;font-size:11px;color:#5d6476}
+.fk-scan-now{display:grid;gap:8px;padding:12px 14px;border:1px solid #d9e1fb;border-radius:12px;background:#fff}
+.fk-scan-now>b{font:800 11px/1 Manrope,sans-serif;letter-spacing:.4px;text-transform:uppercase;color:#4469b4}
+.fk-scan-now-row{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
+.fk-scan-now-row>em{min-width:36px;padding-top:5px;font:800 12px/1.2 Manrope,sans-serif;font-style:normal;color:#292e3f}
+.fk-scan-now-row>span{padding:5px 9px;border-radius:8px;background:#f3f6ff;color:#243056;font:600 12px/1.3 Manrope,sans-serif}
+.fk-scan-now-row>span.idle{background:transparent;color:#8a90a0;font-weight:500}
+.fk-watch-card.fk-watch-scanning{outline:2px solid #2874f0;outline-offset:0}
+.fk-watch-scanning-tag{padding:3px 7px;border-radius:99px;background:#2874f0;color:#fff;font-size:8px;font-style:normal;font-weight:800;letter-spacing:.2px}
+.fk-workers{display:grid;gap:12px;padding:16px 18px;border:1px solid #e4e7ee;border-radius:16px;background:#fff;box-shadow:0 3px 12px #262c3c08}
+.fk-workers-head b{font:800 15px/1.2 Manrope,sans-serif;color:#292e3f}
+.fk-workers-cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.fk-workers-cols span{display:flex;align-items:center;gap:6px;color:#5d6476;font-size:13px}
+.fk-workers-cols strong{display:block;margin-top:6px;font:800 32px/1 Manrope,sans-serif;color:#171b28}
+.fk-workers-cols small{display:block;margin-top:4px;color:#8a90a0;font-size:12px}
+.fk-workers-bar{display:flex;height:8px;overflow:hidden;border-radius:99px;background:#eef1f6}
+.fk-workers-bar i{display:block;height:100%;background:#3b6cff}
+.fk-workers-bar i.vm{background:#1f9d55}
+.fk-workers-switch{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.fk-workers-switch button{border:1px solid #e4e7ee;border-radius:999px;padding:10px 14px;background:#fff;color:#292e3f;font:600 13px Manrope,sans-serif;cursor:pointer}
+.fk-workers button:disabled{opacity:.6;cursor:default}
+.fk-workers p{margin:0;color:#8a90a0;font-size:11px}
 .fk-vm-logs{display:grid;gap:10px;padding:14px 16px;border:1px solid #d9e1fb;border-radius:12px;background:#0f1424;color:#d7dceb;box-shadow:var(--shadow)}.fk-vm-logs-bar{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}.fk-vm-logs-bar small{display:block;font-size:8px;font-weight:800;letter-spacing:.7px;color:#7f9adf}.fk-vm-logs-bar b{display:block;margin-top:3px;font:700 12px/1.3 Manrope,sans-serif;color:#eef2ff}.fk-vm-logs-bar span{display:block;margin-top:3px;font-size:10px;color:#8b93ab}.fk-vm-logs-bar a{color:#9eb6ff}.fk-vm-logs-bar .tabs{display:flex;gap:6px}.fk-vm-logs-bar .tab{background:#1a2238;color:#c5cbe0;border:1px solid #2a3555}.fk-vm-logs-bar .tab.active{background:#2874f0;color:#fff;border-color:#2874f0}.fk-vm-logs-pre{margin:0;max-height:340px;overflow:auto;padding:12px 14px;border-radius:10px;background:#090d18;border:1px solid #24304d;color:#c9d2ea;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
 .fk-scan-backdrop{position:fixed;inset:0;z-index:44;border:0;padding:0;background:#12162c33;cursor:pointer}.fk-scan-drawer{position:fixed;top:0;right:0;z-index:45;width:min(420px,100%);height:100vh;overflow:auto;padding:18px 16px 28px;background:#fff;border-left:1px solid #e4e7ee;box-shadow:-16px 0 40px #12162c1a;display:grid;align-content:start;gap:12px}.fk-scan-drawer header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.fk-scan-drawer header span{font-size:8px;font-weight:800;letter-spacing:.6px;color:#4469b4}.fk-scan-drawer header b{display:block;margin-top:4px;font:800 16px Manrope;color:#292e3f}.fk-scan-drawer header p{margin:4px 0 0;font-size:11px;color:#6d7384}.fk-scan-drawer-list{display:grid;gap:12px}
 .fk-watch-kicker{display:flex;align-items:center;justify-content:space-between;gap:8px}.fk-watch-kicker small{font-size:7px;font-weight:800;letter-spacing:.45px;color:#2874f0}.fk-watch-kicker>span{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}.fk-watch-available,.fk-watch-unavailable,.fk-watch-eligible{padding:3px 7px;border-radius:99px;font-size:8px;font-style:normal;font-weight:800;letter-spacing:.2px}.fk-watch-available{background:#e7f8ef;color:#19734d}.fk-watch-unavailable{background:#f4f5f8;color:#7d8494}.fk-watch-eligible{background:#fff3be;color:#735700;font-size:10px;padding:4px 8px}.fk-watch-media .fk-watch-eligible{position:absolute;top:10px;right:10px;z-index:1;box-shadow:0 2px 8px #171b2814}

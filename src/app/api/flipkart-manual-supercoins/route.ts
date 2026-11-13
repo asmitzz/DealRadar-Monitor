@@ -14,8 +14,11 @@ import {
 } from '@/lib/manual-supercoin-scan-process';
 import { stopManualScanLoopProcess } from '@/lib/manual-scan-loop-process';
 import {
+  assignManualSupercoinQueueWorkers,
   enqueueDueManualSupercoinScanJobs,
   manualSupercoinPanelScanPlan,
+  manualSupercoinQueueWorkerSplit,
+  manualSupercoinQueueActiveScans,
   manualSupercoinQueueCatalogueCounts,
   manualSupercoinQueueCatalogueView,
   refreshManualSupercoinQueueModeFromEnvFile,
@@ -79,6 +82,10 @@ const postTelegramUrlSchema = z.object({
   action: z.literal('post-telegram-url'),
   url: z.string().url().max(2048),
 });
+const assignWorkersSchema = z.object({
+  action: z.literal('assign-workers'),
+  mode: z.enum(['balance', 'mac', 'vm']),
+});
 
 async function stopScan() {
   markManualSupercoinStop();
@@ -109,6 +116,12 @@ export async function GET() {
     const queueMode = refreshManualSupercoinQueueModeFromEnvFile();
     const queueCounts = queueMode
       ? await manualSupercoinQueueCatalogueCounts().catch(() => null)
+      : null;
+    const queueActive = queueMode
+      ? await manualSupercoinQueueActiveScans().catch(() => [])
+      : [];
+    const workers = queueMode
+      ? await manualSupercoinQueueWorkerSplit().catch(() => null)
       : null;
     const queueView = queueCounts ? manualSupercoinQueueCatalogueView(queueCounts) : null;
     const running = queueView ? queueView.running : (scanning || processRunning);
@@ -145,7 +158,9 @@ export async function GET() {
         withBanner: latestScan?.productsWithBanner ?? 0,
         eligible: latestScan?.productsEligible ?? 0,
         failed,
+        active: queueActive,
       },
+      workers,
       coverage: {
         total: items.length,
         withBanner: withBanner.length,
@@ -242,6 +257,15 @@ export async function POST(request: Request) {
       if (child.pid) writeManualSupercoinScanPid(child.pid);
       child.unref();
       return NextResponse.json({ started: true, runId, pid: child.pid ?? null }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'assign-workers') {
+      const parsed = assignWorkersSchema.parse(body);
+      if (!refreshManualSupercoinQueueModeFromEnvFile()) {
+        return NextResponse.json({ error: 'Queue mode is off.' }, { status: 409 });
+      }
+      const workers = await assignManualSupercoinQueueWorkers(parsed.mode);
+      return NextResponse.json({ ok: true, workers }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
     if (action === 'set-affiliate-provider') {

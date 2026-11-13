@@ -184,6 +184,137 @@ export function manualSupercoinQueueCatalogueView(counts: ManualSupercoinQueueCa
  * Current pass = the insert that still has queued/leased rows.
  * When the queue is idle, the newest insert (one `now()` for the whole catalogue).
  */
+function shortActiveScanLabel(value: string, productId: string) {
+  const cleaned = (value || '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+[|–-]\s+.*$/, '')
+    .replace(/\s+-\s+For\b.*$/i, '')
+    .trim();
+  const text = cleaned || productId;
+  if (text.length <= 42) return text;
+  const cut = text.slice(0, 42);
+  const space = cut.lastIndexOf(' ');
+  return (space > 18 ? cut.slice(0, space) : cut).trim();
+}
+
+export type ManualSupercoinQueueActiveScan = {
+  workerId: string;
+  productId: string;
+  label: string;
+};
+
+/** Products a host has claimed and is scanning right now. */
+export async function manualSupercoinQueueActiveScans(): Promise<ManualSupercoinQueueActiveScan[]> {
+  const result = await db.query<ManualSupercoinQueueActiveScan>(
+    `SELECT j.leased_by AS "workerId",
+            j.product_id AS "productId",
+            COALESCE(NULLIF(w.label, ''), NULLIF(w.title, ''), j.product_id) AS label
+     FROM manual_supercoin_scan_jobs j
+     LEFT JOIN flipkart_manual_supercoin_watches w ON w.product_id = j.product_id
+     WHERE j.status = 'leased'
+       AND j.lease_expires_at > now()
+     ORDER BY j.leased_by, j.id`,
+  );
+  return result.rows.map(row => ({
+    workerId: row.workerId || 'worker',
+    productId: row.productId,
+    label: shortActiveScanLabel(row.label, row.productId),
+  }));
+}
+
+export type ManualSupercoinQueueWorkerSplit = {
+  mac: number;
+  vm: number;
+  waiting: number;
+};
+
+/** Share of products already taken or pinned. An empty queue reads as 50/50. */
+export function manualSupercoinWorkerPercents(split: { mac: number; vm: number }) {
+  const assigned = Math.max(0, split.mac) + Math.max(0, split.vm);
+  if (assigned <= 0) return { mac: 50, vm: 50 };
+  const mac = Math.round((Math.max(0, split.mac) / assigned) * 100);
+  return { mac, vm: 100 - mac };
+}
+
+const QUEUE_BATCH_ANCHOR = `WITH open_start AS (
+  SELECT min(created_at) AS started
+  FROM manual_supercoin_scan_jobs
+  WHERE status IN ('queued', 'leased')
+),
+latest AS (
+  SELECT max(created_at) AS started
+  FROM manual_supercoin_scan_jobs
+),
+anchor AS (
+  SELECT COALESCE((SELECT started FROM open_start), (SELECT started FROM latest)) AS started
+)`;
+
+export async function manualSupercoinQueueWorkerSplit(): Promise<ManualSupercoinQueueWorkerSplit | null> {
+  const result = await db.query<ManualSupercoinQueueWorkerSplit>(
+    `${QUEUE_BATCH_ANCHOR}
+     SELECT
+       count(*) FILTER (
+         WHERE (status IN ('leased', 'done', 'dead') AND leased_by = 'mac')
+            OR (status = 'queued' AND required_worker = 'mac')
+       )::int AS mac,
+       count(*) FILTER (
+         WHERE (status IN ('leased', 'done', 'dead') AND leased_by = 'vm')
+            OR (status = 'queued' AND required_worker = 'vm')
+       )::int AS vm,
+       count(*) FILTER (
+         WHERE status = 'queued' AND required_worker IS NULL
+       )::int AS waiting
+     FROM manual_supercoin_scan_jobs
+     WHERE created_at >= (SELECT started FROM anchor)
+       AND created_at < (SELECT started FROM anchor) + interval '2 seconds'`,
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  const split = {
+    mac: Number(row.mac) || 0,
+    vm: Number(row.vm) || 0,
+    waiting: Number(row.waiting) || 0,
+  };
+  if (split.mac + split.vm + split.waiting === 0) return null;
+  return split;
+}
+
+/**
+ * Pin jobs that are still queued. Leased and finished rows stay with the
+ * host that already claimed them.
+ */
+export async function assignManualSupercoinQueueWorkers(mode: 'balance' | 'mac' | 'vm') {
+  if (mode === 'balance') {
+    await db.query(
+      `${QUEUE_BATCH_ANCHOR},
+       queued AS (
+         SELECT id, (row_number() OVER (ORDER BY id) - 1) AS n
+         FROM manual_supercoin_scan_jobs
+         WHERE status = 'queued'
+           AND created_at >= (SELECT started FROM anchor)
+           AND created_at < (SELECT started FROM anchor) + interval '2 seconds'
+       )
+       UPDATE manual_supercoin_scan_jobs AS j
+       SET required_worker = CASE WHEN q.n % 2 = 0 THEN 'mac' ELSE 'vm' END,
+           updated_at = now()
+       FROM queued AS q
+       WHERE j.id = q.id`,
+    );
+  } else {
+    await db.query(
+      `${QUEUE_BATCH_ANCHOR}
+       UPDATE manual_supercoin_scan_jobs
+       SET required_worker = $1,
+           updated_at = now()
+       WHERE status = 'queued'
+         AND created_at >= (SELECT started FROM anchor)
+         AND created_at < (SELECT started FROM anchor) + interval '2 seconds'`,
+      [mode],
+    );
+  }
+  return manualSupercoinQueueWorkerSplit();
+}
+
 export async function manualSupercoinQueueCatalogueCounts(): Promise<ManualSupercoinQueueCatalogueCounts | null> {
   const result = await db.query<{
     total: number;
@@ -228,11 +359,18 @@ export function manualSupercoinDeadRequeueSeconds(env: NodeJS.ProcessEnv = proce
   return Number.isFinite(raw) && raw >= 0 ? raw : 900;
 }
 
+/** A new catalogue starts only after the previous queued and leased jobs are gone. */
+export function manualSupercoinShouldEnqueueCatalogue(openJobs: number) {
+  return openJobs <= 0;
+}
+
 /**
  * One INSERT for every scan-eligible watch. The partial unique index is the
  * real duplicate guard (session advisory locks are not reliable on a pool).
  * A recent `dead` row blocks requeue for MANUAL_SUPERCOIN_DEAD_REQUEUE_SECONDS
  * so max_attempts is not immediately reset by a fresh job.
+ * While any job is still queued or leased, insert nothing. Finished products
+ * must not open a shorter second pass beside the catalogue still in flight.
  */
 export async function enqueueDueManualSupercoinScanJobs(input?: {
   workerId?: ManualSupercoinWorkerId;
@@ -241,6 +379,24 @@ export async function enqueueDueManualSupercoinScanJobs(input?: {
   const due = watches.filter(watch => shouldRunManualSupercoinProductScan(watch));
   const ids = due.map(watch => watch.productId);
   const cooldownSeconds = manualSupercoinDeadRequeueSeconds();
+  const open = await db.query<{ n: number }>(
+    `SELECT count(*)::int AS n
+     FROM manual_supercoin_scan_jobs
+     WHERE status IN ('queued', 'leased')`,
+  );
+  const openJobs = Number(open.rows[0]?.n ?? 0);
+  if (!manualSupercoinShouldEnqueueCatalogue(openJobs)) {
+    return {
+      due: ids.length,
+      inserted: 0,
+      skippedActive: ids.length,
+      skippedBrillare: watches.filter(isBrillareManualSupercoinWatch).length,
+      deadRequeueSeconds: cooldownSeconds,
+      workerId: input?.workerId ?? null,
+      passOpen: true,
+      openJobs,
+    };
+  }
   let inserted = 0;
   if (ids.length) {
     const result = await db.query<{ productId: string }>(

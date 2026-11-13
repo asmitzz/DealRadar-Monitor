@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, Bell, BellOff, CheckCircle2, Coins, Copy, MessageCircle, Plus, RefreshCw, RotateCcw, Send, ShieldCheck, Trash2, Watch, XCircle } from 'lucide-react';
+import { ArrowUpRight, Bell, BellOff, CheckCircle2, Coins, Copy, Laptop, MessageCircle, Plus, RefreshCw, RotateCcw, Send, Server, ShieldCheck, Trash2, Watch, XCircle } from 'lucide-react';
 
 type Deal = {
   productId: string;
@@ -43,7 +43,9 @@ type ResponseBody = {
     withBanner: number;
     eligible: number;
     failed: number;
+    active?: { workerId: string; productId: string; label: string }[];
   };
+  workers?: { mac: number; vm: number; waiting: number } | null;
   coverage?: { total: number; withBanner: number; eligible: number; inStock?: number };
   affiliateProvider?: 'earnly' | 'extrape';
   items?: Deal[];
@@ -71,6 +73,13 @@ const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'curren
 
 function secondsLeft(deadline: number, now: number) {
   return Math.max(0, Math.ceil((deadline - now) / 1000));
+}
+
+function workerPercents(mac: number, vm: number) {
+  const assigned = mac + vm;
+  if (assigned <= 0) return { mac: 50, vm: 50 };
+  const macPercent = Math.round((mac / assigned) * 100);
+  return { mac: macPercent, vm: 100 - macPercent };
 }
 
 function formatTimer(totalSeconds: number) {
@@ -118,6 +127,7 @@ export default function ManualSupercoinsPanel() {
   const [resettingNotify, setResettingNotify] = useState(false);
   const [affiliateProviderBusy, setAffiliateProviderBusy] = useState(false);
   const [postingProductId, setPostingProductId] = useState<string | null>(null);
+  const [assigningWorkers, setAssigningWorkers] = useState(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
   const toastTimer = useRef<number | null>(null);
   const seenRunning = useRef(false);
@@ -208,6 +218,25 @@ export default function ManualSupercoinsPanel() {
       loadAbortRef.current?.abort();
     };
   }, [scanning, load]);
+
+  const assignWorkers = useCallback(async (mode: 'mac' | 'vm') => {
+    setAssigningWorkers(true);
+    setError('');
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'assign-workers', mode }),
+      });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? 'Could not update the split');
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not update the split');
+    } finally {
+      setAssigningWorkers(false);
+    }
+  }, [load]);
 
   const scan = useCallback(async (source: 'user' | 'auto' = 'user') => {
     if (startingRef.current) return;
@@ -528,6 +557,16 @@ export default function ManualSupercoinsPanel() {
             : data.latestScan?.status === 'success'
               ? `Last scan complete · ${coverage?.withBanner ?? 0} banners · ${coverage?.inStock ?? 0} in stock`
               : null;
+  const activeScans = progress?.active ?? [];
+  const activeHostOrder = ['vm', 'mac', ...activeScans.map(row => row.workerId).filter(id => id !== 'vm' && id !== 'mac')];
+  const activeHosts = [...new Set(activeHostOrder)].map(workerId => ({
+    workerId,
+    name: workerId === 'mac' ? 'Mac' : workerId === 'vm' ? 'VM' : workerId,
+    rows: activeScans.filter(row => row.workerId === workerId),
+  }));
+  const activeByProduct = new Map(activeScans.map(row => [row.productId, row.workerId === 'mac' ? 'Mac' : row.workerId === 'vm' ? 'VM' : row.workerId]));
+  const workerSplit = data.workers ?? null;
+  const workerShare = workerPercents(workerSplit?.mac ?? 0, workerSplit?.vm ?? 0);
   const displayNote = statusLine ?? note;
 
   return <section className="fk-watch-catalogue">
@@ -612,9 +651,42 @@ export default function ManualSupercoinsPanel() {
       <div><small>With banner</small><strong>{coverage?.withBanner ?? allItems.length}</strong></div>
       <div><small>Eligible &gt;50%</small><strong>{coverage?.eligible ?? 0}</strong></div>
       <div><small>In stock</small><strong>{coverage?.inStock ?? inStockCount}</strong></div>
-      <div><small>Timer</small><strong>{timerLabel}</strong></div>
+      <div><small>{scanning ? 'Scanned' : 'Next scan'}</small><strong>{timerLabel}</strong></div>
     </div>
     {scanning && progress && <div className="fk-watch-math"><span>{progress.label ?? `Checking ${progress.checked} of ${progress.total}`}</span><b>{progressPercent}%</b></div>}
+    {workerSplit && <div className="fk-workers">
+      <div className="fk-workers-head"><b>Worker distribution</b></div>
+      <div className="fk-workers-cols">
+        <div>
+          <span><Laptop size={14}/>Mac</span>
+          <strong>{workerShare.mac}%</strong>
+          <small>{workerSplit.mac} products assigned</small>
+        </div>
+        <div>
+          <span><Server size={14}/>VM</span>
+          <strong>{workerShare.vm}%</strong>
+          <small>{workerSplit.vm} products assigned</small>
+        </div>
+      </div>
+      <div className="fk-workers-bar" aria-hidden="true">
+        <i style={{ width: `${workerShare.mac}%` }}/>
+        <i className="vm" style={{ width: `${workerShare.vm}%` }}/>
+      </div>
+      <div className="fk-workers-switch">
+        <button type="button" onClick={() => void assignWorkers('vm')} disabled={assigningWorkers}>Switch all to VM</button>
+        <button type="button" onClick={() => void assignWorkers('mac')} disabled={assigningWorkers}>Switch all to Mac</button>
+      </div>
+      <p>{workerSplit.waiting} still waiting. These buttons pin that waiting list. A product already scanning stays on the machine that claimed it.</p>
+    </div>}
+    {scanning && <div className="fk-scan-now">
+      <b>Scanning now</b>
+      {activeHosts.map(host => <div className="fk-scan-now-row" key={host.workerId}>
+        <em>{host.name}</em>
+        {host.rows.length
+          ? host.rows.map(row => <span key={row.productId}>{row.label}</span>)
+          : <span className="idle">waiting for the next product</span>}
+      </div>)}
+    </div>}
     {waiting && waitSeconds != null && <div className="fk-watch-math"><span>Next automatic scan</span><b>{formatTimer(waitSeconds)}</b></div>}
     {!scanning && !waiting && auto && <div className="fk-watch-math"><span>Auto scan</span><b>Every 3s</b></div>}
     <div className="feed-heading">
@@ -632,7 +704,9 @@ export default function ManualSupercoinsPanel() {
       : !allItems.length ? <div className="fk-watch-empty"><Watch size={28}/><b>No banner deals yet</b><p>Add a short link or product URL. It is saved only when the yellow SuperCoins banner is present.</p></div>
       : !items.length ? <div className="fk-watch-empty"><Watch size={28}/><b>{stockFilter === 'in-stock' ? 'No in-stock watches' : stockFilter === 'out-of-stock' ? 'No out-of-stock watches' : 'No watches'}</b><p>{stockFilter === 'in-stock' ? 'Run a scan, or switch to Out of stock / All.' : 'Try another stock filter.'}</p></div>
       : <div className="fk-watch-grid">
-        {items.map(deal => <article className="fk-watch-card" key={deal.productId}>
+        {items.map(deal => {
+          const scanningHost = activeByProduct.get(deal.productId);
+          return <article className={scanningHost ? 'fk-watch-card fk-watch-scanning' : 'fk-watch-card'} key={deal.productId}>
           <div className="fk-watch-media">
             {deal.imageUrl
               // eslint-disable-next-line @next/next/no-img-element
@@ -644,6 +718,7 @@ export default function ManualSupercoinsPanel() {
             <div className="fk-watch-kicker">
               <small>{deal.brand ?? 'FLIPKART WATCH'}</small>
               <span>
+                {scanningHost && <em className="fk-watch-scanning-tag">{scanningHost}</em>}
                 {deal.inStock === true && <em className="fk-watch-available">In stock</em>}
                 {deal.inStock === false && <em className="fk-watch-unavailable">Out of stock</em>}
               </span>
@@ -713,7 +788,8 @@ export default function ManualSupercoinsPanel() {
               Open link<ArrowUpRight size={16}/>
             </button>
           </footer>
-        </article>)}
+        </article>;
+        })}
       </div>}
   </section>;
 }

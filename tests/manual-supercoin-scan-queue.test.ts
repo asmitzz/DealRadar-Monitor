@@ -13,12 +13,25 @@ import {
   manualSupercoinQueueRole,
   manualSupercoinScanClaimBatchSize,
   manualSupercoinWorkerId,
+  manualSupercoinShouldEnqueueCatalogue,
+  manualSupercoinWorkerPercents,
   parseManualSupercoinScanProductIds,
 } from '../src/lib/manual-supercoin-scan-queue';
 
 function env( partial: Record<string, string | undefined>): NodeJS.ProcessEnv {
   return partial as unknown as NodeJS.ProcessEnv;
 }
+
+test('a new catalogue waits until the open pass is drained', () => {
+  assert.equal(manualSupercoinShouldEnqueueCatalogue(0), true);
+  assert.equal(manualSupercoinShouldEnqueueCatalogue(64), false);
+});
+
+test('worker split percents follow assigned products', () => {
+  assert.deepEqual(manualSupercoinWorkerPercents({ mac: 0, vm: 0 }), { mac: 50, vm: 50 });
+  assert.deepEqual(manualSupercoinWorkerPercents({ mac: 40, vm: 10 }), { mac: 80, vm: 20 });
+  assert.deepEqual(manualSupercoinWorkerPercents({ mac: 1, vm: 2 }), { mac: 33, vm: 67 });
+});
 
 test('queue catalogue progress is one shared bar, not a claim wave', () => {
   const mid = manualSupercoinQueueCatalogueView({
