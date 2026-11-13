@@ -29,6 +29,7 @@ import {
   pinsMatchingSeller,
   resolveManualSupercoinSeller,
   shouldRemindManualSupercoinStock,
+  shouldRunManualSupercoinProductScan,
   type ManualSupercoinPriceChange,
   type StockPin,
 } from '../src/lib/manual-supercoin-notify';
@@ -221,11 +222,38 @@ async function mapPool<T>(items: T[], concurrency: number, worker: (item: T) => 
 }
 
 async function main() {
-  const watches = sortWatchesEligibleFirst(
+  const allWatches = sortWatchesEligibleFirst(
     await listManualSupercoinWatches({ activeOnly: true }),
   );
-  if (!watches.length) {
+  if (!allWatches.length) {
     console.log(JSON.stringify({ event: 'empty' }));
+    await db.end();
+    return;
+  }
+
+  const skippedWatches = allWatches.filter(watch => !shouldRunManualSupercoinProductScan(watch));
+  const watches = allWatches.filter(watch => shouldRunManualSupercoinProductScan(watch));
+  const skippedScanNotify = skippedWatches.filter(watch => watch.scanNotify === false).length;
+  const skippedBrillare = skippedWatches.filter(watch => isBrillareManualSupercoinWatch(watch)).length;
+
+  if (!watches.length) {
+    console.log(JSON.stringify({
+      event: 'empty_after_skip',
+      active: allWatches.length,
+      skipped: skippedWatches.length,
+      skippedScanNotify,
+      skippedBrillare,
+    }));
+    // Still allow Brillare digest on an empty stock pass (uses last DB stock).
+    try {
+      const digest = await maybeFlushBrillareDigest();
+      console.log(JSON.stringify({ event: 'brillare_digest', ...digest }));
+    } catch (digestError) {
+      console.log(JSON.stringify({
+        event: 'brillare_digest_failed',
+        error: digestError instanceof Error ? digestError.message : String(digestError),
+      }));
+    }
     await db.end();
     return;
   }
@@ -248,6 +276,10 @@ async function main() {
     event: 'scan_started',
     runId,
     products: watches.length,
+    active: allWatches.length,
+    skipped: skippedWatches.length,
+    skippedScanNotify,
+    skippedBrillare,
     priorEligible,
     priorNonEligible: watches.length - priorEligible,
     order: 'eligible_first',
@@ -308,8 +340,8 @@ async function main() {
           : shouldNotifyReminder
             ? 'reminder'
             : (watch.lastStockNotifiedAt ? 'restock' : 'first_stock');
+        // Safety net: Brillare / scan_notify=false are filtered before processStock.
         // Brillare → end-of-scan digest only (never per-product spam).
-        // Catalogue scan_notify=false: skip scanner Telegram only (UI / pincode Post still work).
         if (isBrillareManualSupercoinWatch(watch) || isBrillareManualSupercoinWatch(check)) {
           console.log(JSON.stringify({
             event: 'telegram_skipped',

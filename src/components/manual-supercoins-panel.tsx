@@ -23,7 +23,7 @@ type Deal = {
   stockCheckedAt: string | null;
   stockError: string | null;
   lastCheckedAt: string | null;
-  /** Scanner Telegram alerts; manual Post to Telegram ignores this. Default true. */
+  /** When false, product is skipped in the scan loop (no eligibility/stock) and scanner Telegram is muted. Manual Post still works. Default true. */
   scanNotify?: boolean;
   affiliateUrl?: string | null;
   affiliateStatus?: 'pending' | 'ready' | 'failed' | null;
@@ -463,8 +463,8 @@ export default function ManualSupercoinsPanel() {
       const body = await response.json() as { error?: string; scanNotify?: boolean };
       if (!response.ok) throw new Error(body.error ?? 'Could not update scan notify');
       setNote(next
-        ? `Scan Telegram alerts on for ${deal.label || deal.productId}.`
-        : `Scan Telegram alerts off for ${deal.label || deal.productId}. Manual Post still works.`);
+        ? `Scan + alerts on for ${deal.label || deal.productId}.`
+        : `Scan skipped + alerts muted for ${deal.label || deal.productId}. Manual Post still works.`);
       setError('');
       await load();
     } catch (caught) {
@@ -681,8 +681,8 @@ export default function ManualSupercoinsPanel() {
               onClick={() => void toggleScanNotify(deal)}
               disabled={busy || adding || Boolean(postingProductId)}
               title={deal.scanNotify === false
-                ? 'Scanner Telegram alerts are off — click to enable. Manual Post is always allowed.'
-                : 'Scanner Telegram alerts are on — click to mute scan alerts only'}
+                ? 'Scan + Telegram alerts are off for this product — click to enable. Manual Post still works.'
+                : 'Scan + Telegram alerts are on — click to skip this product in the scan loop (Manual Post still works)'}
             >
               {deal.scanNotify === false ? <BellOff size={15}/> : <Bell size={15}/>}
               {deal.scanNotify === false ? 'Scan alerts off' : 'Scan alerts on'}

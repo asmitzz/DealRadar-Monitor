@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizePincodeStockProductUrl, resolveFlipkartWatchPageUrl } from '../src/lib/flipkart-supercoins';
+import { shouldRunManualSupercoinProductScan } from '../src/lib/manual-supercoin-notify';
 import {
   buyUrlForManualSupercoinWatch,
   isManualSupercoinEligible,
@@ -34,11 +35,18 @@ test('Manual SuperCoins card Open/Post fallback URL reattaches stored listing id
   );
 });
 
-test('Scan alerts toggle only gates scanner Telegram', () => {
+test('Scan alerts toggle gates scanner Telegram', () => {
   assert.equal(shouldSendManualScanTelegram({ scanNotify: true }), true);
   assert.equal(shouldSendManualScanTelegram({ scanNotify: undefined }), true);
   assert.equal(shouldSendManualScanTelegram({ scanNotify: null }), true);
   assert.equal(shouldSendManualScanTelegram({ scanNotify: false }), false);
+});
+
+test('Product scan skips scan_notify=false and Brillare digest watches', () => {
+  assert.equal(shouldRunManualSupercoinProductScan({ scanNotify: true, label: 'Sonata' }), true);
+  assert.equal(shouldRunManualSupercoinProductScan({ scanNotify: false, label: 'Sonata' }), false);
+  assert.equal(shouldRunManualSupercoinProductScan({ scanNotify: true, title: 'Brillare oil' }), false);
+  assert.equal(shouldRunManualSupercoinProductScan({ scanNotify: false, title: 'Brillare oil' }), false);
 });
 
 test('Buy link prefers Earnly then ExtraPe then lid-bearing Flipkart URL', () => {

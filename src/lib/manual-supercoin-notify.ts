@@ -237,6 +237,20 @@ export function isBrillareManualSupercoinWatch(watch: {
   return hay.includes('brillare');
 }
 
+/**
+ * Catalogue "Scan alerts off" (`scan_notify=false`) and Brillare digest watches
+ * skip the per-product eligibility + stock pass — digest / UI Post still work.
+ */
+export function shouldRunManualSupercoinProductScan(watch: {
+  scanNotify?: boolean | null;
+  label?: string | null;
+  title?: string | null;
+}) {
+  if (watch.scanNotify === false) return false;
+  if (isBrillareManualSupercoinWatch(watch)) return false;
+  return true;
+}
+
 export type BrillareDigestItem = {
   title: string | null;
   label: string;

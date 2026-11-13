@@ -9,6 +9,7 @@ import {
   preferSellerName,
   resolveManualSupercoinSeller,
   shouldRemindManualSupercoinStock,
+  shouldRunManualSupercoinProductScan,
 } from '../src/lib/manual-supercoin-notify';
 
 test('detects price increased and decreased', () => {
@@ -38,6 +39,12 @@ test('detects Brillare watches from title/label (not brand hex)', () => {
   assert.equal(isBrillareManualSupercoinWatch({ label: 'BRILLARE oil', title: null }), true);
   assert.equal(isBrillareManualSupercoinWatch({ label: 'x', title: 'Brillare shampoo' }), true);
   assert.equal(isBrillareManualSupercoinWatch({ label: 'Sonata', title: 'Analog Watch' }), false);
+});
+
+test('shouldRunManualSupercoinProductScan skips alerts-off and Brillare', () => {
+  assert.equal(shouldRunManualSupercoinProductScan({ scanNotify: true, label: 'Titan' }), true);
+  assert.equal(shouldRunManualSupercoinProductScan({ scanNotify: false, label: 'Titan' }), false);
+  assert.equal(shouldRunManualSupercoinProductScan({ scanNotify: true, label: 'Brillare pack' }), false);
 });
 
 test('formats Brillare digest without reminder footer or images', () => {
