@@ -56,6 +56,10 @@ install_launchagent() {
     <string>$(dirname "$node"):/usr/local/bin:/usr/bin:/bin</string>
     <key>HOME</key>
     <string>${HOME}</string>
+    <key>MANUAL_SUPERCOIN_QUEUE_ROLE</key>
+    <string>scan</string>
+    <key>MANUAL_SUPERCOIN_WORKER_ID</key>
+    <string>mac</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -96,7 +100,8 @@ start_once() {
   node="$(resolve_node)"
   tsx="$ROOT/node_modules/tsx/dist/cli.mjs"
   # Detached from this shell / Cursor agent group.
-  nohup "$node" "$tsx" --env-file=.env scripts/manual-supercoin-scan-loop.ts >>"$LOG" 2>&1 </dev/null &
+  MANUAL_SUPERCOIN_QUEUE_ROLE=scan MANUAL_SUPERCOIN_WORKER_ID=mac \
+    nohup "$node" "$tsx" --env-file=.env scripts/manual-supercoin-scan-loop.ts >>"$LOG" 2>&1 </dev/null &
   echo $! >"$PID_FILE"
   sleep 1
   if kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then

@@ -1,13 +1,25 @@
 /**
- * Background loop for Manual SuperCoins scans on a VM.
- * Runs one full scan, then waits MANUAL_SUPERCOIN_SCAN_INTERVAL_MS (default 3s).
+ * Background loop for Manual SuperCoins scans on a VM (or Mac helper).
+ *
+ * Default (MANUAL_SUPERCOIN_QUEUE_MODE=off): classic full-catalogue scan → sleep.
+ * Queue mode on: enqueue (if role allows) + in-process scans, with the VM sender
+ * draining Telegram on its own loop. Mac role `scan` enqueues and scans, never sends.
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';
+import { manualSupercoinStopRequested } from '../src/lib/manual-supercoin-scan-process';
+import {
+  manualSupercoinQueueDuties,
+  refreshManualSupercoinQueueModeFromEnvFile,
+} from '../src/lib/manual-supercoin-scan-queue';
 
 const INTERVAL_MS = Math.max(
   3_000,
   Number(process.env.MANUAL_SUPERCOIN_SCAN_INTERVAL_MS || '3000') || 3_000,
+);
+const SENDER_INTERVAL_MS = Math.max(
+  1_000,
+  Number(process.env.MANUAL_SUPERCOIN_OUTBOX_INTERVAL_MS || '2000') || 2_000,
 );
 const SCAN_SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-manual-supercoin-scan.ts');
 const TSX = path.join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
@@ -15,7 +27,6 @@ const TSX = path.join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
 let stopping = false;
 process.on('SIGTERM', () => { stopping = true; });
 process.on('SIGINT', () => { stopping = true; });
-// Agent/terminal hangup must not tear down a LaunchAgent / nohup loop.
 process.on('SIGHUP', () => {
   console.log(JSON.stringify({ event: 'manual_supercoin_scan_loop_sighup_ignored' }));
 });
@@ -24,14 +35,12 @@ function sleep(ms: number) {
   return new Promise<void>(resolve => setTimeout(resolve, ms));
 }
 
-function runScan() {
+function runClassicScan() {
   return new Promise<number>(resolve => {
     const child = spawn(process.execPath, [TSX, '--env-file=.env', SCAN_SCRIPT], {
       cwd: process.cwd(),
       stdio: 'inherit',
       env: process.env,
-      // Keep child in this session so SIGTERM to the loop can stop a mid-scan cleanly,
-      // but do not attach to a controlling TTY that Cursor may close.
       detached: false,
     });
     child.on('error', error => {
@@ -42,23 +51,89 @@ function runScan() {
   });
 }
 
+async function runQueueCycle() {
+  const duties = manualSupercoinQueueDuties();
+  console.log(JSON.stringify({
+    event: 'queue_cycle_begin',
+    ...duties,
+  }));
+  let senderStop = false;
+  const sender = duties.send
+    ? (async () => {
+      const { runManualSupercoinOutboxSender } = await import('./manual-supercoin-outbox-sender');
+      while (!stopping && !senderStop) {
+        await runManualSupercoinOutboxSender().catch(error => {
+          console.error(JSON.stringify({
+            event: 'outbox_sender_failed',
+            error: error instanceof Error ? error.message : String(error),
+          }));
+        });
+        await sleep(SENDER_INTERVAL_MS);
+      }
+      await runManualSupercoinOutboxSender().catch(() => undefined);
+    })()
+    : null;
+
+  let code = 0;
+  try {
+    if (duties.enqueue && !stopping) {
+      const { runManualSupercoinQueueScheduler } = await import('./manual-supercoin-queue-scheduler');
+      await runManualSupercoinQueueScheduler();
+    }
+    if (duties.scan && !stopping) {
+      const { runManualSupercoinQueueWorker } = await import('./manual-supercoin-queue-worker');
+      await runManualSupercoinQueueWorker({
+        shouldStop: () => stopping || manualSupercoinStopRequested(),
+      });
+    }
+  } catch (error) {
+    code = 1;
+    console.error(JSON.stringify({
+      event: 'queue_cycle_failed',
+      error: error instanceof Error ? error.message : String(error),
+    }));
+  } finally {
+    senderStop = true;
+    if (sender) await sender;
+  }
+  return code;
+}
+
 async function main() {
+  let queueMode = refreshManualSupercoinQueueModeFromEnvFile();
   console.log(JSON.stringify({
     event: 'manual_supercoin_scan_loop_started',
     intervalMs: INTERVAL_MS,
     pid: process.pid,
+    queueMode,
+    ...(queueMode ? manualSupercoinQueueDuties() : {}),
   }));
 
   while (!stopping) {
+    queueMode = refreshManualSupercoinQueueModeFromEnvFile();
+    if (queueMode && manualSupercoinStopRequested()) {
+      console.log(JSON.stringify({
+        event: 'loop_paused',
+        reason: 'panel_stop',
+        at: new Date().toISOString(),
+      }));
+      await sleep(INTERVAL_MS);
+      continue;
+    }
     const started = Date.now();
-    console.log(JSON.stringify({ event: 'loop_scan_begin', at: new Date().toISOString() }));
-    const code = await runScan();
+    console.log(JSON.stringify({
+      event: 'loop_scan_begin',
+      at: new Date().toISOString(),
+      queueMode,
+    }));
+    const code = queueMode ? await runQueueCycle() : await runClassicScan();
     const durationMs = Date.now() - started;
     console.log(JSON.stringify({
       event: 'loop_scan_end',
       code,
       durationMs,
       at: new Date().toISOString(),
+      queueMode,
     }));
     if (stopping) break;
     console.log(JSON.stringify({ event: 'loop_sleep', sleepMs: INTERVAL_MS }));

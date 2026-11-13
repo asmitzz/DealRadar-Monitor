@@ -2,6 +2,11 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { db } from './db';
 import {
+  ManualSupercoinScanLeaseLostError,
+  currentManualSupercoinScanLease,
+  manualSupercoinScanLeaseGuardSql,
+} from './manual-supercoin-scan-lease';
+import {
   cleanFlipkartProductTitle,
   deriveSuperCoinPercentage,
   flipkartCanonicalProductUrl,
@@ -576,8 +581,27 @@ export function manualSupercoinLocationsUrl(productId: string, baseUrl = process
   return `${origin}/manual-supercoins/${encodeURIComponent(productId)}/stock`;
 }
 
+function scanLeaseBind() {
+  const lease = currentManualSupercoinScanLease();
+  return {
+    token: lease?.claimToken ?? null,
+    workerId: lease?.workerId ?? null,
+  };
+}
+
+function assertScanLeaseWrite(productId: string, rowCount: number | null | undefined) {
+  const lease = currentManualSupercoinScanLease();
+  if (lease?.claimToken && !rowCount) {
+    throw new ManualSupercoinScanLeaseLostError(productId);
+  }
+}
+
 export async function upsertManualSupercoinWatch(check: ManualSupercoinCheck, active = true) {
-  await db.query(
+  const lease = scanLeaseBind();
+  const guard = lease.token
+    ? `WHERE ${manualSupercoinScanLeaseGuardSql('$18', '$19')}`
+    : '';
+  const result = await db.query(
     `INSERT INTO flipkart_manual_supercoin_watches(
       product_id, label, source_short_url, product_url, listing_id, title, brand, image_url,
       price, coin_amount, supercoin_percentage, banner_text, has_banner, eligible, session, seller,
@@ -622,7 +646,8 @@ export async function upsertManualSupercoinWatch(check: ManualSupercoinCheck, ac
       last_error = NULL,
       last_checked_at = now(),
       active = EXCLUDED.active,
-      updated_at = now()`,
+      updated_at = now()
+    ${guard}`,
     [
       check.productId,
       check.label,
@@ -641,16 +666,40 @@ export async function upsertManualSupercoinWatch(check: ManualSupercoinCheck, ac
       check.session,
       check.seller,
       active,
+      ...(lease.token ? [lease.token, lease.workerId] : []),
     ],
   );
+  assertScanLeaseWrite(check.productId, result.rowCount);
 }
 
 export async function markManualSupercoinWatchError(productId: string, error: string) {
-  await db.query(
+  const lease = scanLeaseBind();
+  if (!lease.token) {
+    await db.query(
+      `UPDATE flipkart_manual_supercoin_watches
+       SET last_error = $2, last_checked_at = now(), updated_at = now()
+       WHERE product_id = $1`,
+      [productId, error.slice(0, 1000)],
+    );
+    return;
+  }
+  const result = await db.query(
     `UPDATE flipkart_manual_supercoin_watches
      SET last_error = $2, last_checked_at = now(), updated_at = now()
+     WHERE product_id = $1
+       AND ${manualSupercoinScanLeaseGuardSql('$3', '$4')}`,
+    [productId, error.slice(0, 1000), lease.token, lease.workerId],
+  );
+  assertScanLeaseWrite(productId, result.rowCount);
+}
+
+/** Advance reminder cadence only after Telegram actually accepted the alert. */
+export async function markManualSupercoinStockNotified(productId: string) {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET last_stock_notified_at = now(), updated_at = now()
      WHERE product_id = $1`,
-    [productId, error.slice(0, 1000)],
+    [productId],
   );
 }
 
@@ -673,7 +722,11 @@ export async function updateManualSupercoinStock(input: {
   markNotified?: boolean;
   error?: string | null;
 }) {
-  await db.query(
+  const lease = scanLeaseBind();
+  const guard = lease.token
+    ? `AND ${manualSupercoinScanLeaseGuardSql('$11', '$12')}`
+    : '';
+  const result = await db.query(
     `UPDATE flipkart_manual_supercoin_watches
      SET in_stock = $2,
          stock_deliverable_count = $3,
@@ -689,7 +742,8 @@ export async function updateManualSupercoinStock(input: {
          previously_in_stock = COALESCE($8, previously_in_stock),
          last_stock_notified_at = CASE WHEN $9 THEN now() ELSE last_stock_notified_at END,
          updated_at = now()
-     WHERE product_id = $1`,
+     WHERE product_id = $1
+       ${guard}`,
     [
       input.productId,
       input.inStock,
@@ -701,8 +755,10 @@ export async function updateManualSupercoinStock(input: {
       input.previouslyInStock ?? null,
       Boolean(input.markNotified),
       input.pinsPartial ?? null,
+      ...(lease.token ? [lease.token, lease.workerId] : []),
     ],
   );
+  assertScanLeaseWrite(input.productId, result.rowCount);
 }
 
 /** Env for scan-only early exit after N seller-matched pins. 0 = disabled. */

@@ -12,6 +12,11 @@ import {
   manualSupercoinStopRequested,
   writeManualSupercoinScanPid,
 } from '@/lib/manual-supercoin-scan-process';
+import { stopManualScanLoopProcess } from '@/lib/manual-scan-loop-process';
+import {
+  enqueueDueManualSupercoinScanJobs,
+  manualSupercoinPanelScanPlan,
+} from '@/lib/manual-supercoin-scan-queue';
 import { ensureManualSupercoinAffiliate } from '@/lib/manual-supercoin-affiliate';
 import {
   postManualSupercoinTelegramAlert,
@@ -74,9 +79,15 @@ const postTelegramUrlSchema = z.object({
 
 async function stopScan() {
   markManualSupercoinStop();
+  const plan = manualSupercoinPanelScanPlan();
+  const loop = plan.stopSignalsLoop ? await stopManualScanLoopProcess() : null;
   const pids = await killManualSupercoinScanProcesses();
   await failRunningManualSupercoinScanRuns('Scan stopped.');
-  return NextResponse.json({ stopped: true, killed: pids.length }, { headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json({
+    stopped: true,
+    killed: pids.length + (loop?.killed ?? 0),
+    signaledLoop: Boolean(loop),
+  }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function GET() {
@@ -156,6 +167,16 @@ export async function POST(request: Request) {
       const watches = await listManualSupercoinWatches({ activeOnly: true });
       if (!watches.length) {
         return NextResponse.json({ error: 'No manual watches to scan.' }, { status: 400 });
+      }
+      const plan = manualSupercoinPanelScanPlan();
+      if (plan.enqueueJobs) {
+        clearManualSupercoinStop();
+        const queued = await enqueueDueManualSupercoinScanJobs();
+        return NextResponse.json({
+          started: true,
+          mode: 'enqueue',
+          ...queued,
+        }, { headers: { 'Cache-Control': 'no-store' } });
       }
       if (await hasRunningManualSupercoinScan() || (await listManualSupercoinScanPids()).length > 0) {
         return NextResponse.json({ error: 'A manual SuperCoins scan is already running.' }, { status: 409 });

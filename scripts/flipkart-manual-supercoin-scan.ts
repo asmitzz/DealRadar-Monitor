@@ -25,6 +25,7 @@ import {
   detectManualSupercoinPriceChange,
   formatManualSupercoinStockTelegramMessage,
   isBrillareManualSupercoinWatch,
+  manualSupercoinReminderIntervalMs,
   notifyManualSupercoinStockIfConfigured,
   pinsMatchingSeller,
   resolveManualSupercoinSeller,
@@ -33,6 +34,16 @@ import {
   type ManualSupercoinPriceChange,
   type StockPin,
 } from '../src/lib/manual-supercoin-notify';
+import {
+  buildManualSupercoinNotifyEventKey,
+  enqueueManualSupercoinNotifyOutbox,
+  type ManualSupercoinNotifyKind,
+} from '../src/lib/manual-supercoin-notify-outbox';
+import {
+  isManualSupercoinScanLeaseLost,
+  manualSupercoinScanLeaseStore,
+} from '../src/lib/manual-supercoin-scan-lease';
+import { renewManualSupercoinScanJobLease } from '../src/lib/manual-supercoin-scan-queue';
 import { maybeFlushBrillareDigest } from '../src/lib/manual-supercoin-brillare-digest';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
 import {
@@ -40,6 +51,10 @@ import {
   manualSupercoinStopRequested,
   writeManualSupercoinScanPid,
 } from '../src/lib/manual-supercoin-scan-process';
+import {
+  manualSupercoinQueueModeEnabled,
+  parseManualSupercoinScanProductIds,
+} from '../src/lib/manual-supercoin-scan-queue';
 import { db } from '../src/lib/db';
 
 const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
@@ -51,8 +66,6 @@ process.on('SIGINT', () => { stopSignal = true; });
 function stopRequested() {
   return stopSignal || manualSupercoinStopRequested();
 }
-
-writeManualSupercoinScanPid(process.pid);
 
 function isStopError(error: unknown) {
   return error instanceof Error && error.message === 'Scan stopped.';
@@ -221,20 +234,64 @@ async function mapPool<T>(items: T[], concurrency: number, worker: (item: T) => 
   }));
 }
 
-async function main() {
-  const allWatches = sortWatchesEligibleFirst(
-    await listManualSupercoinWatches({ activeOnly: true }),
-  );
+export type ManualSupercoinQueuedScanClaim = {
+  jobId: number;
+  claimToken: string;
+  workerId: string;
+};
+
+export type ManualSupercoinScanProductOutcome = 'ok' | 'failed' | 'lease_lost';
+
+export async function runManualSupercoinScan(options?: {
+  productIds?: string[];
+  claimByProductId?: Record<string, ManualSupercoinQueuedScanClaim>;
+  skipBrillareDigest?: boolean;
+  closeDb?: boolean;
+}): Promise<{ code: number; outcomes: Record<string, ManualSupercoinScanProductOutcome> }> {
+  writeManualSupercoinScanPid(process.pid);
+  const productOutcomes = new Map<string, ManualSupercoinScanProductOutcome>();
+  const markOutcome = (productId: string, status: ManualSupercoinScanProductOutcome) => {
+    const key = productId.toUpperCase();
+    const prev = productOutcomes.get(key);
+    if (prev === 'lease_lost') return;
+    if (prev === 'failed' && status === 'ok') return;
+    productOutcomes.set(key, status);
+  };
+  const claimFor = (productId: string) => {
+    const map = options?.claimByProductId;
+    if (!map) return null;
+    return map[productId] ?? map[productId.toUpperCase()] ?? null;
+  };
+  const productIdFilter = new Set([
+    ...parseManualSupercoinScanProductIds(),
+    ...(options?.productIds ?? []).map(id => id.trim().toUpperCase()).filter(Boolean),
+  ]);
+  const listed = await listManualSupercoinWatches({ activeOnly: true });
+  const scoped = productIdFilter.size
+    ? listed.filter(watch => productIdFilter.has(watch.productId.toUpperCase()))
+    : listed;
+  const allWatches = sortWatchesEligibleFirst(scoped);
   if (!allWatches.length) {
-    console.log(JSON.stringify({ event: 'empty' }));
-    await db.end();
-    return;
+    console.log(JSON.stringify({
+      event: 'empty',
+      productIdFilter: productIdFilter.size ? [...productIdFilter] : undefined,
+    }));
+    if (options?.closeDb !== false) await db.end();
+    return { code: 0, outcomes: {} };
   }
 
   const skippedWatches = allWatches.filter(watch => !shouldRunManualSupercoinProductScan(watch));
   const watches = allWatches.filter(watch => shouldRunManualSupercoinProductScan(watch));
   const skippedScanNotify = skippedWatches.filter(watch => watch.scanNotify === false).length;
   const skippedBrillare = skippedWatches.filter(watch => isBrillareManualSupercoinWatch(watch)).length;
+  const queueNotify = manualSupercoinQueueModeEnabled();
+  // Queue mode: Brillare digest runs from the VM sender, not from each product scan.
+  const skipBrillareDigest = Boolean(options?.skipBrillareDigest)
+    || queueNotify
+    || productIdFilter.size > 0
+    || ['1', 'true', 'yes', 'on'].includes(
+      (process.env.MANUAL_SUPERCOIN_SKIP_BRILLARE_DIGEST || '').trim().toLowerCase(),
+    );
 
   if (!watches.length) {
     console.log(JSON.stringify({
@@ -243,19 +300,22 @@ async function main() {
       skipped: skippedWatches.length,
       skippedScanNotify,
       skippedBrillare,
+      productIdFilter: productIdFilter.size ? [...productIdFilter] : undefined,
     }));
     // Still allow Brillare digest on an empty stock pass (uses last DB stock).
-    try {
-      const digest = await maybeFlushBrillareDigest();
-      console.log(JSON.stringify({ event: 'brillare_digest', ...digest }));
-    } catch (digestError) {
-      console.log(JSON.stringify({
-        event: 'brillare_digest_failed',
-        error: digestError instanceof Error ? digestError.message : String(digestError),
-      }));
+    if (!skipBrillareDigest) {
+      try {
+        const digest = await maybeFlushBrillareDigest();
+        console.log(JSON.stringify({ event: 'brillare_digest', ...digest }));
+      } catch (digestError) {
+        console.log(JSON.stringify({
+          event: 'brillare_digest_failed',
+          error: digestError instanceof Error ? digestError.message : String(digestError),
+        }));
+      }
     }
-    await db.end();
-    return;
+    if (options?.closeDb !== false) await db.end();
+    return { code: 0, outcomes: Object.fromEntries(productOutcomes) };
   }
 
   const runId = process.env.MANUAL_SUPERCOIN_SCAN_RUN_ID || await startManualSupercoinScanRun(watches.length);
@@ -286,6 +346,8 @@ async function main() {
     productWorkers,
     stockWorkers,
     stopAfterMatched,
+    queueNotify,
+    productIdFilter: productIdFilter.size ? [...productIdFilter] : undefined,
   }));
   const cookie = await flipkartCookieHeader();
   let checked = 0;
@@ -296,6 +358,32 @@ async function main() {
   const deferredStock: PendingStockWork[] = [];
 
   const processStock = async (item: PendingStockWork, phase: 'eligible' | 'non_eligible') => {
+    const claim = claimFor(item.watch.productId);
+    const held = manualSupercoinScanLeaseStore.getStore();
+    if (claim) {
+      const owned = await renewManualSupercoinScanJobLease({
+        jobId: claim.jobId,
+        claimToken: claim.claimToken,
+        workerId: claim.workerId,
+      });
+      if (!owned) {
+        markOutcome(item.watch.productId, 'lease_lost');
+        console.log(JSON.stringify({
+          event: 'scan_lease_lost',
+          pid: item.watch.productId,
+          jobId: claim.jobId,
+          phase,
+        }));
+        return;
+      }
+      if (held?.claimToken !== claim.claimToken) {
+        await manualSupercoinScanLeaseStore.run(
+          { claimToken: claim.claimToken, workerId: claim.workerId },
+          () => processStock(item, phase),
+        );
+        return;
+      }
+    }
     const { watch, check, previousPrice, wasInStock } = item;
     stockDone += 1;
     try {
@@ -332,9 +420,19 @@ async function main() {
         && !priceChange
         && shouldRemindManualSupercoinStock({ lastStockNotifiedAt: watch.lastStockNotifiedAt }),
       );
+      // Queue only: a failed first alert leaves previously_in_stock set and last_stock_notified_at null.
+      const shouldNotifyUnsentFirst = Boolean(
+        queueNotify
+        && check.eligible
+        && inStock
+        && wasInStock
+        && seller
+        && !priceChange
+        && !watch.lastStockNotifiedAt,
+      );
       let notified = false;
 
-      if (shouldNotifyNewStock || shouldNotifyPriceChange || shouldNotifyReminder) {
+      if (shouldNotifyNewStock || shouldNotifyPriceChange || shouldNotifyReminder || shouldNotifyUnsentFirst) {
         const notifyKind = shouldNotifyPriceChange
           ? 'price_change'
           : shouldNotifyReminder
@@ -410,31 +508,79 @@ async function main() {
               previouslyInStock: false,
               markNotified: false,
             });
-            const result = await notifyManualSupercoinStockIfConfigured({
-              text: message,
-              buyUrl,
-              productId: check.productId,
-              imageUrl: check.imageUrl ?? watch.imageUrl,
-              previousMessageId: watch.lastTelegramMessageId,
-            });
-            notified = result.sent;
-            if (result.sent && result.messageId != null) {
-              await setManualSupercoinTelegramMessageId(check.productId, result.messageId).catch(() => undefined);
+            if (queueNotify) {
+              const kind = notifyKind as ManualSupercoinNotifyKind;
+              const eventKey = buildManualSupercoinNotifyEventKey({
+                productId: check.productId,
+                kind,
+                lastStockNotifiedAt: watch.lastStockNotifiedAt,
+                previousPrice: shouldNotifyPriceChange ? previousPrice : null,
+                price: check.price,
+                reminderIntervalMs: manualSupercoinReminderIntervalMs(),
+              });
+              const enqueued = await enqueueManualSupercoinNotifyOutbox({
+                eventKey,
+                productId: check.productId,
+                kind,
+                payload: {
+                  text: message,
+                  buyUrl,
+                  productId: check.productId,
+                  imageUrl: check.imageUrl ?? watch.imageUrl,
+                  previousMessageId: watch.lastTelegramMessageId,
+                  kind,
+                  seller,
+                  price: check.price,
+                  previousPrice: shouldNotifyPriceChange ? previousPrice : null,
+                },
+              });
+              // Cadence moves only for an already-covered row. Fresh/reopened rows wait for the sender.
+              notified = enqueued.advanceCadence;
+              console.log(JSON.stringify({
+                event: enqueued.action === 'inserted'
+                  ? 'telegram_outbox_enqueued'
+                  : enqueued.action === 'reopened'
+                    ? 'telegram_outbox_reopened'
+                    : 'telegram_outbox_deduped',
+                pid: check.productId,
+                seller,
+                pins: matchedPins.length,
+                buyUrl,
+                eventKey,
+                outboxId: enqueued.id ?? undefined,
+                kind: notifyKind,
+                priceChange,
+                previousPrice,
+                price: check.price,
+              }));
+            } else {
+              const result = await notifyManualSupercoinStockIfConfigured({
+                text: message,
+                buyUrl,
+                productId: check.productId,
+                imageUrl: check.imageUrl ?? watch.imageUrl,
+                previousMessageId: watch.lastTelegramMessageId,
+              });
+              notified = result.sent;
+              if (result.sent && result.messageId != null) {
+                await setManualSupercoinTelegramMessageId(check.productId, result.messageId).catch(() => undefined);
+              }
+              console.log(JSON.stringify({
+                event: result.sent ? 'telegram_notified' : 'telegram_skipped',
+                pid: check.productId,
+                seller,
+                pins: matchedPins.length,
+                buyUrl,
+                messageId: result.messageId ?? undefined,
+                reason: 'reason' in result ? result.reason : undefined,
+                kind: notifyKind,
+                priceChange,
+                previousPrice,
+                price: check.price,
+              }));
             }
-            console.log(JSON.stringify({
-              event: result.sent ? 'telegram_notified' : 'telegram_skipped',
-              pid: check.productId,
-              seller,
-              pins: matchedPins.length,
-              buyUrl,
-              messageId: result.messageId ?? undefined,
-              reason: 'reason' in result ? result.reason : undefined,
-              kind: notifyKind,
-              priceChange,
-              previousPrice,
-              price: check.price,
-            }));
           } catch (notifyError) {
+            if (isManualSupercoinScanLeaseLost(notifyError)) throw notifyError;
             console.log(JSON.stringify({
               event: 'telegram_failed',
               pid: check.productId,
@@ -475,8 +621,18 @@ async function main() {
         price: check.price,
         notified,
       }));
+      markOutcome(check.productId, 'ok');
     } catch (stockError) {
       if (isStopError(stockError) || stopRequested()) throw new Error('Scan stopped.');
+      if (isManualSupercoinScanLeaseLost(stockError)) {
+        markOutcome(check.productId, 'lease_lost');
+        console.log(JSON.stringify({
+          event: 'scan_lease_lost',
+          pid: check.productId,
+          phase,
+        }));
+        return;
+      }
       const message = stockError instanceof Error ? stockError.message : String(stockError);
       // Timeout/transport failures are not real OOS. Clearing previously_in_stock
       // here caused false "Back in stock" Telegram alerts on the next success.
@@ -499,6 +655,7 @@ async function main() {
         preservedInStock: Boolean(watch.inStock),
         preservedPreviouslyInStock: wasInStock,
       }));
+      markOutcome(check.productId, 'ok');
     }
   };
 
@@ -508,6 +665,24 @@ async function main() {
     // productWorkers>1 (Mac daytime) runs several products at once; VM keeps default 1.
     await mapPool(watches, productWorkers, async watch => {
       if (stopRequested()) throw new Error('Scan stopped.');
+      const claim = claimFor(watch.productId);
+      if (claim) {
+        const owned = await renewManualSupercoinScanJobLease({
+          jobId: claim.jobId,
+          claimToken: claim.claimToken,
+          workerId: claim.workerId,
+        });
+        if (!owned) {
+          markOutcome(watch.productId, 'lease_lost');
+          console.log(JSON.stringify({
+            event: 'scan_lease_lost',
+            pid: watch.productId,
+            jobId: claim.jobId,
+          }));
+          return;
+        }
+      }
+      const scanWatch = async () => {
       await updateManualSupercoinScanProgress({
         id: runId,
         checked,
@@ -560,10 +735,27 @@ async function main() {
         }
       } catch (error) {
         if (isStopError(error) || stopRequested()) throw new Error('Scan stopped.');
+        if (isManualSupercoinScanLeaseLost(error)) {
+          markOutcome(watch.productId, 'lease_lost');
+          console.log(JSON.stringify({
+            event: 'scan_lease_lost',
+            pid: watch.productId,
+          }));
+          return;
+        }
         failed += 1;
         checked += 1;
+        markOutcome(watch.productId, 'failed');
         const message = error instanceof Error ? error.message : String(error);
-        await markManualSupercoinWatchError(watch.productId, message);
+        try {
+          await markManualSupercoinWatchError(watch.productId, message);
+        } catch (markError) {
+          if (isManualSupercoinScanLeaseLost(markError)) {
+            markOutcome(watch.productId, 'lease_lost');
+            return;
+          }
+          throw markError;
+        }
         console.log(JSON.stringify({
           event: 'product_failed',
           current: checked,
@@ -581,6 +773,15 @@ async function main() {
         failed,
         label: watch.label,
       });
+      };
+      if (claim) {
+        await manualSupercoinScanLeaseStore.run(
+          { claimToken: claim.claimToken, workerId: claim.workerId },
+          scanWatch,
+        );
+      } else {
+        await scanWatch();
+      }
     });
 
     console.log(JSON.stringify({
@@ -625,14 +826,16 @@ async function main() {
     }));
 
     // After a successful stock pass only — never fail the scan if digest/Telegram errors.
-    try {
-      const digest = await maybeFlushBrillareDigest();
-      console.log(JSON.stringify({ event: 'brillare_digest', ...digest }));
-    } catch (digestError) {
-      console.log(JSON.stringify({
-        event: 'brillare_digest_failed',
-        error: digestError instanceof Error ? digestError.message : String(digestError),
-      }));
+    if (!skipBrillareDigest) {
+      try {
+        const digest = await maybeFlushBrillareDigest();
+        console.log(JSON.stringify({ event: 'brillare_digest', ...digest }));
+      } catch (digestError) {
+        console.log(JSON.stringify({
+          event: 'brillare_digest_failed',
+          error: digestError instanceof Error ? digestError.message : String(digestError),
+        }));
+      }
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -647,15 +850,20 @@ async function main() {
       error: message,
     });
     console.error(JSON.stringify({ event: 'scan_failed', error: message }));
-    process.exitCode = 1;
+    if (options?.closeDb !== false) process.exitCode = 1;
+    return { code: 1, outcomes: Object.fromEntries(productOutcomes) };
   } finally {
     clearManualSupercoinScanPid();
-    await db.end();
+    if (options?.closeDb !== false) await db.end();
   }
+  return { code: 0, outcomes: Object.fromEntries(productOutcomes) };
 }
 
-main().catch(async error => {
-  console.error(error);
-  process.exitCode = 1;
-  await db.end().catch(() => undefined);
-});
+const invokedAsScanScript = (process.argv[1] || '').includes('flipkart-manual-supercoin-scan');
+if (invokedAsScanScript) {
+  runManualSupercoinScan({ closeDb: true }).catch(async error => {
+    console.error(error);
+    process.exitCode = 1;
+    await db.end().catch(() => undefined);
+  });
+}
