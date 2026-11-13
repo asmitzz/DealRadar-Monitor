@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   detectManualSupercoinPriceChange,
+  formatBrillareDigestTelegramMessage,
   formatManualSupercoinStockTelegramMessage,
+  isBrillareManualSupercoinWatch,
   manualSupercoinReminderIntervalMs,
   preferSellerName,
   resolveManualSupercoinSeller,
@@ -18,18 +20,43 @@ test('detects price increased and decreased', () => {
 
 test('reminds only after the in-stock notify interval', () => {
   const now = Date.parse('2026-11-12T12:00:00.000Z');
-  const twoHours = manualSupercoinReminderIntervalMs({} as NodeJS.ProcessEnv);
-  assert.equal(twoHours, 2 * 60 * 60 * 1000);
+  const fourHours = manualSupercoinReminderIntervalMs({} as NodeJS.ProcessEnv);
+  assert.equal(fourHours, 4 * 60 * 60 * 1000);
   assert.equal(shouldRemindManualSupercoinStock({ lastStockNotifiedAt: null, now }), false);
   assert.equal(shouldRemindManualSupercoinStock({
-    lastStockNotifiedAt: new Date(now - twoHours + 60_000).toISOString(),
+    lastStockNotifiedAt: new Date(now - fourHours + 60_000).toISOString(),
     now,
   }), false);
   assert.equal(shouldRemindManualSupercoinStock({
-    lastStockNotifiedAt: new Date(now - twoHours).toISOString(),
+    lastStockNotifiedAt: new Date(now - fourHours).toISOString(),
     now,
   }), true);
   assert.equal(manualSupercoinReminderIntervalMs({ MANUAL_SUPERCOIN_REMINDER_HOURS: '6' } as unknown as NodeJS.ProcessEnv), 6 * 60 * 60 * 1000);
+});
+
+test('detects Brillare watches from title/label (not brand hex)', () => {
+  assert.equal(isBrillareManualSupercoinWatch({ label: 'BRILLARE oil', title: null }), true);
+  assert.equal(isBrillareManualSupercoinWatch({ label: 'x', title: 'Brillare shampoo' }), true);
+  assert.equal(isBrillareManualSupercoinWatch({ label: 'Sonata', title: 'Analog Watch' }), false);
+});
+
+test('formats Brillare digest without reminder footer or images', () => {
+  const text = formatBrillareDigestTelegramMessage([
+    {
+      title: 'BRILLARE 100% Pure Cold Pressed Almond Oil',
+      label: 'Brillare',
+      buyUrl: 'https://fkrt.co/HPysPD',
+      price: 595,
+      coinAmount: 590,
+      supercoinPercentage: 99.16,
+    },
+  ]);
+  assert.match(text, /<b>Brillare SuperCoins<\/b>/);
+  assert.match(text, /1 in stock/);
+  assert.match(text, /<a href="https:\/\/fkrt\.co\/HPysPD">/);
+  assert.match(text, /₹595 · SuperCoins ₹590 \(99\.16%\)/);
+  assert.doesNotMatch(text, /next reminder/i);
+  assert.doesNotMatch(text, /View locations/);
 });
 
 test('formats price-change Telegram headers in English', () => {

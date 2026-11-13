@@ -118,6 +118,54 @@ export async function editTelegramMessageText(input: {
   }, input.botToken);
 }
 
+export function telegramResultMessageId(body: TelegramApiResult | null | undefined): number | null {
+  const result = body?.result as { message_id?: unknown } | undefined;
+  return typeof result?.message_id === 'number' ? result.message_id : null;
+}
+
+export async function deleteTelegramMessage(input: {
+  chatId?: string | number;
+  messageId: number;
+  config?: TelegramConfig | null;
+  botToken?: string;
+}) {
+  const config = input.config ?? getTelegramConfig();
+  if (!config && input.chatId == null) {
+    throw new Error('Telegram is not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env');
+  }
+  return telegramApi('deleteMessage', {
+    chat_id: input.chatId ?? config!.chatId,
+    message_id: input.messageId,
+  }, input.botToken ?? config?.botToken);
+}
+
+/** Best-effort delete — never throws (missing/old messages, permissions, etc.). */
+export async function tryDeleteTelegramMessage(input: {
+  chatId?: string | number;
+  messageId: number | null | undefined;
+  config?: TelegramConfig | null;
+  botToken?: string;
+}) {
+  if (input.messageId == null || !Number.isFinite(input.messageId)) {
+    return { deleted: false as const, reason: 'no_message_id' as const };
+  }
+  try {
+    await deleteTelegramMessage({
+      chatId: input.chatId,
+      messageId: input.messageId,
+      config: input.config,
+      botToken: input.botToken,
+    });
+    return { deleted: true as const };
+  } catch (error) {
+    return {
+      deleted: false as const,
+      reason: 'delete_failed' as const,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 export async function sendTelegramDocument(input: {
   chatId: string | number;
   filename: string;

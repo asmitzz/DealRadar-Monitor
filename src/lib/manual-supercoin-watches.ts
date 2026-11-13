@@ -55,6 +55,8 @@ export type ManualSupercoinWatch = {
   stockPinsPartial: boolean;
   previouslyInStock: boolean;
   lastStockNotifiedAt: string | null;
+  /** Last stock-alert Telegram message_id in the channel (for delete-before-repost). */
+  lastTelegramMessageId: number | null;
   affiliateUrl: string | null;
   affiliateProvider: string | null;
   affiliateStatus: 'pending' | 'ready' | 'failed';
@@ -119,6 +121,7 @@ const columns = `product_id AS "productId",
   stock_pins_partial AS "stockPinsPartial",
   previously_in_stock AS "previouslyInStock",
   last_stock_notified_at AS "lastStockNotifiedAt",
+  last_telegram_message_id AS "lastTelegramMessageId",
   affiliate_url AS "affiliateUrl",
   affiliate_provider AS "affiliateProvider",
   affiliate_status AS "affiliateStatus",
@@ -460,6 +463,70 @@ export async function setManualSupercoinAffiliateProvider(provider: ManualSuperc
     [provider],
   );
   return provider;
+}
+
+const BRILLARE_DIGEST_SETTING_KEY = 'manual_supercoin_brillare_digest';
+
+export type BrillareDigestState = {
+  lastAt: string | null;
+  messageId: number | null;
+};
+
+export async function getBrillareDigestState(): Promise<BrillareDigestState> {
+  const result = await db.query<{ value: string }>(
+    `SELECT value FROM app_settings WHERE key = $1 LIMIT 1`,
+    [BRILLARE_DIGEST_SETTING_KEY],
+  );
+  const raw = result.rows[0]?.value;
+  if (!raw) return { lastAt: null, messageId: null };
+  try {
+    const parsed = JSON.parse(raw) as { lastAt?: unknown; messageId?: unknown };
+    return {
+      lastAt: typeof parsed.lastAt === 'string' ? parsed.lastAt : null,
+      messageId: typeof parsed.messageId === 'number' ? parsed.messageId : null,
+    };
+  } catch {
+    return { lastAt: null, messageId: null };
+  }
+}
+
+export async function setBrillareDigestState(state: BrillareDigestState) {
+  await db.query(
+    `INSERT INTO app_settings(key, value, updated_at)
+     VALUES ($1, $2, now())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+    [BRILLARE_DIGEST_SETTING_KEY, JSON.stringify(state)],
+  );
+  return state;
+}
+
+/** Eligible + in-stock Brillare watches for the channel digest (fresh DB read). */
+export async function listBrillareDigestWatches() {
+  const result = await db.query<ManualSupercoinWatch>(
+    `SELECT ${columns}
+     FROM flipkart_manual_supercoin_watches
+     WHERE active
+       AND eligible
+       AND in_stock IS TRUE
+       AND (
+         LOWER(COALESCE(label, '')) LIKE '%brillare%'
+         OR LOWER(COALESCE(title, '')) LIKE '%brillare%'
+       )
+     ORDER BY COALESCE(title, label) ASC`,
+  );
+  return result.rows;
+}
+
+export async function setManualSupercoinTelegramMessageId(
+  productId: string,
+  messageId: number | null,
+) {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET last_telegram_message_id = $2, updated_at = now()
+     WHERE product_id = $1`,
+    [productId, messageId],
+  );
 }
 
 /** Catalogue / scan / View locations / Post to Telegram — one URL builder. */

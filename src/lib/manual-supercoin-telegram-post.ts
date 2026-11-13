@@ -11,6 +11,7 @@ import {
   getManualSupercoinAffiliateProvider,
   getManualSupercoinWatch,
   manualSupercoinWatchPageUrl,
+  setManualSupercoinTelegramMessageId,
   updateManualSupercoinStock,
   upsertManualSupercoinWatch,
 } from './manual-supercoin-watches';
@@ -117,6 +118,7 @@ export async function postManualSupercoinTelegramAlert(
       buyUrl,
       productId,
       imageUrl: watch.imageUrl,
+      previousMessageId: watch.lastTelegramMessageId,
     });
     if (!result.sent) {
       return {
@@ -140,6 +142,9 @@ export async function postManualSupercoinTelegramAlert(
       previouslyInStock: true,
       markNotified: true,
     });
+    if (result.messageId != null) {
+      await setManualSupercoinTelegramMessageId(productId, result.messageId).catch(() => undefined);
+    }
 
     return {
       posted: true,

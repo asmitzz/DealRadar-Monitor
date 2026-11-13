@@ -12,6 +12,7 @@ import {
   manualSupercoinStockStopAfterMatched,
   manualSupercoinWatchPageUrl,
   markManualSupercoinWatchError,
+  setManualSupercoinTelegramMessageId,
   shouldSendManualScanTelegram,
   startManualSupercoinScanRun,
   updateManualSupercoinScanProgress,
@@ -23,6 +24,7 @@ import {
 import {
   detectManualSupercoinPriceChange,
   formatManualSupercoinStockTelegramMessage,
+  isBrillareManualSupercoinWatch,
   notifyManualSupercoinStockIfConfigured,
   pinsMatchingSeller,
   resolveManualSupercoinSeller,
@@ -30,6 +32,7 @@ import {
   type ManualSupercoinPriceChange,
   type StockPin,
 } from '../src/lib/manual-supercoin-notify';
+import { maybeFlushBrillareDigest } from '../src/lib/manual-supercoin-brillare-digest';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
 import {
   clearManualSupercoinScanPid,
@@ -296,8 +299,21 @@ async function main() {
           : shouldNotifyReminder
             ? 'reminder'
             : (watch.lastStockNotifiedAt ? 'restock' : 'first_stock');
+        // Brillare → end-of-scan digest only (never per-product spam).
         // Catalogue scan_notify=false: skip scanner Telegram only (UI / pincode Post still work).
-        if (!shouldSendManualScanTelegram(watch)) {
+        if (isBrillareManualSupercoinWatch(watch) || isBrillareManualSupercoinWatch(check)) {
+          console.log(JSON.stringify({
+            event: 'telegram_skipped',
+            pid: check.productId,
+            seller,
+            pins: matchedPins.length,
+            reason: 'brillare_digest_group',
+            kind: notifyKind,
+            priceChange,
+            previousPrice,
+            price: check.price,
+          }));
+        } else if (!shouldSendManualScanTelegram(watch)) {
           console.log(JSON.stringify({
             event: 'telegram_skipped',
             pid: check.productId,
@@ -358,14 +374,19 @@ async function main() {
               buyUrl,
               productId: check.productId,
               imageUrl: check.imageUrl ?? watch.imageUrl,
+              previousMessageId: watch.lastTelegramMessageId,
             });
             notified = result.sent;
+            if (result.sent && result.messageId != null) {
+              await setManualSupercoinTelegramMessageId(check.productId, result.messageId).catch(() => undefined);
+            }
             console.log(JSON.stringify({
               event: result.sent ? 'telegram_notified' : 'telegram_skipped',
               pid: check.productId,
               seller,
               pins: matchedPins.length,
               buyUrl,
+              messageId: result.messageId ?? undefined,
               reason: 'reason' in result ? result.reason : undefined,
               kind: notifyKind,
               priceChange,
@@ -561,6 +582,17 @@ async function main() {
       eligible,
       failed,
     }));
+
+    // After a successful stock pass only — never fail the scan if digest/Telegram errors.
+    try {
+      const digest = await maybeFlushBrillareDigest();
+      console.log(JSON.stringify({ event: 'brillare_digest', ...digest }));
+    } catch (digestError) {
+      console.log(JSON.stringify({
+        event: 'brillare_digest_failed',
+        error: digestError instanceof Error ? digestError.message : String(digestError),
+      }));
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await finishManualSupercoinScanRun({

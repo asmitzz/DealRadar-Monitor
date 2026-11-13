@@ -3,6 +3,8 @@ import {
   getTelegramConfig,
   sendTelegramMessage,
   sendTelegramPhoto,
+  telegramResultMessageId,
+  tryDeleteTelegramMessage,
   type TelegramInlineKeyboardButton,
 } from './telegram';
 
@@ -163,7 +165,7 @@ export function detectManualSupercoinPriceChange(
 }
 
 /** Default in-stock reminder cadence (still eligible + stocked, no price change). */
-export const MANUAL_SUPERCOIN_REMINDER_HOURS_DEFAULT = 2;
+export const MANUAL_SUPERCOIN_REMINDER_HOURS_DEFAULT = 4;
 
 export function manualSupercoinReminderIntervalMs(env: NodeJS.ProcessEnv = process.env) {
   const raw = Number(env.MANUAL_SUPERCOIN_REMINDER_HOURS ?? MANUAL_SUPERCOIN_REMINDER_HOURS_DEFAULT);
@@ -196,29 +198,90 @@ export async function notifyManualSupercoinStockIfConfigured(input: {
   buyUrl: string;
   productId: string;
   imageUrl?: string | null;
+  /** Prior channel message to replace (reminder / re-post). Delete is best-effort. */
+  previousMessageId?: number | null;
 }) {
   if (!getTelegramConfig()) {
-    return { sent: false as const, reason: 'Telegram is not configured' };
+    return { sent: false as const, reason: 'Telegram is not configured', messageId: null as number | null };
   }
+  await tryDeleteTelegramMessage({ messageId: input.previousMessageId });
   const keyboard = manualSupercoinStockInlineKeyboard(input.buyUrl, input.productId);
   if (input.imageUrl) {
     try {
-      await sendTelegramPhoto({
+      const photo = await sendTelegramPhoto({
         photoUrl: input.imageUrl.startsWith('//') ? `https:${input.imageUrl}` : input.imageUrl,
         caption: input.text,
         parseMode: 'HTML',
         inlineKeyboard: keyboard,
       });
-      return { sent: true as const };
+      return { sent: true as const, messageId: telegramResultMessageId(photo) };
     } catch {
       // Fall back to text-only if Telegram cannot fetch the image URL.
     }
   }
-  await sendTelegramMessage({
+  const message = await sendTelegramMessage({
     text: input.text,
     parseMode: 'HTML',
     disableWebPagePreview: true,
     inlineKeyboard: keyboard,
   });
-  return { sent: true as const };
+  return { sent: true as const, messageId: telegramResultMessageId(message) };
+}
+
+/** Brillare digest group — matched on title/label (brand field is often a color hex). */
+export function isBrillareManualSupercoinWatch(watch: {
+  label?: string | null;
+  title?: string | null;
+}) {
+  const hay = `${watch.label ?? ''} ${watch.title ?? ''}`.toLowerCase();
+  return hay.includes('brillare');
+}
+
+export type BrillareDigestItem = {
+  title: string | null;
+  label: string;
+  buyUrl: string;
+  price: number | null;
+  coinAmount: number | null;
+  supercoinPercentage: number | null;
+};
+
+export function formatBrillareDigestTelegramMessage(items: BrillareDigestItem[]) {
+  const lines = [
+    `<b>Brillare SuperCoins</b>`,
+    `${items.length} in stock`,
+    ``,
+  ];
+  items.forEach((item, index) => {
+    const name = escapeHtml(cleanManualSupercoinTitle(item.title, item.label));
+    const href = escapeHtml(item.buyUrl);
+    lines.push(`${index + 1}. <a href="${href}">${name}</a>`);
+    const bits: string[] = [];
+    if (item.price != null) bits.push(formatMoney(item.price));
+    if (item.coinAmount != null) {
+      const percent = item.supercoinPercentage != null ? formatPercent(item.supercoinPercentage) : null;
+      bits.push(`SuperCoins ${formatMoney(item.coinAmount)}${percent ? ` (${percent}%)` : ''}`);
+    }
+    if (bits.length) lines.push(bits.join(' · '));
+    lines.push(``);
+  });
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  return lines.join('\n');
+}
+
+/** Text-only digest post (no image / buttons). Deletes previous digest message when given. */
+export async function notifyBrillareDigestIfConfigured(input: {
+  text: string;
+  previousMessageId?: number | null;
+}) {
+  if (!getTelegramConfig()) {
+    return { sent: false as const, reason: 'Telegram is not configured', messageId: null as number | null };
+  }
+  await tryDeleteTelegramMessage({ messageId: input.previousMessageId });
+  const message = await sendTelegramMessage({
+    text: input.text,
+    parseMode: 'HTML',
+    disableWebPagePreview: true,
+  });
+  return { sent: true as const, messageId: telegramResultMessageId(message) };
 }
