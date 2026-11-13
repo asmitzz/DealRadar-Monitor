@@ -182,15 +182,18 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
         // Keep stored banner/seller if the PDP re-check fails; still refresh pins.
       }
 
-      // Pid stock path ignores sticky lid; prefer live buy-box pageSeller from report.
+      // Trust stock.pageSeller only when stock PDP itself has SuperCoins banner.
       const stock = await checkStock(url);
       const allPins = stockPinsFromReport(stock);
-      const liveBanner = Boolean(stock.hasBanner ?? hasBanner);
-      const liveBannerSeller = stock.pageSeller ?? stock.seller ?? bannerSeller;
+      const stockHasBanner = Boolean(stock.hasBanner);
+      const liveBanner = stockHasBanner || Boolean(hasBanner);
+      const liveBannerSeller = (stockHasBanner && stock.pageSeller)
+        ? stock.pageSeller
+        : (bannerSeller ?? watch.seller ?? stock.pageSeller ?? null);
       const seller = resolveManualSupercoinSeller({
         hasBanner: liveBanner,
         bannerSeller: liveBannerSeller,
-        candidates: [liveBannerSeller, bannerSeller, watch.seller, stock.seller, ...allPins.map(pin => pin.seller)],
+        candidates: [liveBannerSeller, bannerSeller, watch.seller, stock.pageSeller, stock.seller, ...allPins.map(pin => pin.seller)],
       });
       const matchedPins = pinsMatchingSeller(allPins, seller);
       const inStock = matchedPins.length > 0;

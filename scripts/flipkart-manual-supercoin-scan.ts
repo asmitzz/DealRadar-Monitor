@@ -269,13 +269,18 @@ async function main() {
     try {
       const stock = await checkStock(check.productUrl);
       const allPins = stockPinsFromReport(stock);
-      // Banner seller from pid-only stock PDP (live buy-box), not sticky affiliate lid.
-      const liveBanner = Boolean(stock.hasBanner ?? check.hasBanner);
-      const liveBannerSeller = stock.pageSeller ?? stock.seller ?? check.seller ?? watch.seller;
+      // Trust stock.pageSeller only when THAT pid-only PDP has the yellow banner.
+      // Else fall back to eligibility banner seller — never majority pin seller
+      // (Tommy: Titan stock without banner was wrongly notified as restock).
+      const stockHasBanner = Boolean(stock.hasBanner);
+      const liveBanner = stockHasBanner || Boolean(check.hasBanner);
+      const liveBannerSeller = (stockHasBanner && stock.pageSeller)
+        ? stock.pageSeller
+        : (check.seller ?? watch.seller ?? stock.pageSeller ?? null);
       const seller = resolveManualSupercoinSeller({
         hasBanner: liveBanner,
         bannerSeller: liveBannerSeller,
-        candidates: [liveBannerSeller, check.seller, watch.seller, stock.seller, ...allPins.map(pin => pin.seller)],
+        candidates: [liveBannerSeller, check.seller, watch.seller, stock.pageSeller, stock.seller, ...allPins.map(pin => pin.seller)],
       });
       const matchedPins = pinsMatchingSeller(allPins, seller);
       const inStock = matchedPins.length > 0;
