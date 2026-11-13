@@ -214,7 +214,19 @@ export async function claimManualSupercoinNotifyOutbox(input: {
          updated_at = now()
      FROM candidates AS c
      WHERE o.id = c.id
-     RETURNING ${OUTBOX_COLUMNS}`,
+     RETURNING o.id,
+       o.event_key AS "eventKey",
+       o.product_id AS "productId",
+       o.kind,
+       o.payload,
+       o.status,
+       o.attempts,
+       o.max_attempts AS "maxAttempts",
+       o.available_at AS "availableAt",
+       o.lease_expires_at AS "leaseExpiresAt",
+       o.claim_token::text AS "claimToken",
+       o.last_error AS "lastError",
+       o.telegram_message_id AS "telegramMessageId"`,
     [limit, leaseSeconds, token],
   );
   return result.rows;

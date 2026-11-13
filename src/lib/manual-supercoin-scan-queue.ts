@@ -301,7 +301,17 @@ export async function claimManualSupercoinScanJobs(input: {
          updated_at = now()
      FROM candidates AS c
      WHERE j.id = c.id
-     RETURNING ${JOB_COLUMNS}`,
+     RETURNING j.id,
+       j.product_id AS "productId",
+       j.status,
+       j.scheduled_at AS "scheduledAt",
+       j.leased_by AS "leasedBy",
+       j.lease_expires_at AS "leaseExpiresAt",
+       j.claim_token::text AS "claimToken",
+       j.attempts,
+       j.max_attempts AS "maxAttempts",
+       j.required_worker AS "requiredWorker",
+       j.last_error AS "lastError"`,
     [input.workerId, limit, leaseSeconds, token],
   );
   return result.rows;
