@@ -51,7 +51,7 @@ test('formats Brillare digest without reminder footer or images', () => {
       supercoinPercentage: 99.16,
     },
   ]);
-  assert.match(text, /<b>Brillare SuperCoins<\/b>/);
+  assert.match(text, /<b>🔥 100% Supercoins offer on Brillare Products<\/b>/);
   assert.match(text, /1 in stock/);
   assert.match(text, /<a href="https:\/\/fkrt\.co\/HPysPD">/);
   assert.match(text, /₹595 · SuperCoins ₹590 \(99\.16%\)/);

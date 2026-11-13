@@ -248,7 +248,7 @@ export type BrillareDigestItem = {
 
 export function formatBrillareDigestTelegramMessage(items: BrillareDigestItem[]) {
   const lines = [
-    `<b>Brillare SuperCoins</b>`,
+    `<b>🔥 100% Supercoins offer on Brillare Products</b>`,
     `${items.length} in stock`,
     ``,
   ];
