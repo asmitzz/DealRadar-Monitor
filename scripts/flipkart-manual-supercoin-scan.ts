@@ -730,9 +730,31 @@ export async function runManualSupercoinScan(options?: {
         if (check.eligible) eligible += 1;
 
         const pending: PendingStockWork = { watch, check, previousPrice, wasInStock };
-        if (check.eligible) {
+        // No yellow banner → no Telegram path. Skip the ~144-pin walk and clear
+        // stock flags so a later restock after banner returns is detected cleanly.
+        if (!check.hasBanner) {
+          await updateManualSupercoinStock({
+            productId: check.productId,
+            inStock: false,
+            deliverableCount: 0,
+            checked: 0,
+            pins: [],
+            pinsPartial: false,
+            previouslyInStock: false,
+            error: null,
+          });
+          markOutcome(check.productId, 'ok');
+          console.log(JSON.stringify({
+            event: 'stock_skipped_no_banner',
+            pid: check.productId,
+            eligible: check.eligible,
+            clearedInStock: true,
+            clearedPreviouslyInStock: true,
+          }));
+        } else if (check.eligible) {
           await processStock(pending, 'eligible');
         } else {
+          // Banner present but under SuperCoins eligibility (e.g. % threshold).
           deferredStock.push(pending);
           console.log(JSON.stringify({
             event: 'stock_deferred',
