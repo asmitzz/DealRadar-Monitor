@@ -65,7 +65,7 @@ function killChildTree(child: ChildProcess | null) {
 }
 
 async function runNormalPincodeStock(url: string, output: string) {
-  const workers = Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
+  const workers = Math.max(1, Math.min(32, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
   const cookie = await flipkartCookieHeader().catch(() => '');
   const env = cookie
     ? { ...process.env, FLIPKART_COOKIE: cookie }
