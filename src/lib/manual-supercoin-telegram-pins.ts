@@ -250,33 +250,33 @@ async function pushRefreshedPinsToUser(
   if (priorSignature === nextSignature) return;
 
   if (!nextPins.length) {
-    const text = 'Out of stock — no delivery locations right now.';
-    if (target.isPrivatePinsMessage && target.chatId != null && target.messageId != null) {
-      try {
-        await editTelegramMessageText({
-          chatId: target.chatId,
-          messageId: target.messageId,
-          text: [
-            `<b>Locations</b>`,
-            `<b>${escapeHtml(cleanManualSupercoinTitle(target.title, target.label))}</b>`,
-            text,
-          ].join('\n'),
-        });
-      } catch {
-        // Message may be unchanged / deleted — ignore.
-      }
-      return;
-    }
-    if (target.userId != null && target.priorPins.length > 0) {
-      await sendTelegramMessage({
-        chatId: target.userId,
+    // A weak pass must not turn a locations DM into "out of stock", and must not
+    // send a second bubble that contradicts the list already on screen.
+    if (!result.confidentOutOfStock) {
+      if (target.priorPins.length > 0) return;
+      if (target.chatId == null || target.messageId == null) return;
+      await editTelegramMessageText({
+        chatId: target.chatId,
+        messageId: target.messageId,
         text: [
           `<b>Locations</b>`,
           `<b>${escapeHtml(cleanManualSupercoinTitle(target.title, target.label))}</b>`,
-          text,
+          'Could not refresh locations right now. Try again in a moment.',
         ].join('\n'),
       }).catch(() => undefined);
+      return;
     }
+    const text = 'Out of stock — no delivery locations right now.';
+    if (target.chatId == null || target.messageId == null) return;
+    await editTelegramMessageText({
+      chatId: target.chatId,
+      messageId: target.messageId,
+      text: [
+        `<b>Locations</b>`,
+        `<b>${escapeHtml(cleanManualSupercoinTitle(target.title, target.label))}</b>`,
+        text,
+      ].join('\n'),
+    }).catch(() => undefined);
     return;
   }
 
@@ -306,11 +306,21 @@ async function pushRefreshedPinsToUser(
       inlineKeyboard: keyboard,
     });
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // Channel alerts are photos. editMessageText cannot change them; send the list once.
+    if (/there is no text in the message to edit/i.test(message) && target.userId != null) {
+      await sendTelegramMessage({
+        chatId: target.userId,
+        text: pagePayload.text,
+        inlineKeyboard: keyboard,
+      }).catch(() => undefined);
+      return;
+    }
     if (!isTelegramMessageNotModified(error)) {
       console.error(JSON.stringify({
         event: 'manual_supercoin_pins_refresh_edit_failed',
         productId: target.productId,
-        error: error instanceof Error ? error.message : String(error),
+        error: message,
       }));
     }
   }
@@ -326,6 +336,7 @@ function scheduleViewLocationsPinRefresh(target: PinRefreshPushTarget) {
       reason: result.ok && result.skipped ? result.reason : undefined,
       inStock: result.ok && !result.skipped ? result.inStock : undefined,
       pins: result.ok && !result.skipped ? result.pins.length : undefined,
+      confidentOutOfStock: result.ok && !result.skipped ? result.confidentOutOfStock : undefined,
       error: result.ok ? undefined : result.error,
     }));
     await pushRefreshedPinsToUser(target, result);
@@ -386,7 +397,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
   const needsFullPinPass = manualSupercoinShouldQueueFullPinPass({
     stockPinsPartial: watch.stockPinsPartial,
     isPagerNavigation,
-  });
+  }) || (!isPagerNavigation && pins.length === 0);
   const refreshTarget: PinRefreshPushTarget = {
     productId: parsed.productId,
     label: watch.label,
@@ -485,7 +496,9 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
             text: [
               `<b>Locations</b>`,
               `<b>${escapeHtml(cleanManualSupercoinTitle(watch.title, watch.label))}</b>`,
-              'Out of stock — no delivery locations right now.',
+              result.confidentOutOfStock
+                ? 'Out of stock — no delivery locations right now.'
+                : 'Could not refresh locations right now. Try again in a moment.',
             ].join('\n'),
           }).catch(() => undefined);
           return;
@@ -543,7 +556,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
         label: watch.label,
         title: watch.title,
         page: 0,
-        priorPins: pins,
+        priorPins: [],
         userId,
         chatId: userId,
         messageId: sentMessageId,

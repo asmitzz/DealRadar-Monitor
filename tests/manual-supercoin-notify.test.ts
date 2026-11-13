@@ -6,6 +6,7 @@ import {
   formatManualSupercoinStockTelegramMessage,
   isBrillareManualSupercoinWatch,
   manualSupercoinReminderIntervalMs,
+  decideManualSupercoinViewPins,
   preferSellerName,
   resolveManualSupercoinSeller,
   shouldRemindManualSupercoinStock,
@@ -99,6 +100,78 @@ test('formats price-change Telegram headers in English', () => {
   });
   assert.match(decreased, /<b>Price decreased<\/b>/);
   assert.match(decreased, /Price: ₹8,299 → ₹7,999/);
+});
+
+test('View locations keeps the banner-seller list when a later pass is weak', () => {
+  const wizrob = (pincode: string, place: string) => ({
+    pincode,
+    place,
+    seller: 'Wizrob Fashion',
+    price: 4094,
+    delivery: null,
+  });
+  const saved = [wizrob('221001', 'Varanasi'), wizrob('390001', 'Vadodara'), wizrob('403512', 'Mapusa')];
+  const kept = decideManualSupercoinViewPins({
+    previousPins: saved,
+    previousSeller: 'Wizrob Fashion',
+    allPins: [],
+    seller: 'Wizrob Fashion',
+    pageSeller: 'Wizrob Fashion',
+    hasBanner: true,
+    complete: false,
+    checked: 12,
+    errors: 40,
+  });
+  assert.equal(kept.persist, false);
+  assert.equal(kept.confidentOutOfStock, false);
+  assert.equal(kept.pins.length, 3);
+
+  const wrongLock = decideManualSupercoinViewPins({
+    previousPins: saved,
+    previousSeller: 'Wizrob Fashion',
+    allPins: [],
+    seller: 'BappaAssociates',
+    pageSeller: 'BappaAssociates',
+    hasBanner: true,
+    complete: true,
+    checked: 144,
+    errors: 0,
+  });
+  assert.equal(wrongLock.persist, false);
+  assert.equal(wrongLock.pins.length, 3);
+
+  const unlocked = decideManualSupercoinViewPins({
+    previousPins: saved,
+    previousSeller: 'Wizrob Fashion',
+    allPins: [
+      ...saved,
+      { pincode: '560001', place: 'Bengaluru', seller: 'BappaAssociates', price: 4094, delivery: null },
+      { pincode: '560038', place: 'Bengaluru', seller: 'BappaAssociates', price: 4094, delivery: null },
+    ],
+    seller: 'BappaAssociates',
+    pageSeller: null,
+    hasBanner: false,
+    complete: true,
+    checked: 144,
+    errors: 0,
+  });
+  assert.deepEqual(unlocked.pins.map(pin => pin.pincode), ['221001', '390001', '403512']);
+  assert.equal(unlocked.persist, true);
+
+  const realOut = decideManualSupercoinViewPins({
+    previousPins: saved,
+    previousSeller: 'Wizrob Fashion',
+    allPins: [],
+    seller: 'Wizrob Fashion',
+    pageSeller: 'Wizrob Fashion',
+    hasBanner: true,
+    complete: true,
+    checked: 144,
+    errors: 0,
+  });
+  assert.equal(realOut.confidentOutOfStock, true);
+  assert.equal(realOut.persist, true);
+  assert.equal(realOut.pins.length, 0);
 });
 
 test('locks pin seller to yellow-banner PDP seller when present', () => {

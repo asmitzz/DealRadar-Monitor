@@ -61,6 +61,105 @@ export function pinsMatchingSeller(pins: StockPin[], seller: string | null | und
   return pins.filter(pin => normalizeSellerName(pin.seller) === expected);
 }
 
+/** "Wizrob" and "Wizrob Fashion" are the same buy-box seller. Short names stay exact. */
+export function sellersLooselyMatch(left?: string | null, right?: string | null) {
+  const a = normalizeSellerName(left);
+  const b = normalizeSellerName(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+  return shorter.length >= 6 && longer.startsWith(shorter);
+}
+
+function pinsMatchingSellerLoose(pins: StockPin[], seller: string | null | undefined) {
+  const expected = normalizeSellerName(seller);
+  if (!expected) return [];
+  return pins.filter(pin => sellersLooselyMatch(expected, pin.seller));
+}
+
+function pinsForSeller(pins: StockPin[], seller: string | null | undefined) {
+  const exact = pinsMatchingSeller(pins, seller);
+  if (exact.length) return exact;
+  return pinsMatchingSellerLoose(pins, seller);
+}
+
+export type ManualSupercoinViewPinDecision = {
+  pins: StockPin[];
+  seller: string | null;
+  inStock: boolean;
+  /** False when this pass must not replace the saved list. */
+  persist: boolean;
+  /** Empty list is a finished pass for the banner seller, safe to tell the user. */
+  confidentOutOfStock: boolean;
+};
+
+/**
+ * View locations must not flip between a seller-locked list, every seller, and out of stock
+ * when one Flipkart pass misses the banner or locks the wrong seller.
+ * A full pass (complete, enough pincodes, few errors, same banner seller) may shrink or clear the list.
+ */
+export function decideManualSupercoinViewPins(input: {
+  previousPins: StockPin[];
+  previousSeller: string | null;
+  allPins: StockPin[];
+  seller: string | null;
+  pageSeller: string | null;
+  hasBanner: boolean;
+  complete: boolean;
+  checked: number;
+  errors: number;
+}): ManualSupercoinViewPinDecision {
+  const keepPrevious = (): ManualSupercoinViewPinDecision => ({
+    pins: input.previousPins,
+    seller: input.previousSeller,
+    inStock: input.previousPins.length > 0,
+    persist: false,
+    confidentOutOfStock: false,
+  });
+
+  if (
+    input.pageSeller
+    && input.previousSeller
+    && !sellersLooselyMatch(input.pageSeller, input.previousSeller)
+  ) {
+    return keepPrevious();
+  }
+
+  const sellerForMatch = (!input.hasBanner && input.previousSeller)
+    ? input.previousSeller
+    : (input.seller || input.previousSeller || input.pageSeller);
+  let pins = pinsForSeller(input.allPins, sellerForMatch);
+  if (!pins.length && input.previousSeller && sellerForMatch !== input.previousSeller) {
+    pins = pinsForSeller(input.allPins, input.previousSeller);
+  }
+
+  const passSolid = input.complete && input.checked >= 100 && input.errors < 15;
+
+  if (!pins.length) {
+    if (input.allPins.length > 0) return keepPrevious();
+    if (passSolid && input.hasBanner && sellerForMatch) {
+      return {
+        pins: [],
+        seller: sellerForMatch,
+        inStock: false,
+        persist: true,
+        confidentOutOfStock: true,
+      };
+    }
+    return keepPrevious();
+  }
+
+  if (input.previousPins.length > pins.length && !passSolid) return keepPrevious();
+
+  return {
+    pins,
+    seller: sellerForMatch,
+    inStock: true,
+    persist: true,
+    confidentOutOfStock: false,
+  };
+}
+
 export function decodeHtmlEntities(value: string) {
   return value
     .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))

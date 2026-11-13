@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  pinsMatchingSeller,
+  decideManualSupercoinViewPins,
   resolveManualSupercoinSeller,
   type StockPin,
 } from './manual-supercoin-notify';
@@ -29,6 +29,7 @@ const refreshing = new Set<string>();
 type StockReport = {
   deliverableCount?: number;
   checked?: number;
+  errorCount?: number;
   seller?: string | null;
   pageSeller?: string | null;
   hasBanner?: boolean | null;
@@ -127,6 +128,7 @@ export type ManualSupercoinPinRefreshResult =
       pins: StockPin[];
       seller: string | null;
       checked: number;
+      confidentOutOfStock: boolean;
     }
   | {
       ok: true;
@@ -177,7 +179,10 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
         });
         hasBanner = check.hasBanner;
         bannerSeller = check.seller ?? watch.seller;
-        await upsertManualSupercoinWatch(check, true);
+        // A single HTML miss must not clear a known SuperCoins banner.
+        if (check.hasBanner || !watch.hasBanner) {
+          await upsertManualSupercoinWatch(check, true);
+        }
       } catch {
         // Keep stored banner/seller if the PDP re-check fails; still refresh pins.
       }
@@ -195,27 +200,40 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
         bannerSeller: liveBannerSeller,
         candidates: [liveBannerSeller, bannerSeller, watch.seller, stock.pageSeller, stock.seller, ...allPins.map(pin => pin.seller)],
       });
-      const matchedPins = pinsMatchingSeller(allPins, seller);
-      const inStock = matchedPins.length > 0;
+      const previousPins = stockPinsFromReport({ deliverable: Array.isArray(watch.stockPins) ? watch.stockPins : [] });
+      const decision = decideManualSupercoinViewPins({
+        previousPins,
+        previousSeller: watch.seller,
+        allPins,
+        seller,
+        pageSeller: typeof stock.pageSeller === 'string' ? stock.pageSeller : null,
+        hasBanner: liveBanner,
+        complete: stock.complete === true,
+        checked: Number(stock.checked ?? 0),
+        errors: Number(stock.errorCount ?? 0),
+      });
       const checked = Number(stock.checked ?? 0);
 
-      await updateManualSupercoinStock({
-        productId,
-        inStock,
-        deliverableCount: matchedPins.length,
-        checked,
-        seller,
-        pins: matchedPins,
-        pinsPartial: false,
-      });
+      if (decision.persist) {
+        await updateManualSupercoinStock({
+          productId,
+          inStock: decision.inStock,
+          deliverableCount: decision.pins.length,
+          checked,
+          seller: decision.seller,
+          pins: decision.pins,
+          pinsPartial: false,
+        });
+      }
 
       return {
         ok: true,
         productId,
-        inStock,
-        pins: matchedPins,
-        seller,
+        inStock: decision.inStock,
+        pins: decision.pins,
+        seller: decision.seller,
         checked,
+        confidentOutOfStock: decision.confidentOutOfStock,
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
