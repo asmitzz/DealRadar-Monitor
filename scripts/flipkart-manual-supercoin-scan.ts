@@ -214,9 +214,9 @@ type PendingStockWork = {
   wasInStock: boolean;
 };
 
-/** Default 1 preserves sequential VM behaviour; raise on Mac for daytime speed. */
+/** Default 1 preserves sequential behaviour; raise for faster catalogues (max 16). */
 function productWorkerCount() {
-  return Math.max(1, Math.min(8, Number(process.env.MANUAL_SUPERCOIN_PRODUCT_WORKERS || '1') || 1));
+  return Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_PRODUCT_WORKERS || '1') || 1));
 }
 
 async function mapPool<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>) {
