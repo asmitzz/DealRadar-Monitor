@@ -371,7 +371,7 @@ export async function runManualSupercoinScan(options?: {
   let stockDone = 0;
   const eligibleStock: PendingStockWork[] = [];
 
-  const processStock = async (item: PendingStockWork, phase: 'eligible' | 'non_eligible') => {
+  const processStock = async (item: PendingStockWork) => {
     const claim = claimFor(item.watch.productId);
     const held = manualSupercoinScanLeaseStore.getStore();
     if (claim) {
