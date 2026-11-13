@@ -2623,6 +2623,11 @@ def main() -> None:
             "Requires PDP seller lock; ignored without it. View locations should omit this."
         ),
     )
+    parser.add_argument(
+        "--page-seller",
+        default=None,
+        help="seller from the Manual SuperCoins eligibility probe; reuses its banner seller lock",
+    )
     args = parser.parse_args()
 
     try:
@@ -2644,9 +2649,12 @@ def main() -> None:
     # Lock pins to yellow-banner Fulfilled-by when eligible — but resolve that
     # seller from a pid-only PDP (ignore sticky affiliate lid). Stock API also
     # omits lid so buy-box listing stock is visible (Timex HS lid vs RetailNet).
-    page_seller: str | None = None
-    has_banner: bool | None = None
-    if args.channel == "flipkart":
+    page_seller: str | None = (args.page_seller or "").strip() or None
+    # The TypeScript eligibility probe already read this exact listing's banner
+    # and seller. Reuse that lock instead of making a second, potentially divergent
+    # PDP request. Fall back to the legacy lookup for standalone scanner callers.
+    has_banner: bool | None = True if page_seller else None
+    if args.channel == "flipkart" and not page_seller:
         page_url = product_page_url_for_seller_lock(target)
         if page_url:
             try:
