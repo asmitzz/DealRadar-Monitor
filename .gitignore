@@ -23,3 +23,5 @@ data/gold-catalogue.json
 
 # Local agent ops memory — do not commit/push
 MEMORY.md
+
+.dealradar/backups/

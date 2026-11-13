@@ -136,6 +136,7 @@ export async function postManualSupercoinTelegramAlert(
       checked: refresh.checked,
       seller: refresh.seller,
       pins: refresh.pins,
+      pinsPartial: false,
       previouslyInStock: true,
       markNotified: true,
     });

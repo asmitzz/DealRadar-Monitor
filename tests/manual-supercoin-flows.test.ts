@@ -4,6 +4,9 @@ import { normalizePincodeStockProductUrl, resolveFlipkartWatchPageUrl } from '..
 import {
   buyUrlForManualSupercoinWatch,
   isManualSupercoinEligible,
+  manualSupercoinPinsNeedFullRefresh,
+  manualSupercoinShouldQueueFullPinPass,
+  manualSupercoinStockStopAfterMatched,
   manualSupercoinWatchPageUrl,
   shouldSendManualScanTelegram,
 } from '../src/lib/manual-supercoin-watches';
@@ -106,4 +109,41 @@ test('View locations / scan share the same page URL builder as Post to Telegram'
     listingId: SONATA.listingId,
   });
   assert.equal(fromWatch, fromPaste);
+});
+
+test('stock early-exit flag drives View locations full refresh, not pin count', () => {
+  assert.equal(manualSupercoinPinsNeedFullRefresh({ stockPinsPartial: true }), true);
+  assert.equal(manualSupercoinPinsNeedFullRefresh({ stockPinsPartial: false }), false);
+  assert.equal(manualSupercoinPinsNeedFullRefresh({}), false);
+});
+
+test('View locations page-0 is not treated as pager; Prev/Next is', () => {
+  // Channel "View locations" callback is also mode=page — must still queue full refresh.
+  assert.equal(manualSupercoinShouldQueueFullPinPass({
+    stockPinsPartial: true,
+    isPagerNavigation: false,
+  }), true);
+  assert.equal(manualSupercoinShouldQueueFullPinPass({
+    stockPinsPartial: true,
+    isPagerNavigation: true,
+  }), false);
+  assert.equal(manualSupercoinShouldQueueFullPinPass({
+    stockPinsPartial: false,
+    isPagerNavigation: false,
+  }), false);
+});
+
+test('MANUAL_SUPERCOIN_STOCK_STOP_AFTER_MATCHED defaults to 2 and treats 0 as off', () => {
+  const prev = process.env.MANUAL_SUPERCOIN_STOCK_STOP_AFTER_MATCHED;
+  try {
+    delete process.env.MANUAL_SUPERCOIN_STOCK_STOP_AFTER_MATCHED;
+    assert.equal(manualSupercoinStockStopAfterMatched(), 2);
+    process.env.MANUAL_SUPERCOIN_STOCK_STOP_AFTER_MATCHED = '0';
+    assert.equal(manualSupercoinStockStopAfterMatched(), 0);
+    process.env.MANUAL_SUPERCOIN_STOCK_STOP_AFTER_MATCHED = '2';
+    assert.equal(manualSupercoinStockStopAfterMatched(), 2);
+  } finally {
+    if (prev === undefined) delete process.env.MANUAL_SUPERCOIN_STOCK_STOP_AFTER_MATCHED;
+    else process.env.MANUAL_SUPERCOIN_STOCK_STOP_AFTER_MATCHED = prev;
+  }
 });

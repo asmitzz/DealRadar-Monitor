@@ -51,6 +51,8 @@ export type ManualSupercoinWatch = {
   stockCheckedAt: string | null;
   stockError: string | null;
   stockPins: unknown;
+  /** True when last stock pass early-exited / timed out — View locations should full-refresh. */
+  stockPinsPartial: boolean;
   previouslyInStock: boolean;
   lastStockNotifiedAt: string | null;
   affiliateUrl: string | null;
@@ -114,6 +116,7 @@ const columns = `product_id AS "productId",
   stock_checked_at AS "stockCheckedAt",
   stock_error AS "stockError",
   stock_pins AS "stockPins",
+  stock_pins_partial AS "stockPinsPartial",
   previously_in_stock AS "previouslyInStock",
   last_stock_notified_at AS "lastStockNotifiedAt",
   affiliate_url AS "affiliateUrl",
@@ -597,6 +600,8 @@ export async function updateManualSupercoinStock(input: {
     price: number | null;
     delivery: string | null;
   }>;
+  /** When set with pins, marks whether the pin list is a partial early-exit sample. */
+  pinsPartial?: boolean;
   previouslyInStock?: boolean;
   markNotified?: boolean;
   error?: string | null;
@@ -610,6 +615,10 @@ export async function updateManualSupercoinStock(input: {
          stock_error = $5,
          seller = COALESCE($6, seller),
          stock_pins = COALESCE($7::jsonb, stock_pins),
+         stock_pins_partial = CASE
+           WHEN $7::jsonb IS NOT NULL THEN COALESCE($10, false)
+           ELSE stock_pins_partial
+         END,
          previously_in_stock = COALESCE($8, previously_in_stock),
          last_stock_notified_at = CASE WHEN $9 THEN now() ELSE last_stock_notified_at END,
          updated_at = now()
@@ -624,8 +633,34 @@ export async function updateManualSupercoinStock(input: {
       input.pins ? JSON.stringify(input.pins) : null,
       input.previouslyInStock ?? null,
       Boolean(input.markNotified),
+      input.pinsPartial ?? null,
     ],
   );
+}
+
+/** Env for scan-only early exit after N seller-matched pins. 0 = disabled. */
+export function manualSupercoinStockStopAfterMatched() {
+  const raw = Number(process.env.MANUAL_SUPERCOIN_STOCK_STOP_AFTER_MATCHED ?? '2');
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.min(64, Math.floor(raw));
+}
+
+/** View locations should run a full pin pass when the last scan sample was partial. */
+export function manualSupercoinPinsNeedFullRefresh(watch: {
+  stockPinsPartial?: boolean | null;
+}) {
+  return Boolean(watch.stockPinsPartial);
+}
+
+/**
+ * First View locations / HTML click on a partial sample → full refresh.
+ * Prev/Next on an existing Locations DM must not re-run stock (mode is also `page`).
+ */
+export function manualSupercoinShouldQueueFullPinPass(input: {
+  stockPinsPartial?: boolean | null;
+  isPagerNavigation: boolean;
+}) {
+  return manualSupercoinPinsNeedFullRefresh(input) && !input.isPagerNavigation;
 }
 
 export async function deactivateManualSupercoinWatch(productId: string) {

@@ -31,6 +31,9 @@ type StockReport = {
   checked?: number;
   seller?: string | null;
   error?: string;
+  complete?: boolean;
+  earlyExit?: boolean;
+  pinsPartial?: boolean;
   deliverable?: Array<{
     pincode?: string;
     place?: string;
@@ -136,7 +139,8 @@ export type ManualSupercoinPinRefreshResult =
     };
 
 /**
- * Same city-pin Flipkart stock pass the Manual SuperCoins scan uses.
+ * Full city-pin Flipkart stock pass for View locations / Post.
+ * Never uses scan early-exit (--stop-after-matched) so the pin list is complete.
  * Re-reads the yellow-banner PDP seller first (do not trust a stale DB seller),
  * then keeps only matching pins. Does not fire channel restock notifies.
  */
@@ -195,6 +199,7 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
         checked,
         seller,
         pins: matchedPins,
+        pinsPartial: false,
       });
 
       return {

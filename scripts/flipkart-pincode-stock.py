@@ -2162,6 +2162,32 @@ def prioritize_minutes_places(places: list[dict[str, Any]]) -> list[dict[str, An
     return sorted(places, key=score)
 
 
+def prioritize_ncr_places(places: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Put Delhi / NCR pins first so early-exit can confirm stock quickly."""
+    ncr_places = {
+        "delhi",
+        "new delhi",
+        "gurugram",
+        "gurgaon",
+        "noida",
+        "greater noida",
+        "ghaziabad",
+        "faridabad",
+    }
+
+    def score(place: dict[str, Any]) -> tuple[int, str]:
+        pin = str(place.get("pincode") or "")
+        name = str(place.get("place") or "").strip().lower()
+        state = str(place.get("state") or "").strip().lower()
+        if pin.startswith("110") or state == "delhi" or name in ncr_places:
+            return (0, pin)
+        if pin.startswith(("121", "122", "201")) or name in ncr_places:
+            return (1, pin)
+        return (2, pin)
+
+    return sorted(places, key=score)
+
+
 async def check_places_async(
     pid: str,
     lid: str | None,
@@ -2171,11 +2197,18 @@ async def check_places_async(
     channels: tuple[str, ...] = ("flipkart", "minutes"),
     max_seconds: float | None = None,
     page_seller: str | None = None,
-) -> tuple[list[dict[str, Any]], bool]:
-    """Return (rows, complete). complete=False when stopped by max_seconds.
+    stop_after_matched: int | None = None,
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """Return (rows, complete, early_exit).
+
+    complete=False when stopped by max_seconds or stop_after_matched.
+    early_exit=True only for stop_after_matched (seller-matched hits).
 
     When page_seller is set (SuperCoins-eligible Flipkart), demote mismatched
     sellers before progress hits so deep-scan live UI matches the final report.
+
+    stop_after_matched only applies when page_seller is set — otherwise Node may
+    filter sellers and falsely see OOS after a short any-seller sample.
     """
     if "minutes" in channels:
         places = apply_verified_coords_to_places(places)
@@ -2188,17 +2221,26 @@ async def check_places_async(
         )
         if verified_n:
             _trace(f"Flipkart-verified area overlays: {verified_n}")
+    elif channels == ("flipkart",):
+        places = prioritize_ncr_places(places)
     total = len(places)
     concurrency = max(1, workers)
     channel_label = "+".join(channels)
     proxy = optional_proxy_url()
     gate = RateGate()
     deadline = (time.monotonic() + max_seconds) if max_seconds and max_seconds > 0 else None
+    # Seller-matched early exit only — see docstring.
+    effective_stop_after = (
+        stop_after_matched
+        if stop_after_matched and stop_after_matched > 0 and page_seller
+        else None
+    )
     print(
         f"Scanning {total} pincodes  channel={channel_label}  concurrency={concurrency}"
         + (f"  proxy={proxy}" if proxy else "  proxy=off")
         + "  cache=off"
-        + (f"  max_seconds={int(max_seconds)}" if deadline else ""),
+        + (f"  max_seconds={int(max_seconds)}" if deadline else "")
+        + (f"  stop_after_matched={effective_stop_after}" if effective_stop_after else ""),
         file=sys.stderr,
         flush=True,
     )
@@ -2224,6 +2266,7 @@ async def check_places_async(
     errors = 0
     started = time.monotonic()
     complete = True
+    early_exit = False
     sem = asyncio.Semaphore(concurrency)
     timeout = 12.0
 
@@ -2295,35 +2338,44 @@ async def check_places_async(
                 errors += 1
             _log_progress(done, total, hits, errors, started, locked)
 
-        # Fully parallel — metro pins are already first via prioritize_minutes_places.
+        async def cancel_pending(reason: str) -> None:
+            nonlocal complete
+            complete = False
+            elapsed = time.monotonic() - started
+            _trace(
+                f"⏹ {reason} after {elapsed:.1f}s — "
+                f"returning {done}/{total} partial results (hits={hits})"
+            )
+            _emit_progress(
+                {
+                    "done": done,
+                    "total": total,
+                    "hits": hits,
+                    "errors": errors,
+                    "elapsedSec": round(elapsed, 1),
+                    "pincode": None,
+                    "place": "",
+                    "area": None,
+                    "status": reason,
+                    "delivery": None,
+                    "partial": True,
+                }
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            pending.clear()
+
+        # Fully parallel — NCR / metro pins are already first.
         tasks = [asyncio.create_task(one(place)) for place in places]
         pending = set(tasks)
         while pending:
             if deadline is not None and time.monotonic() >= deadline:
-                complete = False
-                elapsed = time.monotonic() - started
-                _trace(
-                    f"⏱ deadline reached after {elapsed:.1f}s — "
-                    f"returning {done}/{total} partial results (hits={hits})"
-                )
-                _emit_progress(
-                    {
-                        "done": done,
-                        "total": total,
-                        "hits": hits,
-                        "errors": errors,
-                        "elapsedSec": round(elapsed, 1),
-                        "pincode": None,
-                        "place": "",
-                        "area": None,
-                        "status": "deadline",
-                        "delivery": None,
-                        "partial": True,
-                    }
-                )
-                for task in pending:
-                    task.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
+                await cancel_pending("deadline")
+                break
+            if effective_stop_after is not None and hits >= effective_stop_after:
+                early_exit = True
+                await cancel_pending("early_exit")
                 break
             wait_timeout = None
             if deadline is not None:
@@ -2349,6 +2401,10 @@ async def check_places_async(
                         "error": str(error),
                     }
                 accept(row)
+            if effective_stop_after is not None and hits >= effective_stop_after and pending:
+                early_exit = True
+                await cancel_pending("early_exit")
+                break
         stop_heartbeat.set()
         await hb_task
     finally:
@@ -2360,7 +2416,7 @@ async def check_places_async(
             _trace(f"rate-limit pauses: {gate.trips}")
 
     results.sort(key=lambda item: str(item.get("pincode") or ""))
-    return results, complete
+    return results, complete, early_exit
 
 
 def check_places(
@@ -2372,10 +2428,19 @@ def check_places(
     channels: tuple[str, ...] = ("flipkart", "minutes"),
     max_seconds: float | None = None,
     page_seller: str | None = None,
+    stop_after_matched: int | None = None,
 ) -> list[dict[str, Any]]:
-    rows, _complete = asyncio.run(
+    rows, _complete, _early_exit = asyncio.run(
         check_places_async(
-            pid, lid, places, workers, page_url, channels, max_seconds, page_seller=page_seller
+            pid,
+            lid,
+            places,
+            workers,
+            page_url,
+            channels,
+            max_seconds,
+            page_seller=page_seller,
+            stop_after_matched=stop_after_matched,
         )
     )
     return rows
@@ -2389,6 +2454,8 @@ def summary(
     complete: bool = True,
     page_seller: str | None = None,
     has_banner: bool | None = None,
+    early_exit: bool = False,
+    stop_after_matched: int | None = None,
 ) -> dict[str, Any]:
     deliverable = [row for row in results if row.get("status") == "deliverable"]
     errors = [row for row in results if row.get("status") == "error"]
@@ -2411,6 +2478,9 @@ def summary(
         "channel": channel,
         "phase": phase,
         "complete": complete,
+        "earlyExit": early_exit,
+        "pinsPartial": not complete,
+        "stopAfterMatched": stop_after_matched,
         "checked": len(results),
         "deliverableCount": len(deliverable),
         "errorCount": len(errors),
@@ -2552,6 +2622,15 @@ def main() -> None:
         default=None,
         help="stop after N seconds and write partial results (UI Minutes budget)",
     )
+    parser.add_argument(
+        "--stop-after-matched",
+        type=int,
+        default=None,
+        help=(
+            "stop after N seller-matched deliverable pins (Manual SuperCoins scan). "
+            "Requires PDP seller lock; ignored without it. View locations should omit this."
+        ),
+    )
     args = parser.parse_args()
 
     try:
@@ -2602,7 +2681,13 @@ def main() -> None:
         else:
             _trace("page seller lock skipped: no product URL/pid")
 
-    async def _run() -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
+    stop_after_matched = (
+        args.stop_after_matched
+        if args.stop_after_matched is not None and args.stop_after_matched > 0
+        else None
+    )
+
+    async def _run() -> tuple[dict[str, Any], list[dict[str, Any]], bool, bool]:
         proxy = optional_proxy_url()
         gate = RateGate()
         client = httpx.AsyncClient(**_client_kwargs(proxy, 15.0, max_connections=4))
@@ -2615,7 +2700,7 @@ def main() -> None:
             )
         finally:
             await client.aclose()
-        rows, complete = await check_places_async(
+        rows, complete, early_exit = await check_places_async(
             str(target["pid"]),
             target.get("lid"),
             places,
@@ -2624,10 +2709,11 @@ def main() -> None:
             channels=channels,
             max_seconds=args.max_seconds,
             page_seller=page_seller,
+            stop_after_matched=stop_after_matched,
         )
-        return meta_row, rows, complete
+        return meta_row, rows, complete, early_exit
 
-    meta, results, complete = asyncio.run(_run())
+    meta, results, complete, early_exit = asyncio.run(_run())
     # Idempotent if accept() already locked; keeps CLI/non-async paths safe.
     results = filter_results_by_page_seller(results, page_seller, channel=args.channel)
     report = summary(
@@ -2638,6 +2724,8 @@ def main() -> None:
         complete=complete,
         page_seller=page_seller,
         has_banner=has_banner,
+        early_exit=early_exit,
+        stop_after_matched=stop_after_matched,
     )
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)

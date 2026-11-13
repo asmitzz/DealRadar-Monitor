@@ -9,6 +9,7 @@ import {
   flipkartCookieHeader,
   getManualSupercoinAffiliateProvider,
   listManualSupercoinWatches,
+  manualSupercoinStockStopAfterMatched,
   manualSupercoinWatchPageUrl,
   markManualSupercoinWatchError,
   shouldSendManualScanTelegram,
@@ -58,6 +59,9 @@ type StockReport = {
   checked?: number;
   seller?: string | null;
   error?: string;
+  complete?: boolean;
+  earlyExit?: boolean;
+  pinsPartial?: boolean;
   deliverable?: Array<{
     pincode?: string;
     place?: string;
@@ -85,20 +89,25 @@ function killChildTree(child: ChildProcess | null) {
   try { process.kill(-child.pid, 'SIGTERM'); } catch { /* not group leader */ }
 }
 
-function runNormalPincodeStock(url: string, output: string) {
+function runNormalPincodeStock(url: string, output: string, opts?: { stopAfterMatched?: number }) {
   return new Promise<void>((resolve, reject) => {
     if (stopRequested()) {
       reject(new Error('Scan stopped.'));
       return;
     }
     const workers = Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
-    const child = spawn('python3', [
+    const args = [
       SCRIPT,
       url,
       '--workers', String(workers),
       '--channel', 'flipkart',
       '--output', output,
-    ], { cwd: process.cwd() });
+    ];
+    const stopAfter = opts?.stopAfterMatched ?? 0;
+    if (stopAfter > 0) {
+      args.push('--stop-after-matched', String(stopAfter));
+    }
+    const child = spawn('python3', args, { cwd: process.cwd() });
     let stderr = '';
     let settled = false;
     const finish = (error?: Error) => {
@@ -149,12 +158,21 @@ async function checkStock(url: string): Promise<StockReport> {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'manual-supercoin-stock-'));
   const output = path.join(directory, 'report.json');
   try {
-    await runNormalPincodeStock(url, output);
+    await runNormalPincodeStock(url, output, {
+      stopAfterMatched: manualSupercoinStockStopAfterMatched(),
+    });
     const report = JSON.parse(await readFile(output, 'utf8')) as StockReport;
     return report;
   } finally {
     await rm(directory, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+function stockPinsPartialFromReport(report: StockReport) {
+  if (typeof report.pinsPartial === 'boolean') return report.pinsPartial;
+  if (typeof report.earlyExit === 'boolean' && report.earlyExit) return true;
+  if (typeof report.complete === 'boolean') return !report.complete;
+  return false;
 }
 
 function sortWatchesEligibleFirst(watches: ManualSupercoinWatch[]) {
@@ -220,6 +238,7 @@ async function main() {
   const priorEligible = watches.filter(watch => watch.eligible).length;
   const productWorkers = productWorkerCount();
   const stockWorkers = Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
+  const stopAfterMatched = manualSupercoinStockStopAfterMatched();
   console.log(JSON.stringify({
     event: 'scan_started',
     runId,
@@ -229,6 +248,7 @@ async function main() {
     order: 'eligible_first',
     productWorkers,
     stockWorkers,
+    stopAfterMatched,
   }));
   const cookie = await flipkartCookieHeader();
   let checked = 0;
@@ -253,6 +273,7 @@ async function main() {
       const matchedPins = pinsMatchingSeller(allPins, seller);
       const inStock = matchedPins.length > 0;
       const stockChecked = Number(stock.checked ?? 0);
+      const pinsPartial = stockPinsPartialFromReport(stock);
       const priceChange = wasInStock && inStock
         ? detectManualSupercoinPriceChange(previousPrice, check.price)
         : null;
@@ -328,6 +349,7 @@ async function main() {
               checked: stockChecked,
               seller,
               pins: matchedPins,
+              pinsPartial,
               previouslyInStock: false,
               markNotified: false,
             });
@@ -367,6 +389,7 @@ async function main() {
         checked: stockChecked,
         seller,
         pins: matchedPins,
+        pinsPartial,
         previouslyInStock: inStock,
         markNotified: notified,
       });
@@ -382,6 +405,8 @@ async function main() {
         inStock,
         matchedPins: matchedPins.length,
         allDeliverable: allPins.length,
+        pinsPartial,
+        stockChecked,
         newlyInStock: inStock && !wasInStock,
         priceChange,
         previousPrice,
