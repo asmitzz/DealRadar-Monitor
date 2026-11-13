@@ -677,6 +677,7 @@ export async function runManualSupercoinScan(options?: {
     // Pass 1: probe every active watch for its current SuperCoins offer.
     // Keep this phase independent from pincode scans so one slow stock check cannot
     // block eligibility discovery for the remaining catalogue.
+    const eligibilityStartedAt = Date.now();
     await mapPool(watches, eligibilityWorkers, async watch => {
       if (stopRequested()) throw new Error('Scan stopped.');
       const claim = claimFor(watch.productId);
@@ -808,7 +809,7 @@ export async function runManualSupercoinScan(options?: {
       total: watches.length,
       eligible: eligibleStock.length,
       failed,
-      elapsedMs: undefined,
+      elapsedMs: Date.now() - eligibilityStartedAt,
     }));
 
     // Pass 2: only currently eligible products need pincode-level stock checks.
