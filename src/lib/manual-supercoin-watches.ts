@@ -32,6 +32,25 @@ export {
 export const MANUAL_SUPERCOIN_DEAL_PERCENT = 50;
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const PROFILE = path.resolve(process.env.FLIPKART_SCRAPLING_PROFILE_DIR ?? '.scrapling/flipkart-profile');
+let flipkartPauseUntil = 0;
+
+function flipkartRequestTimeoutMs() {
+  const value = Number(process.env.MANUAL_SUPERCOIN_ELIGIBILITY_TIMEOUT_MS || '15000');
+  return Number.isFinite(value) ? Math.max(3_000, Math.min(60_000, value)) : 15_000;
+}
+
+async function waitForFlipkartEligibilityGate() {
+  const delay = flipkartPauseUntil - Date.now();
+  if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+}
+
+function retryAfterMs(value: string | null) {
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(500, Math.min(30_000, seconds * 1000));
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(500, Math.min(30_000, date - Date.now())) : null;
+}
 
 export type ManualSupercoinWatch = {
   productId: string;
@@ -214,9 +233,11 @@ export async function resolveShortOrProductUrl(inputUrl: string, fallbackUrl?: s
     if (direct && pidFromProductUrl(direct)) {
       return { productUrl: direct, finalUrl: url };
     }
+    await waitForFlipkartEligibilityGate();
     const response = await fetch(url, {
       method: 'GET',
       redirect: 'follow',
+      signal: AbortSignal.timeout(flipkartRequestTimeoutMs()),
       headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' },
     });
     const finalUrl = response.url;
@@ -264,12 +285,17 @@ export async function flipkartCookieHeader() {
 
 async function fetchProductHtml(url: string, cookie: string) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await waitForFlipkartEligibilityGate();
     const response = await fetch(url, {
       headers: { Accept: 'text/html', 'User-Agent': USER_AGENT, Cookie: cookie },
       redirect: 'follow',
+      signal: AbortSignal.timeout(flipkartRequestTimeoutMs()),
     });
     if (response.status === 429 || response.status >= 500) {
-      await new Promise(resolve => setTimeout(resolve, 800 * attempt));
+      const retryAfter = response.status === 429 ? retryAfterMs(response.headers.get('retry-after')) : null;
+      const delay = retryAfter ?? Math.min(8_000, 800 * (2 ** (attempt - 1)));
+      if (response.status === 429) flipkartPauseUntil = Math.max(flipkartPauseUntil, Date.now() + delay);
+      await new Promise(resolve => setTimeout(resolve, delay));
       continue;
     }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
