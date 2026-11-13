@@ -374,6 +374,10 @@ export async function runManualSupercoinScan(options?: {
   let failed = 0;
   let stockDone = 0;
   const eligibleStock: PendingStockWork[] = [];
+  const stockQueue: PendingStockWork[] = [];
+  const stockQueueWaiters: Array<() => void> = [];
+  let stockQueueClosed = false;
+  let stockWorkerError: unknown = null;
 
   const processStock = async (item: PendingStockWork) => {
     const phase = 'eligible' as const;
@@ -680,10 +684,6 @@ export async function runManualSupercoinScan(options?: {
 
   // Stock workers consume eligible products as soon as their own probe finishes.
   // This keeps pincode scans independent from the remaining eligibility probes.
-  const stockQueue: PendingStockWork[] = [];
-  const stockQueueWaiters: Array<() => void> = [];
-  let stockQueueClosed = false;
-  let stockWorkerError: unknown = null;
   const stockWorkerTasks = Array.from({ length: productWorkers }, async () => {
     for (;;) {
       const item = stockQueue.shift();
