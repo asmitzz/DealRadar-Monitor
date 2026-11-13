@@ -678,8 +678,45 @@ export async function runManualSupercoinScan(options?: {
     }
   };
 
+  // Stock workers consume eligible products as soon as their own probe finishes.
+  // This keeps pincode scans independent from the remaining eligibility probes.
+  const stockQueue: PendingStockWork[] = [];
+  const stockQueueWaiters: Array<() => void> = [];
+  let stockQueueClosed = false;
+  let stockWorkerError: unknown = null;
+  const stockWorkerTasks = Array.from({ length: productWorkers }, async () => {
+    for (;;) {
+      const item = stockQueue.shift();
+      if (!item) {
+        if (stockQueueClosed || stopRequested()) return;
+        await new Promise<void>(resolve => stockQueueWaiters.push(resolve));
+        continue;
+      }
+      try {
+        if (stopRequested()) throw new Error('Scan stopped.');
+        if (runId) {
+          await updateManualSupercoinScanProgress({
+            id: runId,
+            checked,
+            total: watches.length,
+            withBanner,
+            eligible,
+            failed,
+            label: item.watch.label,
+          });
+        }
+        await processStock(item);
+      } catch (error) {
+        stockWorkerError ??= error;
+        stockQueueClosed = true;
+        for (const wake of stockQueueWaiters.splice(0)) wake();
+        return;
+      }
+    }
+  });
+
   try {
-    // Pass 1: probe every active watch for its current SuperCoins offer.
+    // Probe every active watch. Eligible results are queued immediately for stock checks.
     // Keep this phase independent from pincode scans so one slow stock check cannot
     // block eligibility discovery for the remaining catalogue.
     const eligibilityStartedAt = Date.now();
@@ -754,6 +791,14 @@ export async function runManualSupercoinScan(options?: {
         markOutcome(check.productId, 'ok');
         if (check.eligible) {
           eligibleStock.push(pending);
+          stockQueue.push(pending);
+          stockQueueWaiters.shift()?.();
+          console.log(JSON.stringify({
+            event: 'eligible_stock_queued',
+            pid: check.productId,
+            seller: check.seller ?? null,
+            queued: eligibleStock.length,
+          }));
         }
       } catch (error) {
         if (isStopError(error) || stopRequested()) throw new Error('Scan stopped.');
@@ -808,32 +853,20 @@ export async function runManualSupercoinScan(options?: {
       }
     });
 
+    stockQueueClosed = true;
+    for (const wake of stockQueueWaiters.splice(0)) wake();
+    await Promise.all(stockWorkerTasks);
+    if (stockWorkerError) throw stockWorkerError;
+
     console.log(JSON.stringify({
       event: 'eligibility_scan_done',
       checked,
       total: watches.length,
       eligible: eligibleStock.length,
+      stockQueued: eligibleStock.length,
       failed,
       elapsedMs: Date.now() - eligibilityStartedAt,
     }));
-
-    // Pass 2: only currently eligible products need pincode-level stock checks.
-    // Non-eligible watches were still probed and persisted in pass 1.
-    await mapPool(eligibleStock, productWorkers, async item => {
-      if (stopRequested()) throw new Error('Scan stopped.');
-      if (runId) {
-        await updateManualSupercoinScanProgress({
-          id: runId,
-          checked,
-          total: watches.length,
-          withBanner,
-          eligible,
-          failed,
-          label: item.watch.label,
-        });
-      }
-      await processStock(item);
-    });
 
     if (stopRequested()) throw new Error('Scan stopped.');
 
@@ -886,6 +919,9 @@ export async function runManualSupercoinScan(options?: {
     if (options?.closeDb !== false) process.exitCode = 1;
     return { code: 1, outcomes: Object.fromEntries(productOutcomes) };
   } finally {
+    stockQueueClosed = true;
+    for (const wake of stockQueueWaiters.splice(0)) wake();
+    await Promise.all(stockWorkerTasks);
     clearManualSupercoinScanPid();
     if (options?.closeDb !== false) await db.end();
   }
