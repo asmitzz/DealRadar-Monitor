@@ -214,7 +214,12 @@ type PendingStockWork = {
   wasInStock: boolean;
 };
 
-/** Default 1 preserves sequential VM behaviour; raise on Mac for daytime speed. */
+/** Eligibility probes are lightweight PDP reads; keep them independent from stock workers. */
+function eligibilityWorkerCount() {
+  return Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_ELIGIBILITY_WORKERS || '8') || 8));
+}
+
+/** Stock workers spawn Python pincode scans; keep this separately configurable. */
 function productWorkerCount() {
   return Math.max(1, Math.min(8, Number(process.env.MANUAL_SUPERCOIN_PRODUCT_WORKERS || '1') || 1));
 }
@@ -336,6 +341,7 @@ export async function runManualSupercoinScan(options?: {
     });
   }
   const priorEligible = watches.filter(watch => watch.eligible).length;
+  const eligibilityWorkers = eligibilityWorkerCount();
   const productWorkers = productWorkerCount();
   const stockWorkers = Math.max(1, Math.min(16, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
   const stopAfterMatched = manualSupercoinStockStopAfterMatched();
@@ -350,6 +356,7 @@ export async function runManualSupercoinScan(options?: {
     priorEligible,
     priorNonEligible: watches.length - priorEligible,
     order: 'eligible_first',
+    eligibilityWorkers,
     productWorkers,
     stockWorkers,
     stopAfterMatched,
@@ -362,7 +369,7 @@ export async function runManualSupercoinScan(options?: {
   let eligible = 0;
   let failed = 0;
   let stockDone = 0;
-  const deferredStock: PendingStockWork[] = [];
+  const eligibleStock: PendingStockWork[] = [];
 
   const processStock = async (item: PendingStockWork, phase: 'eligible' | 'non_eligible') => {
     const claim = claimFor(item.watch.productId);
@@ -667,10 +674,10 @@ export async function runManualSupercoinScan(options?: {
   };
 
   try {
-    // Pass 1: offer/eligibility checks. Previously-eligible first.
-    // Currently-eligible products get stock immediately; non-eligible stock is deferred.
-    // productWorkers>1 (Mac daytime) runs several products at once; VM keeps default 1.
-    await mapPool(watches, productWorkers, async watch => {
+    // Pass 1: probe every active watch for its current SuperCoins offer.
+    // Keep this phase independent from pincode scans so one slow stock check cannot
+    // block eligibility discovery for the remaining catalogue.
+    await mapPool(watches, eligibilityWorkers, async watch => {
       if (stopRequested()) throw new Error('Scan stopped.');
       const claim = claimFor(watch.productId);
       if (claim) {
@@ -706,6 +713,7 @@ export async function runManualSupercoinScan(options?: {
         // from datacenter IPs even when the product page is fine.
         const pageUrl = manualSupercoinWatchPageUrl(watch);
         if (!pageUrl) throw new Error(`Missing product URL for ${watch.productId}`);
+        const probeStartedAt = Date.now();
         const check = await checkManualSupercoinUrl({
           label: watch.label,
           sourceShortUrl: watch.sourceShortUrl,
@@ -713,6 +721,13 @@ export async function runManualSupercoinScan(options?: {
           fallbackUrl: watch.sourceShortUrl && watch.productUrl ? watch.sourceShortUrl : null,
           cookie,
         });
+        console.log(JSON.stringify({
+          event: 'eligibility_probe',
+          pid: check.productId,
+          eligible: check.eligible,
+          hasBanner: check.hasBanner,
+          elapsedMs: Date.now() - probeStartedAt,
+        }));
         // Read prior price/stock immediately before upsert so concurrent scanners
         // (Mac UI + VM) cannot erase a test/manual price change from the comparison.
         const prior = await db.query<{ price: number | null; previouslyInStock: boolean }>(
@@ -730,17 +745,9 @@ export async function runManualSupercoinScan(options?: {
         if (check.eligible) eligible += 1;
 
         const pending: PendingStockWork = { watch, check, previousPrice, wasInStock };
+        markOutcome(check.productId, 'ok');
         if (check.eligible) {
-          await processStock(pending, 'eligible');
-        } else {
-          deferredStock.push(pending);
-          console.log(JSON.stringify({
-            event: 'stock_deferred',
-            pid: check.productId,
-            hasBanner: check.hasBanner,
-            eligible: false,
-            deferredCount: deferredStock.length,
-          }));
+          eligibleStock.push(pending);
         }
       } catch (error) {
         if (isStopError(error) || stopRequested()) throw new Error('Scan stopped.');
@@ -796,14 +803,17 @@ export async function runManualSupercoinScan(options?: {
     });
 
     console.log(JSON.stringify({
-      event: 'scan_eligible_stock_done',
-      stockDone,
-      deferred: deferredStock.length,
-      eligible,
+      event: 'eligibility_scan_done',
+      checked,
+      total: watches.length,
+      eligible: eligibleStock.length,
+      failed,
+      elapsedMs: undefined,
     }));
 
-    // Pass 2: stock-check non-eligible products after all eligible stock work.
-    await mapPool(deferredStock, productWorkers, async item => {
+    // Pass 2: only currently eligible products need pincode-level stock checks.
+    // Non-eligible watches were still probed and persisted in pass 1.
+    await mapPool(eligibleStock, productWorkers, async item => {
       if (stopRequested()) throw new Error('Scan stopped.');
       if (runId) {
         await updateManualSupercoinScanProgress({
@@ -816,7 +826,7 @@ export async function runManualSupercoinScan(options?: {
           label: item.watch.label,
         });
       }
-      await processStock(item, 'non_eligible');
+      await processStock(item, 'eligible');
     });
 
     if (stopRequested()) throw new Error('Scan stopped.');
