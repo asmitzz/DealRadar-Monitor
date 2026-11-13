@@ -163,7 +163,7 @@ export function detectManualSupercoinPriceChange(
 }
 
 /** Default in-stock reminder cadence (still eligible + stocked, no price change). */
-export const MANUAL_SUPERCOIN_REMINDER_HOURS_DEFAULT = 12;
+export const MANUAL_SUPERCOIN_REMINDER_HOURS_DEFAULT = 2;
 
 export function manualSupercoinReminderIntervalMs(env: NodeJS.ProcessEnv = process.env) {
   const raw = Number(env.MANUAL_SUPERCOIN_REMINDER_HOURS ?? MANUAL_SUPERCOIN_REMINDER_HOURS_DEFAULT);

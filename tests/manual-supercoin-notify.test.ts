@@ -18,15 +18,15 @@ test('detects price increased and decreased', () => {
 
 test('reminds only after the in-stock notify interval', () => {
   const now = Date.parse('2026-11-12T12:00:00.000Z');
-  const twelveHours = manualSupercoinReminderIntervalMs({} as NodeJS.ProcessEnv);
-  assert.equal(twelveHours, 12 * 60 * 60 * 1000);
+  const twoHours = manualSupercoinReminderIntervalMs({} as NodeJS.ProcessEnv);
+  assert.equal(twoHours, 2 * 60 * 60 * 1000);
   assert.equal(shouldRemindManualSupercoinStock({ lastStockNotifiedAt: null, now }), false);
   assert.equal(shouldRemindManualSupercoinStock({
-    lastStockNotifiedAt: new Date(now - twelveHours + 60_000).toISOString(),
+    lastStockNotifiedAt: new Date(now - twoHours + 60_000).toISOString(),
     now,
   }), false);
   assert.equal(shouldRemindManualSupercoinStock({
-    lastStockNotifiedAt: new Date(now - twelveHours).toISOString(),
+    lastStockNotifiedAt: new Date(now - twoHours).toISOString(),
     now,
   }), true);
   assert.equal(manualSupercoinReminderIntervalMs({ MANUAL_SUPERCOIN_REMINDER_HOURS: '6' } as unknown as NodeJS.ProcessEnv), 6 * 60 * 60 * 1000);
