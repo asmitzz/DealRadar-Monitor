@@ -35,6 +35,8 @@ export async function POST(request: Request) {
       && percentage !== null
       && percentage > 50,
     );
+    // Banner Fulfilled-by seller — UI must filter pincode hits to this seller only.
+    const seller = offer.bannerText ? (offer.seller ?? null) : null;
     return NextResponse.json({
       state: eligible ? 'eligible' : 'ineligible',
       label: eligible
@@ -45,6 +47,8 @@ export async function POST(request: Request) {
             ? 'SuperCoins banner present'
             : 'No SuperCoins offer',
       percentage,
+      seller,
+      bannerText: offer.bannerText,
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'SuperCoins check failed';
