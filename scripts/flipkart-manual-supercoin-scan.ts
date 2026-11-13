@@ -393,7 +393,7 @@ export async function runManualSupercoinScan(options?: {
       if (held?.claimToken !== claim.claimToken) {
         await manualSupercoinScanLeaseStore.run(
           { claimToken: claim.claimToken, workerId: claim.workerId },
-          () => processStock(item, phase),
+          () => processStock(item),
         );
         return;
       }
