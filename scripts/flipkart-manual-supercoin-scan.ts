@@ -58,6 +58,8 @@ import {
 import { db } from '../src/lib/db';
 
 const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
+/** Scan-only city subset (Tier A/B + a few Tier C). View locations / pin-refresh keep full 144. */
+const SCAN_CITIES_FILE = path.join(process.cwd(), 'data', 'manual-supercoin-scan-city-pincodes.json');
 
 let stopSignal = false;
 process.on('SIGTERM', () => { stopSignal = true; });
@@ -115,11 +117,13 @@ function runNormalPincodeStock(url: string, output: string, opts?: { stopAfterMa
       return;
     }
     const workers = Math.max(1, Math.min(32, Number(process.env.MANUAL_SUPERCOIN_STOCK_WORKERS || '4') || 4));
+    const citiesFile = (process.env.MANUAL_SUPERCOIN_SCAN_CITIES_FILE || '').trim() || SCAN_CITIES_FILE;
     const args = [
       SCRIPT,
       url,
       '--workers', String(workers),
       '--channel', 'flipkart',
+      '--cities-file', citiesFile,
       '--output', output,
     ];
     const stopAfter = opts?.stopAfterMatched ?? 0;
