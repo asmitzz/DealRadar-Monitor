@@ -827,7 +827,7 @@ export async function runManualSupercoinScan(options?: {
           label: item.watch.label,
         });
       }
-      await processStock(item, 'eligible');
+      await processStock(item);
     });
 
     if (stopRequested()) throw new Error('Scan stopped.');
