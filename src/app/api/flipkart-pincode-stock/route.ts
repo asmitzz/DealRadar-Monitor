@@ -15,31 +15,58 @@ export const maxDuration = 900;
 const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
 const ALL_INDIA_PINS = path.join(process.cwd(), 'data', 'india-all-pincodes.csv');
 
-type Channel = 'flipkart' | 'minutes' | 'both';
+type Channel = 'flipkart' | 'minutes' | 'both' | 'banner';
 
-function buildArgs(url: string, output: string, channel: Channel, deep = false) {
+function buildArgs(
+  url: string,
+  output: string,
+  channel: Channel,
+  deep = false,
+  seller?: string,
+  bannerProbe = false,
+) {
   // Flipkart sellers-only ~15s on the 144-city list; deep scan covers every unique PIN.
+  // Banner probe: page/fetch SuperCoins banner on metro+Tier C pins (~3k), not full 23k.
   // Minutes uses QuickCommerceMap store pin+area list — deep does not change that path.
-  const workers = deep && channel === 'flipkart' ? '16' : '8';
+  const effectiveChannel: Channel = bannerProbe ? 'banner' : channel;
+  // Banner probe is page/fetch-only and slower per pin — run hotter than deep sellers.
+  const workers = bannerProbe && effectiveChannel === 'banner'
+    ? '28'
+    : deep && effectiveChannel === 'flipkart'
+      ? '12'
+      : '8';
   const qcmPlaces = path.join(process.cwd(), 'data', 'flipkart-minutes-qcm-places.json');
-  const args = [SCRIPT, url, '--workers', workers, '--channel', channel, '--output', output];
-  if (deep && channel === 'flipkart') {
+  const args = [SCRIPT, url, '--workers', workers, '--channel', effectiveChannel, '--output', output];
+  if (bannerProbe) {
+    args.push('--banner-probe');
+  } else if (deep && effectiveChannel === 'flipkart') {
     args.push('--file', ALL_INDIA_PINS);
   }
-  if (channel === 'minutes' || channel === 'both') {
+  if (effectiveChannel === 'minutes' || effectiveChannel === 'both') {
     // Minutes across ~766 QCM pins can exceed 6 minutes; stop early with partial hits.
     args.push('--cities-file', qcmPlaces, '--max-seconds', '300');
   }
-  const limitMs = deep && channel === 'flipkart'
+  const sellerName = seller?.trim();
+  if (sellerName && (effectiveChannel === 'flipkart' || effectiveChannel === 'banner')) {
+    args.push('--seller', sellerName);
+  }
+  const limitMs = (deep || bannerProbe) && (effectiveChannel === 'flipkart' || effectiveChannel === 'banner')
     ? 900_000
-    : channel === 'flipkart'
+    : effectiveChannel === 'flipkart'
       ? 20_000
       : 360_000;
   return { args, limitMs };
 }
 
+function parseSeller(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const seller = value.trim();
+  if (!seller || seller.length > 120) return undefined;
+  return seller;
+}
+
 function parseChannel(value: unknown): Channel {
-  if (value === 'flipkart' || value === 'minutes' || value === 'both') return value;
+  if (value === 'flipkart' || value === 'minutes' || value === 'both' || value === 'banner') return value;
   return 'both';
 }
 
@@ -58,6 +85,8 @@ function runCheck(
   signal?: AbortSignal,
   deep = false,
   env?: NodeJS.ProcessEnv,
+  seller?: string,
+  bannerProbe = false,
 ) {
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
@@ -66,7 +95,7 @@ function runCheck(
     }
     // Clear orphaned scanners so this run is not starved by leftovers.
     killAllPincodeStockScripts();
-    const { args, limitMs } = buildArgs(url, output, channel, deep);
+    const { args, limitMs } = buildArgs(url, output, channel, deep, seller, bannerProbe);
     const child = spawn('python3', args, { cwd: process.cwd(), env: env ?? process.env });
     let stderr = '';
     let settled = false;
@@ -87,9 +116,13 @@ function runCheck(
 
     const timer = setTimeout(() => {
       killChild(child);
-      finish(new Error(channel === 'flipkart'
-        ? (deep ? 'Deep Flipkart scan took too long. Try again.' : 'Flipkart check took too long. Try again.')
-        : 'The pincode check took too long. Try again.'));
+      finish(new Error(
+        bannerProbe
+          ? 'Banner probe took too long. Partial results may still be available — try again.'
+          : channel === 'flipkart'
+            ? (deep ? 'Deep Flipkart scan took too long. Try again.' : 'Flipkart check took too long. Try again.')
+            : 'The pincode check took too long. Try again.',
+      ));
     }, limitMs);
 
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -122,9 +155,11 @@ function streamCheck(
   signal?: AbortSignal,
   deep = false,
   env?: NodeJS.ProcessEnv,
+  seller?: string,
+  bannerProbe = false,
 ) {
   killAllPincodeStockScripts();
-  const { args, limitMs } = buildArgs(url, output, channel, deep);
+  const { args, limitMs } = buildArgs(url, output, channel, deep, seller, bannerProbe);
   const encoder = new TextEncoder();
   let stderr = '';
   let closed = false;
@@ -253,9 +288,23 @@ function streamCheck(
 }
 
 export async function POST(request: Request) {
-  let body: { url?: unknown; channel?: unknown; stream?: unknown; deep?: unknown };
+  let body: {
+    url?: unknown;
+    channel?: unknown;
+    stream?: unknown;
+    deep?: unknown;
+    seller?: unknown;
+    bannerProbe?: unknown;
+  };
   try {
-    body = await request.json() as { url?: unknown; channel?: unknown; stream?: unknown; deep?: unknown };
+    body = await request.json() as {
+      url?: unknown;
+      channel?: unknown;
+      stream?: unknown;
+      deep?: unknown;
+      seller?: unknown;
+      bannerProbe?: unknown;
+    };
   } catch {
     return NextResponse.json({ error: 'Paste a Flipkart product URL.' }, { status: 400 });
   }
@@ -263,20 +312,22 @@ export async function POST(request: Request) {
   if (!rawUrl || rawUrl.length > 2000) return NextResponse.json({ error: 'Paste a Flipkart product URL.' }, { status: 400 });
   const url = normalizePincodeStockProductUrl(rawUrl);
   if (!url) return NextResponse.json({ error: 'Paste a Flipkart product URL.' }, { status: 400 });
-  const channel = parseChannel(body.channel);
-  const deep = body.deep === true && channel === 'flipkart';
-  const wantStream = body.stream === true || channel === 'minutes' || deep;
+  const bannerProbe = body.bannerProbe === true;
+  const channel = bannerProbe ? 'banner' : parseChannel(body.channel);
+  const deep = body.deep === true && channel === 'flipkart' && !bannerProbe;
+  const seller = parseSeller(body.seller);
+  const wantStream = body.stream === true || channel === 'minutes' || deep || bannerProbe;
 
   const directory = await mkdtemp(path.join(os.tmpdir(), 'fk-pin-'));
   const output = path.join(directory, 'report.json');
   const env = await pythonEnv();
 
   if (wantStream) {
-    return streamCheck(url, output, channel, request.signal, deep, env);
+    return streamCheck(url, output, channel, request.signal, deep, env, seller, bannerProbe);
   }
 
   try {
-    await runCheck(url, output, channel, request.signal, deep, env);
+    await runCheck(url, output, channel, request.signal, deep, env, seller, bannerProbe);
     const report = JSON.parse(await readFile(output, 'utf8')) as unknown;
     return NextResponse.json(report, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {

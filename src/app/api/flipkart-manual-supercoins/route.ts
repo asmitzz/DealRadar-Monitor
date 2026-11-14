@@ -39,6 +39,7 @@ import {
   isManualSupercoinScanCoolingDown,
   latestManualSupercoinScanRun,
   listManualSupercoinWatches,
+  listManualSupercoinWatchesPage,
   manualSupercoinNextRunAt,
   resetManualSupercoinNotifyState,
   setManualSupercoinAffiliateProvider,
@@ -100,31 +101,43 @@ async function stopScan() {
   }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
-export async function GET() {
+let lastFailStaleAt = 0;
+const FAIL_STALE_MIN_INTERVAL_MS = 60_000;
+
+async function maybeFailStaleScanRuns() {
+  const now = Date.now();
+  if (now - lastFailStaleAt < FAIL_STALE_MIN_INTERVAL_MS) return;
+  lastFailStaleAt = now;
+  await failStaleManualSupercoinScanRuns();
+}
+
+export async function GET(request: Request) {
   try {
-    await failStaleManualSupercoinScanRuns();
-    const [items, latestScan, scanning, affiliateProvider] = await Promise.all([
-      listManualSupercoinWatches({ activeOnly: true }),
-      latestManualSupercoinScanRun(),
-      hasRunningManualSupercoinScan(),
-      getManualSupercoinAffiliateProvider(),
-    ]);
-    const processRunning = (await listManualSupercoinScanPids()).length > 0;
-    const withBanner = items.filter(item => item.hasBanner);
-    const eligible = items.filter(item => item.eligible);
-    const inStock = withBanner.filter(item => item.inStock === true).length;
+    // Panel polls every few seconds; do not pile UPDATEs + duplicate run lookups on Neon.
+    void maybeFailStaleScanRuns().catch(() => undefined);
     const queueMode = refreshManualSupercoinQueueModeFromEnvFile();
-    const queueCounts = queueMode
-      ? await manualSupercoinQueueCatalogueCounts().catch(() => null)
-      : null;
-    const queueActive = queueMode
-      ? await manualSupercoinQueueActiveScans().catch(() => [])
-      : [];
-    const workers = queueMode
-      ? await manualSupercoinQueueWorkerSplit().catch(() => null)
-      : null;
+    const url = new URL(request.url);
+    const page = Number(url.searchParams.get('page') || '1');
+    const pageSize = Number(url.searchParams.get('pageSize') || '50');
+    const stock = url.searchParams.get('stock');
+
+    const [panelPage, latestScan, affiliateProvider, queueCounts, queueActive, workers, classicRunning] = await Promise.all([
+      listManualSupercoinWatchesPage({ page, pageSize, stock }),
+      latestManualSupercoinScanRun(),
+      getManualSupercoinAffiliateProvider(),
+      queueMode ? manualSupercoinQueueCatalogueCounts().catch(() => null) : Promise.resolve(null),
+      queueMode ? manualSupercoinQueueActiveScans().catch(() => []) : Promise.resolve([] as Awaited<ReturnType<typeof manualSupercoinQueueActiveScans>>),
+      queueMode ? manualSupercoinQueueWorkerSplit().catch(() => null) : Promise.resolve(null),
+      // Classic (non-queue) only — hasRunning also runs failStale+latest again; skip in queue mode.
+      queueMode
+        ? Promise.resolve(false)
+        : Promise.all([hasRunningManualSupercoinScan(), listManualSupercoinScanPids()]).then(
+          ([scanning, pids]) => scanning || pids.length > 0,
+        ),
+    ]);
+
     const queueView = queueCounts ? manualSupercoinQueueCatalogueView(queueCounts) : null;
-    const running = queueView ? queueView.running : (scanning || processRunning);
+    const running = queueView ? queueView.running : classicRunning;
     const stopped = manualSupercoinStopRequested();
     // Stop clears the cooldown so the UI does not keep showing "Next scan".
     const nextRunAt = running || stopped ? null : manualSupercoinNextRunAt(queueView ? {
@@ -142,7 +155,7 @@ export async function GET() {
     } : latestScan);
     const waiting = Boolean(nextRunAt && Date.now() < Date.parse(nextRunAt));
     const checked = queueView?.checked ?? latestScan?.productsChecked ?? 0;
-    const total = queueView?.total || latestScan?.productsTotal || items.length;
+    const total = queueView?.total || latestScan?.productsTotal || panelPage.coverage.withBanner;
     const progressLabel = queueView?.label ?? latestScan?.progressLabel ?? null;
     const failed = queueView?.failed ?? latestScan?.productsFailed ?? 0;
     return NextResponse.json({
@@ -162,10 +175,18 @@ export async function GET() {
       },
       workers,
       coverage: {
-        total: items.length,
-        withBanner: withBanner.length,
-        eligible: eligible.length,
-        inStock,
+        total: panelPage.coverage.total,
+        withBanner: panelPage.coverage.withBanner,
+        eligible: panelPage.coverage.eligible,
+        inStock: panelPage.coverage.inStock,
+        outOfStock: panelPage.coverage.outOfStock,
+      },
+      pagination: {
+        page: panelPage.page,
+        pageSize: panelPage.pageSize,
+        total: panelPage.total,
+        totalPages: panelPage.totalPages,
+        stock: panelPage.stock,
       },
       affiliateProvider,
       latestScan: queueView ? {
@@ -180,8 +201,7 @@ export async function GET() {
         progressLabel: queueView.label,
         errorMessage: null,
       } : latestScan,
-      items: withBanner,
-      allActive: items,
+      items: panelPage.items,
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return errorResponse(error);

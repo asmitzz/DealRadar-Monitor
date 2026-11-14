@@ -10,7 +10,9 @@ import path from 'node:path';
 import { manualSupercoinStopRequested } from '../src/lib/manual-supercoin-scan-process';
 import {
   manualSupercoinQueueDuties,
+  manualSupercoinWorkerId,
   refreshManualSupercoinQueueModeFromEnvFile,
+  releaseManualSupercoinWorkerLeases,
 } from '../src/lib/manual-supercoin-scan-queue';
 
 const rawInterval = Number(process.env.MANUAL_SUPERCOIN_SCAN_INTERVAL_MS ?? '3000');
@@ -18,6 +20,11 @@ const rawInterval = Number(process.env.MANUAL_SUPERCOIN_SCAN_INTERVAL_MS ?? '300
 const INTERVAL_MS = Number.isFinite(rawInterval) && rawInterval >= 0
   ? Math.floor(rawInterval)
   : 3_000;
+/** When INTERVAL=0 and claim is empty, still back off so we do not busy-spin Neon. */
+const IDLE_CLAIM_BACKOFF_MS = Math.max(
+  1_000,
+  Number(process.env.MANUAL_SUPERCOIN_QUEUE_IDLE_MS || '1500') || 1_500,
+);
 const SENDER_INTERVAL_MS = Math.max(
   1_000,
   Number(process.env.MANUAL_SUPERCOIN_OUTBOX_INTERVAL_MS || '2000') || 2_000,
@@ -76,6 +83,7 @@ async function runQueueCycle() {
     : null;
 
   let code = 0;
+  let claimed = 0;
   try {
     if (duties.enqueue && !stopping) {
       const { runManualSupercoinQueueScheduler } = await import('./manual-supercoin-queue-scheduler');
@@ -83,9 +91,10 @@ async function runQueueCycle() {
     }
     if (duties.scan && !stopping) {
       const { runManualSupercoinQueueWorker } = await import('./manual-supercoin-queue-worker');
-      await runManualSupercoinQueueWorker({
+      const result = await runManualSupercoinQueueWorker({
         shouldStop: () => stopping || manualSupercoinStopRequested(),
       });
+      claimed = result.claimed ?? 0;
     }
   } catch (error) {
     code = 1;
@@ -97,7 +106,7 @@ async function runQueueCycle() {
     senderStop = true;
     if (sender) await sender;
   }
-  return code;
+  return { code, claimed };
 }
 
 async function main() {
@@ -105,10 +114,22 @@ async function main() {
   console.log(JSON.stringify({
     event: 'manual_supercoin_scan_loop_started',
     intervalMs: INTERVAL_MS,
+    idleClaimBackoffMs: IDLE_CLAIM_BACKOFF_MS,
     pid: process.pid,
     queueMode,
     ...(queueMode ? manualSupercoinQueueDuties() : {}),
   }));
+
+  if (queueMode) {
+    const workerId = manualSupercoinWorkerId();
+    const released = await releaseManualSupercoinWorkerLeases(workerId).catch(() => 0);
+    console.log(JSON.stringify({
+      event: 'queue_worker_leases_released',
+      workerId,
+      released,
+      reason: 'loop_start',
+    }));
+  }
 
   while (!stopping) {
     queueMode = refreshManualSupercoinQueueModeFromEnvFile();
@@ -118,7 +139,7 @@ async function main() {
         reason: 'panel_stop',
         at: new Date().toISOString(),
       }));
-      await sleep(INTERVAL_MS);
+      await sleep(Math.max(INTERVAL_MS, IDLE_CLAIM_BACKOFF_MS));
       continue;
     }
     const started = Date.now();
@@ -127,18 +148,31 @@ async function main() {
       at: new Date().toISOString(),
       queueMode,
     }));
-    const code = queueMode ? await runQueueCycle() : await runClassicScan();
+    let code = 0;
+    let claimed = 0;
+    if (queueMode) {
+      const cycle = await runQueueCycle();
+      code = cycle.code;
+      claimed = cycle.claimed;
+    } else {
+      code = await runClassicScan();
+    }
     const durationMs = Date.now() - started;
     console.log(JSON.stringify({
       event: 'loop_scan_end',
       code,
+      claimed,
       durationMs,
       at: new Date().toISOString(),
       queueMode,
     }));
     if (stopping) break;
-    console.log(JSON.stringify({ event: 'loop_sleep', sleepMs: INTERVAL_MS }));
-    await sleep(INTERVAL_MS);
+    // INTERVAL=0 is fine between productive waves; empty claim must not hammer Neon.
+    const sleepMs = queueMode && claimed === 0
+      ? Math.max(INTERVAL_MS, IDLE_CLAIM_BACKOFF_MS)
+      : INTERVAL_MS;
+    console.log(JSON.stringify({ event: 'loop_sleep', sleepMs, claimed }));
+    await sleep(sleepMs);
   }
 
   console.log(JSON.stringify({ event: 'manual_supercoin_scan_loop_stopped' }));

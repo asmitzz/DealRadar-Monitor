@@ -13,9 +13,18 @@ export function vmLogFile(source: VmLogSource) {
   return LOG_FILES[source];
 }
 
+function expandHome(value: string) {
+  if (value === '~') return homedir();
+  if (value.startsWith('~/')) return path.join(homedir(), value.slice(2));
+  return value;
+}
+
 export function vmSshConfig() {
-  const host = (process.env.VM_HOST || 'ubuntu@130.210.111.99').trim();
-  const key = (process.env.SSH_KEY || path.join(homedir(), '.ssh', 'id_ed25519')).trim();
+  // Default = current Mumbai E3.Flex (old Micro 130.210.111.99 is gone).
+  const host = (process.env.VM_HOST || 'ubuntu@130.210.34.20').trim();
+  const key = expandHome(
+    (process.env.SSH_KEY || path.join(homedir(), '.ssh', 'id_ed25519')).trim(),
+  );
   return { host, key };
 }
 

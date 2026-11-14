@@ -61,7 +61,10 @@ export function manualSupercoinQueueModeFromEnvText(text: string) {
   const match = text.match(/^MANUAL_SUPERCOIN_QUEUE_MODE=(.*)$/m);
   if (!match) return false;
   const value = match[1].trim().replace(/^['"]|['"]$/g, '');
-  return manualSupercoinQueueModeEnabled({ MANUAL_SUPERCOIN_QUEUE_MODE: value } as NodeJS.ProcessEnv);
+  // Partial env object is fine — only QUEUE_MODE is read.
+  return manualSupercoinQueueModeEnabled(
+    { MANUAL_SUPERCOIN_QUEUE_MODE: value } as unknown as NodeJS.ProcessEnv,
+  );
 }
 
 /**
@@ -423,6 +426,28 @@ export async function enqueueDueManualSupercoinScanJobs(input?: {
     deadRequeueSeconds: cooldownSeconds,
     workerId: input?.workerId ?? null,
   };
+}
+
+/**
+ * After a crash/restart the old process is gone but leases stay `leased` until
+ * expiry (default 180s). Drop this worker's open leases back to `queued` so the
+ * new process can claim immediately instead of empty-spinning.
+ */
+export async function releaseManualSupercoinWorkerLeases(workerId: ManualSupercoinWorkerId) {
+  const result = await db.query<{ id: number }>(
+    `UPDATE manual_supercoin_scan_jobs
+     SET status = 'queued',
+         leased_by = NULL,
+         lease_expires_at = NULL,
+         claim_token = NULL,
+         last_error = COALESCE(last_error, 'worker_restart'),
+         updated_at = now()
+     WHERE status = 'leased'
+       AND leased_by = $1
+     RETURNING id`,
+    [workerId],
+  );
+  return result.rows.length;
 }
 
 /** Atomic claim of queued or expired leases. Commit before Flipkart I/O. */

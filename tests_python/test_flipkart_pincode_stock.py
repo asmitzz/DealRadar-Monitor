@@ -198,6 +198,56 @@ class FlipkartPincodeStockTests(unittest.TestCase):
         self.assertTrue(checker.has_supercoin_banner(html))
         self.assertFalse(checker.has_supercoin_banner("Fulfilled by Wizrob Fashion"))
 
+    def test_interpret_banner_page_marks_supercoin_hits(self):
+        hit = checker.interpret_banner_page(
+            {
+                "RESPONSE": {
+                    "pageData": {
+                        "title": "Sample Watch Title Here",
+                        "sellerName": "Wizrob Fashion",
+                        "finalPrice": {"value": 1999},
+                        "note": "9102 SuperCoins cashback on this product",
+                    }
+                }
+            },
+            "110001",
+            "Delhi",
+        )
+        miss = checker.interpret_banner_page({"RESPONSE": {"ok": True}}, "560001", "Bengaluru")
+        self.assertEqual(hit["status"], "deliverable")
+        self.assertTrue(hit["hasBanner"])
+        self.assertEqual(hit["channel"], "banner")
+        self.assertEqual(hit["coinAmount"], 9102)
+        self.assertEqual(hit["seller"], "Wizrob Fashion")
+        self.assertEqual(miss["status"], "not_deliverable")
+        self.assertEqual(miss["reasons"], ["NO_SUPERCOIN_BANNER"])
+
+    def test_banner_probe_pins_cover_metro_and_tier_c_only(self):
+        rows = checker.expand_banner_probe_pins()
+        pins = {pin for pin, _place in rows}
+        places = {place for _pin, place in rows}
+        self.assertGreaterEqual(len(pins), 2500)
+        self.assertLess(len(pins), 8000)
+        for place in (
+            "Delhi", "Mumbai", "Bengaluru",
+            "Warangal", "Vijayawada", "Ujjain", "Vapi", "Ambala", "Gandhinagar",
+            "Kalyan", "Jamshedpur", "Jamnagar", "Tirupati", "Howrah", "Cuttack",
+            "Hubballi", "Puducherry",
+            "Raipur", "Bilaspur", "Bhawanipatna", "Sambalpur",
+        ):
+            self.assertIn(place, places)
+        for place in ("Leh", "Port Blair", "Agartala", "Kohima", "Shimla"):
+            self.assertNotIn(place, places)
+        self.assertIn("110001", pins)
+        self.assertIn("560001", pins)
+        # Committed CSV should match the expand helper.
+        csv_pins = {
+            line.split(",", 1)[0]
+            for line in checker.DEFAULT_BANNER_PROBE_PINS.read_text(encoding="utf-8").splitlines()[1:]
+            if line.strip()
+        }
+        self.assertEqual(pins, csv_pins)
+
     def test_flipkart_channel_filters_pins_to_page_seller(self):
         wizrob = checker.interpret_sellers_payload(sellers_payload(True), "751001", "Bhubaneswar")
         other = dict(wizrob)
@@ -624,6 +674,192 @@ class FlipkartPincodeStockTests(unittest.TestCase):
         hit = report["deliverable"][0]
         self.assertTrue(hit["mapsUrl"])
         self.assertIn("google.com/maps", hit["mapsUrl"])
+
+    def test_jittered_delay_never_shorter_than_base(self):
+        self.assertEqual(checker.jittered_delay(5.0, 0.0), 5.0)
+        rng = __import__("random").Random(0)
+        delayed = checker.jittered_delay(5.0, 2.0, rng)
+        self.assertGreaterEqual(delayed, 5.0)
+        self.assertLessEqual(delayed, 7.0)
+
+    def test_rate_jitter_max_env(self):
+        import os
+        prev = os.environ.get("FLIPKART_429_JITTER_MAX")
+        try:
+            os.environ["FLIPKART_429_JITTER_MAX"] = "0"
+            self.assertEqual(checker.rate_jitter_max(), 0.0)
+            os.environ["FLIPKART_429_JITTER_MAX"] = "3.5"
+            self.assertEqual(checker.rate_jitter_max(), 3.5)
+            os.environ["FLIPKART_429_JITTER_MAX"] = "nope"
+            self.assertEqual(checker.rate_jitter_max(), 2.0)
+        finally:
+            if prev is None:
+                os.environ.pop("FLIPKART_429_JITTER_MAX", None)
+            else:
+                os.environ["FLIPKART_429_JITTER_MAX"] = prev
+
+    def test_parse_dc_change_from_response_id(self):
+        body = json.dumps({
+            "ERROR_CODE": 2000,
+            "ERROR_MESSAGE": "DC Change",
+            "RESPONSE": {"id": "2"},
+        })
+        self.assertEqual(checker.parse_dc_change(406, body), "2")
+
+    def test_parse_dc_change_falls_back_to_meta_dc_info(self):
+        body = json.dumps({
+            "ERROR_CODE": "2000",
+            "META_INFO": {"dcInfo": {"id": "5"}},
+        })
+        self.assertEqual(checker.parse_dc_change(406, body), "5")
+
+    def test_parse_dc_change_ignores_other_status(self):
+        body = json.dumps({"ERROR_CODE": 2000, "RESPONSE": {"id": "2"}})
+        self.assertIsNone(checker.parse_dc_change(400, body))
+        self.assertIsNone(checker.parse_dc_change(406, '{"ERROR_CODE":999}'))
+
+    def test_rome_url_for_dc(self):
+        url = "https://www.flipkart.com/api/3/page/dynamic/product-sellers?pid=ABC"
+        out = checker.rome_url_for_dc(url, "2")
+        self.assertEqual(out, "https://2.rome.api.flipkart.com/api/3/page/dynamic/product-sellers?pid=ABC")
+
+    def test_dc_routable_skips_location_update(self):
+        self.assertFalse(checker._dc_routable(checker.LOCATION_UPDATE_URL))
+        self.assertTrue(
+            checker._dc_routable("https://www.flipkart.com/api/3/page/dynamic/product-sellers")
+        )
+
+    def test_pin_hit_stats_decay_and_order(self):
+        now = 1_700_000_000.0
+        stats: dict = {}
+        checker.record_pin_hit(stats, "560001", "PID1", now=now - 86400)
+        checker.record_pin_hit(stats, "110001", "PID1", now=now)
+        places = [
+            {"pincode": "400001", "place": "Mumbai"},
+            {"pincode": "560001", "place": "Bengaluru"},
+            {"pincode": "110001", "place": "Delhi"},
+        ]
+        ordered = checker.prioritize_by_pin_stats(places, stats, now=now)
+        self.assertEqual([p["pincode"] for p in ordered], ["110001", "560001", "400001"])
+        self.assertGreater(
+            checker.pin_hit_score(stats, "110001", now=now),
+            checker.pin_hit_score(stats, "560001", now=now),
+        )
+
+    def test_pin_stats_path_can_disable(self):
+        import os
+        prev = os.environ.get("FLIPKART_PIN_STATS")
+        try:
+            os.environ["FLIPKART_PIN_STATS"] = "0"
+            self.assertIsNone(checker.pin_stats_path())
+            os.environ["FLIPKART_PIN_STATS"] = "off"
+            self.assertIsNone(checker.pin_stats_path())
+        finally:
+            if prev is None:
+                os.environ.pop("FLIPKART_PIN_STATS", None)
+            else:
+                os.environ["FLIPKART_PIN_STATS"] = prev
+
+    def test_save_and_load_pin_stats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "flipkart-pin-hits.json"
+            data = {"110001": {"score": 2.0, "hits": 2, "lastHitTs": 1.0}}
+            checker.save_pin_stats(data, path)
+            loaded = checker.load_pin_stats(path)
+            self.assertEqual(loaded["110001"]["hits"], 2)
+
+    def test_load_pin_stats_bad_json_returns_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "flipkart-pin-hits.json"
+            path.write_text("{not-json", encoding="utf-8")
+            self.assertEqual(checker.load_pin_stats(path), {})
+
+    def test_append_pin_hit_events_merges_onto_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "flipkart-pin-hits.json"
+            checker.save_pin_stats(
+                {"110001": {"score": 1.0, "hits": 1, "lastHitTs": 1_700_000_000.0}},
+                path,
+            )
+            checker.append_pin_hit_events([("560001", "PID1"), ("110001", "PID1")], path)
+            loaded = checker.load_pin_stats(path)
+            self.assertEqual(loaded["560001"]["hits"], 1)
+            self.assertEqual(loaded["110001"]["hits"], 2)
+
+    def test_should_record_pin_hit_flipkart_only(self):
+        self.assertTrue(
+            checker.should_record_pin_hit(
+                stats_enabled=True,
+                page_seller="HSAtlastradeFashion",
+                channel="flipkart",
+                status="deliverable",
+                pincode="110001",
+            )
+        )
+        self.assertFalse(
+            checker.should_record_pin_hit(
+                stats_enabled=True,
+                page_seller="HSAtlastradeFashion",
+                channel="minutes",
+                status="deliverable",
+                pincode="110001",
+            )
+        )
+        self.assertFalse(
+            checker.should_record_pin_hit(
+                stats_enabled=True,
+                page_seller="HSAtlastradeFashion",
+                channel="flipkart",
+                status="not_deliverable",
+                pincode="110001",
+            )
+        )
+
+    def test_rate_gate_trip_keeps_exact_delay(self):
+        import asyncio
+
+        async def run() -> float:
+            gate = checker.RateGate(jitter_max=2.0)
+            before = __import__("time").monotonic()
+            await gate.trip(1.0, 0)
+            return gate._pause_until - before
+
+        delay = asyncio.run(run())
+        self.assertGreaterEqual(delay, 0.99)
+        self.assertLessEqual(delay, 1.05)
+
+    def test_max_dc_hops_constant(self):
+        self.assertGreaterEqual(checker.MAX_DC_HOPS, 2)
+
+    def test_attach_city_centroids_geo_bias_only(self):
+        places = checker.attach_city_centroids([
+            {"pincode": "110001", "place": "Delhi"},
+            {"pincode": "999999", "place": "UnknownNowhereCityXYZ"},
+        ])
+        delhi = places[0]
+        self.assertIsNotNone(delhi.get("latitude"))
+        self.assertIsNotNone(delhi.get("longitude"))
+        self.assertIsNone(delhi.get("mapsUrl"))
+        self.assertEqual(delhi.get("coordSource"), "city-centroid")
+        unknown = places[1]
+        self.assertIsNone(unknown.get("latitude"))
+
+    def test_enrich_row_from_place_uses_pincode_maps(self):
+        place = {"pincode": "202390", "place": "Bulandshahr", "latitude": 28.4, "longitude": 77.8, "coordSource": "city-centroid"}
+        row = checker.enrich_row_from_place(
+            {"pincode": "202390", "place": "Bulandshahr", "status": "deliverable", "seller": "HS"},
+            place,
+        )
+        self.assertNotIn("latitude", row)
+        self.assertNotIn("longitude", row)
+        self.assertEqual(row["coordSource"], "pincode")
+        self.assertIn("202390", row["mapsUrl"])
+        self.assertIn("maps/search", row["mapsUrl"])
+
+    def test_maps_url_for_pincode(self):
+        url = checker.maps_url_for_pincode("245208", "Ghaziabad")
+        self.assertTrue(url.startswith("https://www.google.com/maps/search/?api=1&query="))
+        self.assertIn("245208", url)
 
 
 if __name__ == "__main__":

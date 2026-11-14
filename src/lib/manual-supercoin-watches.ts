@@ -143,6 +143,54 @@ const columns = `product_id AS "productId",
   active,
   scan_notify AS "scanNotify"`;
 
+/** Slim panel SELECT — pin *count* only; no stock_pins / notify / affiliate error blobs. */
+const panelColumns = `product_id AS "productId",
+  label,
+  source_short_url AS "sourceShortUrl",
+  product_url AS "productUrl",
+  title,
+  brand,
+  image_url AS "imageUrl",
+  price::float,
+  coin_amount AS "coinAmount",
+  supercoin_percentage::float AS "supercoinPercentage",
+  banner_text AS "bannerText",
+  has_banner AS "hasBanner",
+  eligible,
+  in_stock AS "inStock",
+  stock_deliverable_count AS "stockDeliverableCount",
+  stock_checked AS "stockChecked",
+  stock_checked_at AS "stockCheckedAt",
+  stock_error AS "stockError",
+  last_checked_at AS "lastCheckedAt",
+  affiliate_url AS "affiliateUrl",
+  affiliate_status AS "affiliateStatus",
+  earnly_affiliate_url AS "earnlyAffiliateUrl",
+  earnly_affiliate_status AS "earnlyAffiliateStatus",
+  scan_notify AS "scanNotify"`;
+
+export const MANUAL_SUPERCOIN_PANEL_PAGE_SIZE = 50;
+
+export type ManualSupercoinStockFilter = 'in-stock' | 'out-of-stock' | 'all';
+
+export type ManualSupercoinPanelCoverage = {
+  total: number;
+  withBanner: number;
+  eligible: number;
+  inStock: number;
+  outOfStock: number;
+};
+
+export type ManualSupercoinPanelPage = {
+  items: ManualSupercoinWatch[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  stock: ManualSupercoinStockFilter;
+  coverage: ManualSupercoinPanelCoverage;
+};
+
 export function extractFlipkartProductUrl(text: string | null | undefined) {
   if (!text) return null;
   try {
@@ -377,18 +425,134 @@ export async function checkManualSupercoinUrl(input: {
   };
 }
 
-export async function listManualSupercoinWatches(options?: { activeOnly?: boolean; bannerOnly?: boolean }) {
+export async function listManualSupercoinWatches(options?: {
+  activeOnly?: boolean;
+  bannerOnly?: boolean;
+  /** When false, skip heavy stock_pins payloads (panel polling). Default true. */
+  includeStockPins?: boolean;
+}) {
   const clauses: string[] = [];
   if (options?.activeOnly !== false) clauses.push('active = true');
   if (options?.bannerOnly) clauses.push('has_banner = true');
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const select = options?.includeStockPins === false ? panelColumns : columns;
   const result = await db.query<ManualSupercoinWatch>(
-    `SELECT ${columns}
+    `SELECT ${select}
      FROM flipkart_manual_supercoin_watches
      ${where}
      ORDER BY eligible DESC, has_banner DESC, supercoin_percentage DESC NULLS LAST, updated_at DESC`,
   );
   return result.rows;
+}
+
+function normalizePanelStockFilter(stock?: string | null): ManualSupercoinStockFilter {
+  if (stock === 'out-of-stock' || stock === 'all') return stock;
+  return 'in-stock';
+}
+
+function panelStockClause(stock: ManualSupercoinStockFilter): string {
+  if (stock === 'in-stock') return 'AND in_stock IS TRUE';
+  if (stock === 'out-of-stock') return 'AND in_stock IS FALSE';
+  return '';
+}
+
+/** Cheap aggregates for summary cards + stock tabs (no row payloads). */
+export async function getManualSupercoinPanelCoverage(): Promise<ManualSupercoinPanelCoverage> {
+  const result = await db.query<{
+    total: string;
+    withBanner: string;
+    eligible: string;
+    inStock: string;
+    outOfStock: string;
+  }>(
+    `SELECT
+       count(*)::text AS total,
+       count(*) FILTER (WHERE has_banner)::text AS "withBanner",
+       count(*) FILTER (WHERE has_banner AND eligible)::text AS eligible,
+       count(*) FILTER (WHERE has_banner AND in_stock IS TRUE)::text AS "inStock",
+       count(*) FILTER (WHERE has_banner AND in_stock IS FALSE)::text AS "outOfStock"
+     FROM flipkart_manual_supercoin_watches
+     WHERE active = true`,
+  );
+  const row = result.rows[0];
+  return {
+    total: Number(row?.total ?? 0),
+    withBanner: Number(row?.withBanner ?? 0),
+    eligible: Number(row?.eligible ?? 0),
+    inStock: Number(row?.inStock ?? 0),
+    outOfStock: Number(row?.outOfStock ?? 0),
+  };
+}
+
+type PanelRow = ManualSupercoinWatch & { _filteredTotal?: number };
+
+async function queryManualSupercoinPanelRows(input: {
+  stockSql: string;
+  pageSize: number;
+  offset: number;
+}) {
+  return db.query<PanelRow>(
+    `SELECT ${panelColumns},
+            count(*) OVER()::int AS "_filteredTotal"
+     FROM flipkart_manual_supercoin_watches
+     WHERE active = true
+       AND has_banner = true
+       ${input.stockSql}
+     ORDER BY eligible DESC,
+              supercoin_percentage DESC NULLS LAST,
+              updated_at DESC,
+              product_id ASC
+     LIMIT $1 OFFSET $2`,
+    [input.pageSize, input.offset],
+  );
+}
+
+/** Panel catalogue page — 50 banner watches, stock filter, no stock_pins. */
+export async function listManualSupercoinWatchesPage(options?: {
+  page?: number;
+  pageSize?: number;
+  stock?: string | null;
+}): Promise<ManualSupercoinPanelPage> {
+  const pageSize = Math.min(100, Math.max(1, Math.floor(options?.pageSize ?? MANUAL_SUPERCOIN_PANEL_PAGE_SIZE)));
+  const stock = normalizePanelStockFilter(options?.stock);
+  const stockSql = panelStockClause(stock);
+  let page = Math.max(1, Math.floor(options?.page ?? 1));
+
+  const [coverage, first] = await Promise.all([
+    getManualSupercoinPanelCoverage(),
+    queryManualSupercoinPanelRows({ stockSql, pageSize, offset: (page - 1) * pageSize }),
+  ]);
+
+  let rows = first.rows;
+  let filteredTotal = rows[0]?._filteredTotal;
+  if (filteredTotal == null) {
+    filteredTotal = stock === 'in-stock'
+      ? coverage.inStock
+      : stock === 'out-of-stock'
+        ? coverage.outOfStock
+        : coverage.withBanner;
+  }
+  const totalPages = Math.max(1, Math.ceil(filteredTotal / pageSize) || 1);
+  if (page > totalPages) {
+    page = totalPages;
+    const retry = await queryManualSupercoinPanelRows({
+      stockSql,
+      pageSize,
+      offset: (page - 1) * pageSize,
+    });
+    rows = retry.rows;
+    filteredTotal = rows[0]?._filteredTotal ?? filteredTotal;
+  }
+
+  return {
+    items: rows.map(({ _filteredTotal: _t, ...item }) => item),
+    page,
+    pageSize,
+    total: filteredTotal,
+    totalPages,
+    stock,
+    coverage,
+  };
 }
 
 export async function getManualSupercoinWatch(productId: string) {
@@ -755,6 +919,42 @@ export async function updateManualSupercoinStock(input: {
       input.previouslyInStock ?? null,
       Boolean(input.markNotified),
       input.pinsPartial ?? null,
+      ...(lease.token ? [lease.token, lease.workerId] : []),
+    ],
+  );
+  assertScanLeaseWrite(input.productId, result.rowCount);
+}
+
+/**
+ * View locations only — write the pin list (and partial flag). Does not touch
+ * in_stock / previously_in_stock / seller / stock_checked / notify timestamps.
+ */
+export async function updateManualSupercoinStockPinsOnly(input: {
+  productId: string;
+  pins: Array<{
+    pincode: string;
+    place: string;
+    seller: string | null;
+    price: number | null;
+    delivery: string | null;
+  }>;
+  pinsPartial?: boolean;
+}) {
+  const lease = scanLeaseBind();
+  const guard = lease.token
+    ? `AND ${manualSupercoinScanLeaseGuardSql('$4', '$5')}`
+    : '';
+  const result = await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET stock_pins = $2::jsonb,
+         stock_pins_partial = COALESCE($3, false),
+         updated_at = now()
+     WHERE product_id = $1
+       ${guard}`,
+    [
+      input.productId,
+      JSON.stringify(input.pins),
+      input.pinsPartial ?? false,
       ...(lease.token ? [lease.token, lease.workerId] : []),
     ],
   );

@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowUpRight, Bell, BellOff, CheckCircle2, Coins, Copy, Laptop, MessageCircle, Plus, RefreshCw, RotateCcw, Send, Server, ShieldCheck, Trash2, Watch, XCircle } from 'lucide-react';
 
+type StockFilter = 'in-stock' | 'out-of-stock' | 'all';
+
 type Deal = {
   productId: string;
   label: string;
@@ -46,7 +48,20 @@ type ResponseBody = {
     active?: { workerId: string; productId: string; label: string }[];
   };
   workers?: { mac: number; vm: number; waiting: number } | null;
-  coverage?: { total: number; withBanner: number; eligible: number; inStock?: number };
+  coverage?: {
+    total: number;
+    withBanner: number;
+    eligible: number;
+    inStock?: number;
+    outOfStock?: number;
+  };
+  pagination?: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+    stock: StockFilter;
+  };
   affiliateProvider?: 'earnly' | 'extrape';
   items?: Deal[];
   latestScan?: {
@@ -64,10 +79,9 @@ type ResponseBody = {
   error?: string;
 };
 
-type StockFilter = 'in-stock' | 'out-of-stock' | 'all';
-
 const AUTO_KEY = 'dealradar-manual-supercoin-auto';
 const SCAN_BREAK_MS = 3_000;
+const PAGE_SIZE = 50;
 
 const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
 
@@ -120,6 +134,7 @@ export default function ManualSupercoinsPanel() {
   const [url, setUrl] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [stockFilter, setStockFilter] = useState<StockFilter>('in-stock');
+  const [page, setPage] = useState(1);
   const [auto, setAuto] = useState(true);
   const [now, setNow] = useState(() => Date.now());
   const [telegramPollRunning, setTelegramPollRunning] = useState(false);
@@ -134,8 +149,15 @@ export default function ManualSupercoinsPanel() {
   const startingRef = useRef(false);
   const loadSeq = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
+  const loadInFlight = useRef(false);
+  const scanningRef = useRef(false);
+  const pageRef = useRef(page);
+  const stockFilterRef = useRef(stockFilter);
+  pageRef.current = page;
+  stockFilterRef.current = stockFilter;
 
   const scanning = data.status === 'running' || data.latestScan?.status === 'running' || starting;
+  scanningRef.current = scanning;
   const waitDeadline = data.nextRunAt ? Date.parse(data.nextRunAt) : null;
   // Reflect server cooldown even if UI auto is off (Mac/VM scan-loop still runs).
   const waiting = !scanning && !data.stopped && (
@@ -158,17 +180,30 @@ export default function ManualSupercoinsPanel() {
     }
   }, []);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async (signal?: AbortSignal, opts?: { page?: number; stock?: StockFilter }) => {
+    if (loadInFlight.current && !opts) return;
     const seq = ++loadSeq.current;
+    loadInFlight.current = true;
+    const nextPage = opts?.page ?? pageRef.current;
+    const nextStock = opts?.stock ?? stockFilterRef.current;
     try {
-      const response = await fetch('/api/flipkart-manual-supercoins', { cache: 'no-store', signal });
+      const params = new URLSearchParams({
+        page: String(nextPage),
+        stock: nextStock,
+        pageSize: String(PAGE_SIZE),
+      });
+      const response = await fetch(`/api/flipkart-manual-supercoins?${params}`, { cache: 'no-store', signal });
       const body = await response.json() as ResponseBody;
       if (!response.ok) throw new Error(body.error ?? 'Could not load manual SuperCoins watches');
       // Drop stale responses — overlapping polls used to re-apply an old "waiting" note.
       if (signal?.aborted || seq !== loadSeq.current) return;
       setData(body);
+      // Only sync when the server clamped the page (avoids a refetch loop via setPage).
+      if (body.pagination?.page != null && body.pagination.page !== nextPage) {
+        pageRef.current = body.pagination.page;
+        setPage(body.pagination.page);
+      }
       setError('');
-      void loadTelegramPoll(signal);
       if (body.status === 'running' || body.latestScan?.status === 'running') {
         startingRef.current = false;
         setStarting(false);
@@ -187,37 +222,54 @@ export default function ManualSupercoinsPanel() {
       if (seq !== loadSeq.current) return;
       setError(caught instanceof Error ? caught.message : 'Could not load manual SuperCoins watches');
     } finally {
-      if (seq === loadSeq.current) setLoading(false);
+      if (seq === loadSeq.current) {
+        loadInFlight.current = false;
+        setLoading(false);
+      }
     }
-  }, [loadTelegramPoll]);
+  }, []);
 
   useEffect(() => {
     const saved = window.localStorage.getItem(AUTO_KEY);
     if (saved === 'off') setAuto(false);
   }, []);
 
+  // Mount + page/stock changes only (not on every poll tick).
   useEffect(() => {
+    loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
-    void load(controller.signal);
+    setLoading(true);
+    void load(controller.signal, { page, stock: stockFilter });
     return () => controller.abort();
-  }, [load]);
+  }, [page, stockFilter, load]);
 
-  // Always tick + refetch while this panel is mounted so cooldown/running stay live
-  // (scan-loop may be outside the UI; do not require auto/scanning to poll).
+  // Local countdown only — catalogue poll is much slower; Telegram status is separate.
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNow(Date.now());
-      loadAbortRef.current?.abort();
-      const controller = new AbortController();
-      loadAbortRef.current = controller;
-      void load(controller.signal);
-    }, scanning ? 2000 : 1000);
-    return () => {
-      window.clearInterval(timer);
-      loadAbortRef.current?.abort();
-    };
+    const nowTimer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(nowTimer);
+  }, []);
+
+  useEffect(() => {
+    const pollMs = scanning ? 8_000 : 20_000;
+    const pollTimer = window.setInterval(() => {
+      if (loadInFlight.current) return;
+      void load();
+    }, pollMs);
+    return () => window.clearInterval(pollTimer);
   }, [scanning, load]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadTelegramPoll(controller.signal);
+    const timer = window.setInterval(() => {
+      void loadTelegramPoll();
+    }, 60_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [loadTelegramPoll]);
 
   const assignWorkers = useCallback(async (mode: 'mac' | 'vm') => {
     setAssigningWorkers(true);
@@ -518,15 +570,27 @@ export default function ManualSupercoinsPanel() {
     }
   };
 
-  const allItems = [...(data.items ?? [])].sort((left, right) => (right.supercoinPercentage ?? 0) - (left.supercoinPercentage ?? 0));
-  const inStockCount = allItems.filter(item => item.inStock === true).length;
-  const outOfStockCount = allItems.filter(item => item.inStock === false).length;
-  const items = allItems.filter(item => {
-    if (stockFilter === 'in-stock') return item.inStock === true;
-    if (stockFilter === 'out-of-stock') return item.inStock === false;
-    return true;
-  });
+  const items = data.items ?? [];
   const coverage = data.coverage;
+  const pagination = data.pagination;
+  const inStockCount = coverage?.inStock ?? 0;
+  const outOfStockCount = coverage?.outOfStock ?? 0;
+  const withBannerCount = coverage?.withBanner ?? 0;
+  const totalPages = pagination?.totalPages ?? 1;
+  const currentPage = pagination?.page ?? page;
+  const filteredTotal = pagination?.total ?? items.length;
+
+  const changeStockFilter = (next: StockFilter) => {
+    if (next === stockFilter) return;
+    setStockFilter(next);
+    setPage(1);
+  };
+
+  const goToPage = (next: number) => {
+    const clamped = Math.min(totalPages, Math.max(1, next));
+    if (clamped === page) return;
+    setPage(clamped);
+  };
   const progress = data.progress;
   const busy = scanning || waiting || startingNext;
   const progressPercent = progress?.percent ?? 0;
@@ -648,9 +712,9 @@ export default function ManualSupercoinsPanel() {
     </form>}
 
     <div className="fk-watch-summary">
-      <div><small>With banner</small><strong>{coverage?.withBanner ?? allItems.length}</strong></div>
+      <div><small>With banner</small><strong>{withBannerCount}</strong></div>
       <div><small>Eligible &gt;50%</small><strong>{coverage?.eligible ?? 0}</strong></div>
-      <div><small>In stock</small><strong>{coverage?.inStock ?? inStockCount}</strong></div>
+      <div><small>In stock</small><strong>{inStockCount}</strong></div>
       <div><small>{scanning ? 'Scanned' : 'Next scan'}</small><strong>{timerLabel}</strong></div>
     </div>
     {scanning && progress && <div className="fk-watch-math"><span>{progress.label ?? `Checking ${progress.checked} of ${progress.total}`}</span><b>{progressPercent}%</b></div>}
@@ -691,17 +755,17 @@ export default function ManualSupercoinsPanel() {
     {!scanning && !waiting && auto && <div className="fk-watch-math"><span>Auto scan</span><b>Every 3s</b></div>}
     <div className="feed-heading">
       <div className="tabs">
-        <button type="button" className={stockFilter === 'in-stock' ? 'tab active' : 'tab'} onClick={() => setStockFilter('in-stock')}>In stock · {inStockCount}</button>
-        <button type="button" className={stockFilter === 'out-of-stock' ? 'tab active' : 'tab'} onClick={() => setStockFilter('out-of-stock')}>Out of stock · {outOfStockCount}</button>
-        <button type="button" className={stockFilter === 'all' ? 'tab active' : 'tab'} onClick={() => setStockFilter('all')}>All · {allItems.length}</button>
+        <button type="button" className={stockFilter === 'in-stock' ? 'tab active' : 'tab'} onClick={() => changeStockFilter('in-stock')}>In stock · {inStockCount}</button>
+        <button type="button" className={stockFilter === 'out-of-stock' ? 'tab active' : 'tab'} onClick={() => changeStockFilter('out-of-stock')}>Out of stock · {outOfStockCount}</button>
+        <button type="button" className={stockFilter === 'all' ? 'tab active' : 'tab'} onClick={() => changeStockFilter('all')}>All · {withBannerCount}</button>
       </div>
-      <span>{items.length} shown</span>
+      <span>{filteredTotal === 0 ? '0 shown' : `${(currentPage - 1) * PAGE_SIZE + 1}–${Math.min(currentPage * PAGE_SIZE, filteredTotal)} of ${filteredTotal}`}</span>
     </div>
     {displayNote && <p className="fk-watch-rescan-note">{displayNote}</p>}
     {error && <div className="gold-alert"><ShieldCheck size={17}/><span><b>Manual SuperCoins</b>{error}</span></div>}
 
-    {loading && !allItems.length ? <div className="fk-watch-empty"><RefreshCw size={24} className="spin"/><b>Loading…</b></div>
-      : !allItems.length ? <div className="fk-watch-empty"><Watch size={28}/><b>No banner deals yet</b><p>Add a short link or product URL. It is saved only when the yellow SuperCoins banner is present.</p></div>
+    {loading && !items.length ? <div className="fk-watch-empty"><RefreshCw size={24} className="spin"/><b>Loading…</b></div>
+      : !withBannerCount ? <div className="fk-watch-empty"><Watch size={28}/><b>No banner deals yet</b><p>Add a short link or product URL. It is saved only when the yellow SuperCoins banner is present.</p></div>
       : !items.length ? <div className="fk-watch-empty"><Watch size={28}/><b>{stockFilter === 'in-stock' ? 'No in-stock watches' : stockFilter === 'out-of-stock' ? 'No out-of-stock watches' : 'No watches'}</b><p>{stockFilter === 'in-stock' ? 'Run a scan, or switch to Out of stock / All.' : 'Try another stock filter.'}</p></div>
       : <div className="fk-watch-grid">
         {items.map(deal => {
@@ -791,5 +855,15 @@ export default function ManualSupercoinsPanel() {
         </article>;
         })}
       </div>}
+
+    {totalPages > 1 && <div className="fk-watch-pager" role="navigation" aria-label="Catalogue pages">
+      <button type="button" className="btn secondary" disabled={loading || currentPage <= 1} onClick={() => goToPage(currentPage - 1)}>
+        Previous
+      </button>
+      <span>Page {currentPage} / {totalPages} · {PAGE_SIZE} per page</span>
+      <button type="button" className="btn secondary" disabled={loading || currentPage >= totalPages} onClick={() => goToPage(currentPage + 1)}>
+        Next
+      </button>
+    </div>}
   </section>;
 }

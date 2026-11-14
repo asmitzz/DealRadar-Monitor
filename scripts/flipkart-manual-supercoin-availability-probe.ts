@@ -1,0 +1,412 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
+import {
+  AVAILABILITY_PROBE_FILE,
+  AVAILABILITY_PROBE_PID,
+  availabilityProbeTelegramEnabled,
+  readAvailabilitySignals,
+  type AvailabilityProbeReport,
+  type AvailabilityProbeRow,
+} from '../src/lib/manual-supercoin-availability-probe';
+import { readProductHtmlOffer, readProductPageSeller } from '../src/lib/flipkart-supercoins';
+import {
+  detectManualSupercoinPriceChange,
+  formatManualSupercoinStockTelegramMessage,
+  isBrillareManualSupercoinWatch,
+  notifyManualSupercoinStockIfConfigured,
+  shouldRemindManualSupercoinStock,
+  type ManualSupercoinPriceChange,
+} from '../src/lib/manual-supercoin-notify';
+import {
+  buyUrlForManualSupercoinWatch,
+  flipkartCookieHeader,
+  getManualSupercoinAffiliateProvider,
+  listManualSupercoinWatches,
+  manualSupercoinWatchPageUrl,
+  markManualSupercoinStockNotified,
+  setManualSupercoinTelegramMessageId,
+  shouldSendManualScanTelegram,
+  updateManualSupercoinStock,
+  type ManualSupercoinWatch,
+} from '../src/lib/manual-supercoin-watches';
+import { query } from '../src/lib/db';
+
+const CONCURRENCY = 8;
+const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const reportPath = path.join(process.cwd(), AVAILABILITY_PROBE_FILE);
+const pidPath = path.join(process.cwd(), AVAILABILITY_PROBE_PID);
+
+type ProbeWatch = ManualSupercoinWatch & {
+  previouslyInStock: boolean;
+  lastStockNotifiedAt: string | null;
+  lastTelegramMessageId: number | null;
+  seller: string | null;
+  listingId: string | null;
+};
+
+let writing: Promise<void> = Promise.resolve();
+
+async function save(report: AvailabilityProbeReport) {
+  const payload = JSON.stringify(report);
+  writing = writing.then(() => writeFile(reportPath, payload)).catch(error => {
+    console.error(error instanceof Error ? error.message : 'could not save probe report');
+  });
+  await writing;
+}
+
+async function probeOne(url: string, cookie: string): Promise<{ html: string; ms: number }> {
+  const started = Date.now();
+  const response = await fetch(url, {
+    headers: { Accept: 'text/html', 'User-Agent': USER_AGENT, Cookie: cookie },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const html = await response.text();
+  return { html, ms: Date.now() - started };
+}
+
+async function loadReport(): Promise<AvailabilityProbeReport> {
+  try {
+    const parsed = JSON.parse(await readFile(reportPath, 'utf8')) as AvailabilityProbeReport;
+    if (!parsed || !Array.isArray(parsed.rows)) throw new Error('empty');
+    return { ...parsed, pass: parsed.pass ?? 0, current: parsed.current ?? null };
+  } catch {
+    return {
+      status: 'idle',
+      startedAt: null,
+      finishedAt: null,
+      pass: 0,
+      done: 0,
+      total: 0,
+      current: null,
+      error: null,
+      rows: [],
+    };
+  }
+}
+
+async function claimPid() {
+  try {
+    const existing = Number((await readFile(pidPath, 'utf8')).trim());
+    if (existing > 0 && existing !== process.pid) {
+      try {
+        process.kill(existing, 0);
+        console.log(`already running ${existing}`);
+        process.exit(0);
+      } catch {
+        // stale pid file
+      }
+    }
+  } catch {
+    // no pid file yet
+  }
+  await writeFile(pidPath, String(process.pid));
+}
+
+async function loadProbeWatches(): Promise<ProbeWatch[]> {
+  const base = (await listManualSupercoinWatches({ activeOnly: true, includeStockPins: false }))
+    .filter(watch => watch.scanNotify !== false);
+  if (!base.length) return [];
+  const extra = await query<{
+    productId: string;
+    seller: string | null;
+    listingId: string | null;
+    previouslyInStock: boolean;
+    lastStockNotifiedAt: string | null;
+    lastTelegramMessageId: number | null;
+  }>(
+    `SELECT product_id AS "productId",
+            seller,
+            listing_id AS "listingId",
+            previously_in_stock AS "previouslyInStock",
+            last_stock_notified_at AS "lastStockNotifiedAt",
+            last_telegram_message_id AS "lastTelegramMessageId"
+     FROM flipkart_manual_supercoin_watches
+     WHERE product_id = ANY($1::text[])`,
+    [base.map(watch => watch.productId)],
+  );
+  const byId = new Map(extra.rows.map(row => [row.productId, row]));
+  return base.map(watch => {
+    const row = byId.get(watch.productId);
+    return {
+      ...watch,
+      seller: row?.seller ?? watch.seller ?? null,
+      listingId: row?.listingId ?? watch.listingId ?? null,
+      previouslyInStock: Boolean(row?.previouslyInStock ?? watch.previouslyInStock),
+      lastStockNotifiedAt: row?.lastStockNotifiedAt ?? watch.lastStockNotifiedAt ?? null,
+      lastTelegramMessageId: row?.lastTelegramMessageId ?? watch.lastTelegramMessageId ?? null,
+    };
+  });
+}
+
+/**
+ * Mirror Manual SuperCoins scan cadence:
+ * 1) write stock fields to DB
+ * 2) then Telegram (only when AVAILABILITY_PROBE_TELEGRAM is on)
+ */
+async function applyProbeStockAndMaybeNotify(input: {
+  watch: ProbeWatch;
+  html: string;
+  /** Banner on + Notify off + Change off. */
+  inStock: boolean;
+  /** Live SuperCoins banner on the page. */
+  eligible: boolean;
+  telegramEnabled: boolean;
+}) {
+  const { watch, html, inStock, eligible, telegramEnabled } = input;
+  const offer = readProductHtmlOffer(html);
+  const seller = offer.seller || readProductPageSeller(html) || watch.seller?.trim() || null;
+  const previousPrice = watch.price;
+  const nextPrice = offer.price ?? watch.price;
+  const wasInStock = Boolean(watch.previouslyInStock);
+  const priceChange = wasInStock && inStock
+    ? detectManualSupercoinPriceChange(previousPrice, nextPrice)
+    : null;
+
+  const deliverableCount = inStock
+    ? Math.max(1, Number(watch.stockDeliverableCount ?? 0) || 1)
+    : 0;
+
+  // DB first — always, so previously_in_stock / in_stock stay in sync with the probe.
+  await updateManualSupercoinStock({
+    productId: watch.productId,
+    inStock,
+    deliverableCount,
+    // Keep a real View-locations pin-pass count — do not wipe 144→1 (that forces
+    // Fetching again instead of the cached empty-locations banner).
+    checked: Math.max(1, Number(watch.stockChecked ?? 0) || 1),
+    seller,
+    previouslyInStock: inStock,
+    markNotified: false,
+    error: null,
+  });
+  watch.previouslyInStock = inStock;
+  watch.inStock = inStock;
+  if (seller) watch.seller = seller;
+  watch.stockDeliverableCount = deliverableCount;
+
+  if (!telegramEnabled) {
+    return { sent: false as const, reason: 'telegram_flag_off' };
+  }
+  if (!shouldSendManualScanTelegram(watch)) {
+    return { sent: false as const, reason: 'scan_notify_disabled' };
+  }
+  if (isBrillareManualSupercoinWatch(watch)) {
+    return { sent: false as const, reason: 'brillare_digest_group' };
+  }
+  if (!eligible) {
+    return { sent: false as const, reason: 'not_eligible' };
+  }
+  if (!inStock) {
+    return { sent: false as const, reason: 'not_in_stock' };
+  }
+  if (!seller) {
+    return { sent: false as const, reason: 'no_seller' };
+  }
+
+  const shouldNotifyNewStock = Boolean(eligible && inStock && !wasInStock && seller);
+  const shouldNotifyPriceChange = Boolean(eligible && inStock && wasInStock && seller && priceChange);
+  const shouldNotifyReminder = Boolean(
+    eligible
+    && inStock
+    && wasInStock
+    && seller
+    && !priceChange
+    && shouldRemindManualSupercoinStock({ lastStockNotifiedAt: watch.lastStockNotifiedAt }),
+  );
+
+  if (!shouldNotifyNewStock && !shouldNotifyPriceChange && !shouldNotifyReminder) {
+    return { sent: false as const, reason: 'already_alerted' };
+  }
+
+  const kind = shouldNotifyPriceChange
+    ? 'price_change'
+    : shouldNotifyReminder
+      ? 'reminder'
+      : (watch.lastStockNotifiedAt ? 'restock' : 'first_stock');
+
+  const withAffiliate = await ensureManualSupercoinAffiliate(
+    watch.productId,
+    manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl,
+  );
+  const preferred = await getManualSupercoinAffiliateProvider();
+  const buyUrl = buyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred);
+  const text = formatManualSupercoinStockTelegramMessage({
+    label: watch.label,
+    title: watch.title,
+    brand: watch.brand,
+    productId: watch.productId,
+    price: nextPrice,
+    previousPrice: shouldNotifyPriceChange ? previousPrice : null,
+    coinAmount: offer.coinAmount ?? watch.coinAmount,
+    supercoinPercentage: watch.supercoinPercentage,
+    seller,
+    locationCount: deliverableCount,
+    isRestock: shouldNotifyNewStock ? Boolean(watch.lastStockNotifiedAt) : false,
+    priceChange: shouldNotifyPriceChange ? priceChange as ManualSupercoinPriceChange : null,
+  });
+  const result = await notifyManualSupercoinStockIfConfigured({
+    text,
+    buyUrl,
+    productId: watch.productId,
+    imageUrl: offer.imageUrl ?? watch.imageUrl,
+    previousMessageId: watch.lastTelegramMessageId,
+  });
+  if (result.sent) {
+    await markManualSupercoinStockNotified(watch.productId).catch(() => undefined);
+    if (result.messageId != null) {
+      await setManualSupercoinTelegramMessageId(watch.productId, result.messageId).catch(() => undefined);
+    }
+    watch.lastStockNotifiedAt = new Date().toISOString();
+    watch.lastTelegramMessageId = result.messageId;
+  }
+  console.log(JSON.stringify({
+    event: result.sent ? 'availability_telegram_notified' : 'availability_telegram_skipped',
+    pid: watch.productId,
+    seller,
+    buyUrl,
+    kind,
+    priceChange,
+    previousPrice,
+    price: nextPrice,
+    messageId: result.messageId ?? undefined,
+    reason: 'reason' in result ? result.reason : undefined,
+  }));
+  return result.sent
+    ? { sent: true as const, kind, messageId: result.messageId }
+    : { sent: false as const, reason: 'reason' in result ? result.reason ?? 'telegram_skipped' : 'telegram_skipped' };
+}
+
+async function main() {
+  await mkdir(path.dirname(reportPath), { recursive: true });
+  await claimPid();
+  const report = await loadReport();
+  report.status = 'running';
+  report.startedAt = report.startedAt ?? new Date().toISOString();
+  report.finishedAt = null;
+  report.error = null;
+  await save(report);
+  const telegramEnabled = availabilityProbeTelegramEnabled();
+  console.log(`availability probe loop pid ${process.pid} telegram=${telegramEnabled ? 'on' : 'off'}`);
+
+  const stop = async () => {
+    report.status = 'idle';
+    report.current = null;
+    report.finishedAt = new Date().toISOString();
+    await save(report);
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => void stop());
+  process.on('SIGINT', () => void stop());
+
+  while (true) {
+    const cookie = await flipkartCookieHeader();
+    const watches = await loadProbeWatches();
+    if (!watches.length) {
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      continue;
+    }
+    const ids = new Set(watches.map(watch => watch.productId));
+    report.rows = report.rows.filter(row => ids.has(row.productId));
+    report.pass += 1;
+    report.done = 0;
+    report.total = watches.length;
+    report.current = null;
+    report.status = 'running';
+    await save(report);
+    console.log(`pass ${report.pass} probing ${watches.length} telegram=${telegramEnabled ? 'on' : 'off'}`);
+
+    let cursor = 0;
+    async function worker() {
+      while (cursor < watches.length) {
+        const index = cursor;
+        cursor += 1;
+        const watch = watches[index];
+        const productUrl = manualSupercoinWatchPageUrl(watch) || watch.productUrl;
+        const row: AvailabilityProbeRow = {
+          productId: watch.productId,
+          label: watch.label,
+          title: watch.title,
+          productUrl,
+          extrapeUrl: watch.affiliateStatus === 'ready' ? watch.affiliateUrl : null,
+          earnlyUrl: watch.earnlyAffiliateStatus === 'ready' ? watch.earnlyAffiliateUrl : null,
+          seller: watch.seller,
+          banner: false,
+          bannerText: null,
+          notify: false,
+          changeAddress: false,
+          addressControl: null,
+          availableSomewhere: false,
+          ms: null,
+          error: null,
+        };
+        report.current = watch.label;
+        let html = '';
+        try {
+          const probed = await probeOne(productUrl, cookie);
+          html = probed.html;
+          const signals = readAvailabilitySignals(html);
+          row.banner = signals.banner;
+          row.bannerText = signals.bannerText;
+          row.notify = signals.notify;
+          row.changeAddress = signals.changeAddress;
+          row.addressControl = signals.addressControl;
+          row.availableSomewhere = signals.banner && !signals.notify && !signals.changeAddress;
+          row.seller = readProductPageSeller(html) || watch.seller || null;
+          row.ms = probed.ms;
+        } catch (error) {
+          row.error = error instanceof Error ? error.message : 'probe failed';
+        }
+
+        if (!row.error && html) {
+          try {
+            const notifyResult = await applyProbeStockAndMaybeNotify({
+              watch,
+              html,
+              inStock: row.availableSomewhere,
+              eligible: row.banner,
+              telegramEnabled,
+            });
+            if (
+              telegramEnabled
+              && !notifyResult.sent
+              && notifyResult.reason !== 'already_alerted'
+              && notifyResult.reason !== 'not_in_stock'
+              && notifyResult.reason !== 'not_eligible'
+            ) {
+              console.log(JSON.stringify({
+                event: 'availability_telegram_skipped',
+                pid: watch.productId,
+                reason: notifyResult.reason,
+              }));
+            }
+          } catch (notifyError) {
+            console.log(JSON.stringify({
+              event: 'availability_stock_or_telegram_failed',
+              pid: watch.productId,
+              error: notifyError instanceof Error ? notifyError.message : String(notifyError),
+            }));
+          }
+        }
+
+        const existing = report.rows.findIndex(item => item.productId === row.productId);
+        if (existing >= 0) report.rows[existing] = row;
+        else report.rows.push(row);
+        report.done += 1;
+        await save(report);
+        console.log(
+          `pass ${report.pass} ${report.done}/${report.total} ${watch.productId} banner=${row.banner} notify=${row.notify} change=${row.changeAddress}`,
+        );
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(watches.length, 1)) }, () => worker()));
+    const somewhere = report.rows.filter(row => row.availableSomewhere).length;
+    console.log(`pass ${report.pass} done somewhere=${somewhere}`);
+  }
+}
+
+void main();

@@ -2,70 +2,119 @@ import dns from 'node:dns';
 import { Pool, type PoolClient, type QueryResultRow } from 'pg';
 import { requireDatabaseUrl } from './env';
 
-declare global { var dealRadarPool: Pool | undefined; var dealRadarDnsFallbackInstalled: boolean | undefined; }
+declare global {
+  var dealRadarPool: Pool | undefined;
+  var dealRadarDnsFallbackInstalled: boolean | undefined;
+  var dealRadarDnsCache: Map<string, { ip: string; expiresAt: number }> | undefined;
+}
 
 const PUBLIC_DNS = ['8.8.8.8', '1.1.1.1'];
+/** Cached A records — survives Wi‑Fi switches without re-hitting broken router DNS. */
+const DNS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** Local aliases — `@types/node` no longer exports `dns.LookupCallback` / `LookupAllCallback`. */
+type DnsLookupCallback = (
+  err: NodeJS.ErrnoException | null,
+  address?: string,
+  family?: number,
+) => void;
+type DnsLookupAllCallback = (
+  err: NodeJS.ErrnoException | null,
+  addresses?: dns.LookupAddress[],
+) => void;
+
+function dnsCache() {
+  global.dealRadarDnsCache ??= new Map();
+  return global.dealRadarDnsCache;
+}
+
+export function clearDealRadarDnsCache(hostname?: string) {
+  const cache = dnsCache();
+  if (!hostname) {
+    cache.clear();
+    return;
+  }
+  cache.delete(hostname.toLowerCase());
+}
 
 /**
- * Router/ISP DNS sometimes breaks libc getaddrinfo (ENOTFOUND) while public
- * resolvers still answer. node-pg uses dns.lookup; wrap it once per process so
- * Neon connects via resolve4 fallback (8.8.8.8 / 1.1.1.1).
+ * Permanent Wi‑Fi / router DNS fix for Neon.
+ *
+ * node-pg uses dns.lookup → libc getaddrinfo (router DNS). After a Wi‑Fi switch,
+ * that often returns ENOTFOUND while 8.8.8.8 still works (`dig` OK, Node not).
+ *
+ * Strategy: prefer a private Resolver on public DNS first (skip broken libc),
+ * cache IPs for a few minutes, then fall back to system lookup only if needed.
  */
 function installDnsLookupFallback() {
   if (global.dealRadarDnsFallbackInstalled) return;
   global.dealRadarDnsFallbackInstalled = true;
-  // Router DNS often returns IPv6 first while the v6 path is slow/flaky; prefer A records.
   try {
     dns.setDefaultResultOrder('ipv4first');
   } catch {
     /* older Node */
   }
   const originalLookup = dns.lookup.bind(dns);
+  const logged = new Set<string>();
+
+  const finishWithIp = (
+    hostname: string,
+    ip: string,
+    wantAll: boolean,
+    finish: DnsLookupCallback,
+    allCb: DnsLookupAllCallback,
+    via: 'cache' | 'public' | 'system',
+  ) => {
+    if (via !== 'cache' && !logged.has(`${hostname}:${via}`)) {
+      logged.add(`${hostname}:${via}`);
+      console.error(JSON.stringify({
+        level: 'warn',
+        event: via === 'public' ? 'pg_dns_public' : 'pg_dns_system',
+        at: new Date().toISOString(),
+        hostname,
+        ip,
+        via,
+      }));
+    }
+    if (wantAll) allCb(null, [{ address: ip, family: 4 }]);
+    else finish(null, ip, 4);
+  };
 
   const lookupViaPublicDns = (
     hostname: string,
     wantAll: boolean,
-    finish: dns.LookupCallback,
-    allCb: dns.LookupAllCallback,
-    lookupError?: NodeJS.ErrnoException | null,
+    finish: DnsLookupCallback,
+    allCb: DnsLookupAllCallback,
+    onMiss: () => void,
   ) => {
-    const previous = dns.getServers();
+    const resolver = new dns.Resolver();
     try {
-      dns.setServers([...PUBLIC_DNS, ...previous.filter(server => !PUBLIC_DNS.includes(server))]);
+      resolver.setServers(PUBLIC_DNS);
     } catch {
-      /* keep previous */
+      onMiss();
+      return;
     }
-    dns.resolve4(hostname, (resolveError, addresses) => {
-      try {
-        dns.setServers(previous);
-      } catch {
-        /* ignore */
-      }
+    resolver.resolve4(hostname, (resolveError, addresses) => {
       const ip = addresses?.[0];
       if (resolveError || !ip) {
-        finish(lookupError ?? resolveError ?? Object.assign(new Error(`ENOTFOUND ${hostname}`), { code: 'ENOTFOUND' }));
+        onMiss();
         return;
       }
-      console.error(JSON.stringify({
-        level: 'warn',
-        event: 'pg_dns_fallback',
-        at: new Date().toISOString(),
-        hostname,
+      dnsCache().set(hostname.toLowerCase(), {
         ip,
-        lookupError: lookupError?.code ?? lookupError?.message ?? null,
-      }));
-      if (wantAll) allCb(null, [{ address: ip, family: 4 }]);
-      else finish(null, ip, 4);
+        expiresAt: Date.now() + DNS_CACHE_TTL_MS,
+      });
+      finishWithIp(hostname, ip, wantAll, finish, allCb, 'public');
     });
   };
 
   const lookupWithFallback: typeof dns.lookup = ((
     hostname: string,
     options?: dns.LookupOneOptions | dns.LookupAllOptions | number,
-    callback?: dns.LookupCallback | dns.LookupAllCallback,
+    callback?: DnsLookupCallback | DnsLookupAllCallback,
   ) => {
     let opts: dns.LookupOneOptions | dns.LookupAllOptions | undefined;
-    let cb: dns.LookupCallback | dns.LookupAllCallback | undefined;
+    let cb: DnsLookupCallback | DnsLookupAllCallback | undefined;
     if (typeof options === 'function') {
       cb = options;
       opts = undefined;
@@ -76,24 +125,44 @@ function installDnsLookupFallback() {
     if (!cb) throw new Error('dns.lookup callback required');
 
     const wantAll = Boolean(opts && 'all' in opts && opts.all);
-    const finish = cb as dns.LookupCallback;
-    const allCb = cb as dns.LookupAllCallback;
-    // Prefer IPv4 unless the caller explicitly asked for IPv6-only.
+    const finish = cb as DnsLookupCallback;
+    const allCb = cb as DnsLookupAllCallback;
     const forcedFamily = typeof opts === 'object' && opts && 'family' in opts ? opts.family : undefined;
+
+    // IPv6-only callers keep system lookup.
+    if (forcedFamily === 6) {
+      originalLookup(hostname, opts as dns.LookupOneOptions, cb as DnsLookupCallback);
+      return;
+    }
+
+    const key = hostname.toLowerCase();
+    const cached = dnsCache().get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      finishWithIp(hostname, cached.ip, wantAll, finish, allCb, 'cache');
+      return;
+    }
+
     const lookupOpts: dns.LookupOneOptions = {
       ...(typeof opts === 'object' && opts ? opts : {}),
-      family: forcedFamily === 6 ? 6 : 4,
+      family: 4,
       all: false,
       verbatim: false,
     };
 
-    originalLookup(hostname, lookupOpts, (error, address, family) => {
-      if (!error && address) {
-        if (wantAll) allCb(null, [{ address: address as string, family: (family as number) || 4 }]);
-        else finish(null, address as string, family as number);
-        return;
-      }
-      lookupViaPublicDns(hostname, wantAll, finish, allCb, error);
+    // Prefer public DNS first — avoids multi-second ENOTFOUND from broken router DNS.
+    lookupViaPublicDns(hostname, wantAll, finish, allCb, () => {
+      originalLookup(hostname, lookupOpts, (error, address) => {
+        if (!error && address) {
+          const ip = address as string;
+          dnsCache().set(key, { ip, expiresAt: Date.now() + DNS_CACHE_TTL_MS });
+          finishWithIp(hostname, ip, wantAll, finish, allCb, 'system');
+          return;
+        }
+        finish(
+          error
+            ?? Object.assign(new Error(`ENOTFOUND ${hostname}`), { code: 'ENOTFOUND' }),
+        );
+      });
     });
   }) as typeof dns.lookup;
 
@@ -106,11 +175,14 @@ export const db = global.dealRadarPool ?? new Pool({ connectionString: requireDa
 if (process.env.NODE_ENV !== 'production') global.dealRadarPool = db;
 // Neon/idle disconnects emit 'error' on the pool; without a listener Node can crash the worker.
 db.on('error', (error) => {
+  // Wi‑Fi switch may leave a stale cached A record unreachable — force re-resolve.
+  clearDealRadarDnsCache();
   console.error(JSON.stringify({
     level: 'error',
     event: 'pg_pool_error',
     at: new Date().toISOString(),
     error: error instanceof Error ? error.message : String(error),
+    dnsCacheCleared: true,
   }));
 });
 

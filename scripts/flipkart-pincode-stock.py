@@ -22,9 +22,10 @@ Two separate channels — do not mix their signals:
    - every hit includes mapsUrl so the user can open the exact pin in Google Maps
 
 Transport: httpx.AsyncClient with connection pooling, bounded asyncio
-concurrency, and one persistent cookie session per concurrent Minutes worker
-(warm → location/update → page/fetch). On HTTP 429 the scanner pauses every
-worker using Retry-After (no IP rotation to bypass rate limits).
+concurrency, and one persistent cookie session per concurrent worker
+(Flipkart sellers + Minutes warm → location/update → page/fetch). On HTTP 429
+the scanner pauses every worker using Retry-After (no IP rotation to bypass
+rate limits); resume adds per-worker jitter so they don't all restart together.
 
 Optional static egress proxy (not rotated on 429):
 
@@ -44,8 +45,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -59,13 +62,25 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover — non-POSIX
+    fcntl = None  # type: ignore[assignment]
+
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PLACES = ROOT / "data" / "india-city-pincodes.json"
 DEFAULT_CENTROIDS = ROOT / "data" / "india-city-centroids.json"
+DEFAULT_ALL_INDIA_PINS = ROOT / "data" / "india-all-pincodes.csv"
+# Metro + Tier C allowlist (scan cities) expanded to all matching pins from all-India CSV.
+DEFAULT_BANNER_PROBE_PINS = ROOT / "data" / "banner-probe-pincodes.csv"
+DEFAULT_BANNER_PROBE_CITIES = ROOT / "data" / "manual-supercoin-scan-city-pincodes.json"
 DEFAULT_OUTPUT = ROOT / ".dealradar" / "flipkart-pincode-stock.json"
 DEFAULT_PROXIES_FILE = ROOT / ".dealradar" / "flipkart-proxies.txt"
+# Per-pin hit stats for adaptive scan order (FLIPKART_PIN_STATS=0 disables).
+DEFAULT_PIN_STATS = ROOT / ".dealradar" / "flipkart-pin-hits.json"
+PIN_STATS_HALF_LIFE_DAYS = 7.0
 VERIFIED_COORDS_PATH = ROOT / "data" / "flipkart-minutes-flipkart-verified.json"
 # Pins that get a free accuracy re-check after SELECT_LOCATION / bind flake.
 PRIORITY_RETRY_PINS = {"560076", "560078", "560068", "560029", "560095", "560113"}
@@ -200,25 +215,49 @@ def parse_retry_after(value: str | None) -> float | None:
         return None
 
 
+def rate_jitter_max() -> float:
+    """Max extra seconds of random jitter on 429 resume (FLIPKART_429_JITTER_MAX, default 2.0)."""
+    raw = (os.environ.get("FLIPKART_429_JITTER_MAX") or "").strip()
+    try:
+        return max(0.0, float(raw)) if raw else 2.0
+    except ValueError:
+        return 2.0
+
+
+def jittered_delay(base: float, jitter_max: float, rng: random.Random | None = None) -> float:
+    """base + uniform(0, jitter_max) — never shorter than the server-asked delay."""
+    if jitter_max <= 0:
+        return base
+    return base + (rng or random).uniform(0.0, jitter_max)
+
+
 class RateGate:
     """Global pause shared by all async workers when Flipkart returns 429."""
 
-    def __init__(self) -> None:
+    def __init__(self, jitter_max: float | None = None) -> None:
         self._lock = asyncio.Lock()
         self._pause_until = 0.0
         self.trips = 0
+        self.jitter_max = rate_jitter_max() if jitter_max is None else max(0.0, jitter_max)
 
     async def wait(self) -> None:
+        paused = False
         while True:
             async with self._lock:
                 delay = self._pause_until - time.monotonic()
             if delay <= 0:
-                return
+                break
+            paused = True
             print(f"rate-limited — pausing {delay:.1f}s (Retry-After)", file=sys.stderr, flush=True)
             await asyncio.sleep(delay)
+        if paused and self.jitter_max > 0:
+            # Per-worker stagger only (trip() keeps the shared pause exact so
+            # tail latency stays Retry-After + jitter_max, not 2×).
+            await asyncio.sleep(random.uniform(0.0, self.jitter_max))
 
     async def trip(self, retry_after: float | None, attempt: int = 0) -> None:
         # Missing Retry-After → short backoff; never rotate egress to bypass.
+        # Shared pause uses the exact delay; resume jitter lives in wait().
         fallback = min(12.0, 2.0 * (2 ** max(0, attempt)))
         delay = fallback if retry_after is None else max(0.5, min(float(retry_after), 30.0))
         async with self._lock:
@@ -386,7 +425,7 @@ def apply_page_seller_to_row(
     channel: str,
 ) -> dict[str, Any]:
     """Demote a deliverable pin when its seller ≠ SuperCoins buy-box seller."""
-    if not page_seller or channel != "flipkart":
+    if not page_seller or channel not in {"flipkart", "banner"}:
         return row
     if row.get("status") != "deliverable":
         return row
@@ -410,10 +449,116 @@ def filter_results_by_page_seller(
     *,
     channel: str,
 ) -> list[dict[str, Any]]:
-    """Keep Flipkart deliverable rows only when pin seller matches the PDP buy-box seller."""
-    if not page_seller or channel != "flipkart":
+    """Keep Flipkart/banner deliverable rows only when pin seller matches the lock."""
+    if not page_seller or channel not in {"flipkart", "banner"}:
         return results
     return [apply_page_seller_to_row(row, page_seller, channel=channel) for row in results]
+
+
+def interpret_banner_page(
+    payload: dict[str, Any],
+    pincode: str,
+    place: str = "",
+) -> dict[str, Any]:
+    """All-India banner probe: SuperCoins cashback text present in page/fetch JSON."""
+    raw = json.dumps(payload) if isinstance(payload, dict) else ""
+    match = SUPERCOIN_BANNER_RE.search(raw)
+    has_banner = bool(match)
+    banner_text = match.group(0) if match else None
+    seller_m = re.search(r'"sellerName"\s*:\s*"([^"\\]+)"', raw)
+    seller = clean_product_page_seller(seller_m.group(1) if seller_m else None)
+    price = None
+    price_m = re.search(r'"finalPrice"\s*:\s*\{[^{}]*"value"\s*:\s*(\d+)', raw)
+    if price_m:
+        try:
+            price = int(price_m.group(1))
+        except ValueError:
+            price = None
+    title_m = re.search(r'"title"\s*:\s*"([^"\\]{8,180})"', raw)
+    title = title_m.group(1) if title_m else None
+    coin_amount = None
+    if banner_text:
+        digits = re.search(r"(\d[\d,]*)", banner_text)
+        if digits:
+            try:
+                coin_amount = int(digits.group(1).replace(",", ""))
+            except ValueError:
+                coin_amount = None
+    return {
+        "pincode": pincode,
+        "place": place,
+        "status": "deliverable" if has_banner else "not_deliverable",
+        "serviceable": has_banner,
+        "channel": "banner",
+        "hasBanner": has_banner,
+        "bannerText": banner_text,
+        "coinAmount": coin_amount,
+        "delivery": banner_text,
+        "seller": seller,
+        "title": title,
+        "price": price,
+        "mrp": None,
+        "availability": "AVAILABLE" if has_banner else None,
+        "shipment": None,
+        "reasons": [] if has_banner else ["NO_SUPERCOIN_BANNER"],
+        "mapsUrl": maps_url_for_pincode(pincode, place) if len(pincode) == 6 else None,
+        "coordSource": "pincode" if len(pincode) == 6 else None,
+    }
+
+
+async def fetch_banner_channel(
+    session: FlipkartSession,
+    pid: str,
+    lid: str | None,
+    place: dict[str, Any],
+    page_url: str | None = None,
+    bind_gate: asyncio.Semaphore | None = None,
+) -> dict[str, Any]:
+    """page/fetch for one PIN — detect yellow SuperCoins banner (not sellers stock)."""
+    pincode = str(place.get("pincode") or "")
+    label = str(place.get("place") or "")
+    location_context: dict[str, Any] = {"pincode": pincode}
+    if place.get("latitude") is not None and place.get("longitude") is not None:
+        try:
+            location_context["geoLocation"] = {
+                "latitude": float(place["latitude"]),
+                "longitude": float(place["longitude"]),
+            }
+        except (TypeError, ValueError):
+            pass
+
+    async def run() -> dict[str, Any]:
+        # Bind pin on www so page/fetch buy-box matches that locality.
+        await session.ensure_warm(pid, lid)
+        await session.set_location(place)
+        payload = await session.call(
+            "POST",
+            PAGE_FETCH_URL,
+            {
+                "pageUri": product_page_uri(pid, lid, MARKET_FLIPKART, page_url),
+                "locationContext": location_context,
+                "pageContext": {"trackingContext": {"context": {}}, "networkSpeed": 10000},
+            },
+        )
+        return interpret_banner_page(payload, pincode, label)
+
+    try:
+        if bind_gate is not None:
+            async with bind_gate:
+                return await run()
+        return await run()
+    except RuntimeError as error:
+        return {
+            "pincode": pincode,
+            "place": label,
+            "status": "error",
+            "serviceable": False,
+            "channel": "banner",
+            "hasBanner": False,
+            "error": str(error),
+            "mapsUrl": maps_url_for_pincode(pincode, label) if len(pincode) == 6 else None,
+            "coordSource": "pincode" if len(pincode) == 6 else None,
+        }
 
 
 # QuickCommerceMap / common spellings → keys in india-city-centroids.json
@@ -463,6 +608,68 @@ def centroid_for_place(place: str, centroids: dict[str, tuple[float, float]]) ->
     if alias:
         return lowered.get(alias.casefold())
     return None
+
+
+def maps_url_for_pincode(pincode: str, place: str = "") -> str:
+    """Google Maps search centered on the 6-digit PIN (Flipkart deep scan).
+
+    Flipkart sellers has no store lat/lng. City centroids mislead (wrong locality /
+    other sellers). PIN search is honest and works for every India pin.
+    """
+    pin = str(pincode or "").strip()
+    label = str(place or "").strip()
+    query = f"{pin} {label} India".strip() if label else f"{pin} India"
+    return "https://www.google.com/maps/search/?api=1&query=" + urllib.parse.quote(query)
+
+
+def attach_city_centroids(places: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fill missing lat/lng from city centroids for sellers geoLocation bias only.
+
+    Does not set mapsUrl — Flipkart Maps links use maps_url_for_pincode instead.
+    """
+    centroids = load_centroids()
+    out: list[dict[str, Any]] = []
+    for place in places:
+        row = dict(place)
+        if row.get("latitude") is None or row.get("longitude") is None:
+            pair = centroid_for_place(str(row.get("place") or ""), centroids)
+            if pair:
+                row["latitude"], row["longitude"] = pair
+                row.setdefault("coordSource", "city-centroid")
+        if row.get("latitude") is not None and row.get("longitude") is not None:
+            try:
+                row["latitude"] = float(row["latitude"])
+                row["longitude"] = float(row["longitude"])
+                if not str(row.get("addressLine") or "").strip():
+                    label = str(row.get("place") or "").strip()
+                    if label:
+                        row["addressLine"] = label
+            except (TypeError, ValueError):
+                pass
+        out.append(row)
+    return out
+
+
+def enrich_row_from_place(row: dict[str, Any], place: dict[str, Any]) -> dict[str, Any]:
+    """Attach a PIN-based Maps link to a Flipkart sellers row.
+
+    City-centroid lat/lng stay on ``place`` for the sellers API geo bias only —
+    they are NOT copied onto the deliverable row (would open the wrong Maps pin).
+    """
+    out = dict(row)
+    pin = str(out.get("pincode") or place.get("pincode") or "").strip()
+    label = str(out.get("place") or place.get("place") or "").strip()
+    if len(pin) == 6 and pin.isdigit():
+        out["mapsUrl"] = maps_url_for_pincode(pin, label)
+        out["coordSource"] = "pincode"
+    # Drop any lat/lng that might have leaked onto the sellers row.
+    out.pop("latitude", None)
+    out.pop("longitude", None)
+    if not str(out.get("address") or "").strip():
+        address = str(place.get("addressLine") or place.get("place") or "").strip()
+        if address:
+            out["address"] = address
+    return out
 
 
 def load_places(path: Path) -> list[dict[str, Any]]:
@@ -1610,6 +1817,60 @@ def _client_kwargs(proxy: str | None, timeout: float, max_connections: int) -> d
     return kwargs
 
 
+# Flipkart serves each pin from a data centre; host prefix "<dc>.rome.api" is the
+# DC id. A wrong DC answers HTTP 406 / ERROR_CODE 2000 "DC Change" with the right
+# id in RESPONSE.id (or META_INFO.dcInfo.id) — see PinScout lib/stores/flipkart.js.
+_DC_BY_PIN: dict[str, str] = {}
+NO_RETRY_4XX = {400, 401, 403, 404}
+# Cap chained 406 "DC Change" hops per request (PinScout follows until settled).
+MAX_DC_HOPS = 3
+
+
+def parse_dc_change(status: int, text: str) -> str | None:
+    """Return the new DC id from a 406 "DC Change" body, else None."""
+    if status != 406 or not text:
+        return None
+    try:
+        payload = json.loads(text)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("ERROR_CODE") not in (2000, "2000") and not re.search(
+        r"DC Change", str(payload.get("ERROR_MESSAGE") or ""), re.I
+    ):
+        return None
+    response = payload.get("RESPONSE")
+    dc_id = response.get("id") if isinstance(response, dict) else None
+    if dc_id in (None, ""):
+        meta = payload.get("META_INFO")
+        dc_info = meta.get("dcInfo") if isinstance(meta, dict) else None
+        dc_id = dc_info.get("id") if isinstance(dc_info, dict) else None
+    value = str(dc_id).strip() if dc_id not in (None, "") else ""
+    return value if re.fullmatch(r"[A-Za-z0-9-]{1,16}", value) else None
+
+
+def rome_url_for_dc(url: str, dc_id: str) -> str:
+    """Same path/query on https://<dc_id>.rome.api.flipkart.com."""
+    parsed = urlparse(url)
+    return parsed._replace(scheme="https", netloc=f"{dc_id}.rome.api.flipkart.com").geturl()
+
+
+def _dc_routable(url: str) -> bool:
+    # location/update must stay on www (session pin stickiness, see LOCATION_UPDATE_URL).
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    if url.startswith(LOCATION_UPDATE_URL) or not parsed.path.startswith("/api/"):
+        return False
+    return host == "www.flipkart.com" or host.endswith(".rome.api.flipkart.com")
+
+
+def _body_pincode(body: dict[str, Any] | None) -> str | None:
+    context = (body or {}).get("locationContext")
+    pin = context.get("pincode") if isinstance(context, dict) else None
+    return str(pin) if pin else None
+
+
 class FlipkartSession:
     """One httpx client + cookie jar for the warm → location → page/fetch chain."""
 
@@ -1640,11 +1901,32 @@ class FlipkartSession:
         attempts: int = 3,
     ) -> Any:
         last_error = "request failed"
+        pin = _body_pincode(body)
+        routable = _dc_routable(url)
+        if routable and pin and pin in _DC_BY_PIN:
+            url = rome_url_for_dc(url, _DC_BY_PIN[pin])
         for attempt in range(attempts):
             await self.gate.wait()
             headers = _request_headers(json_body=body is not None)
             try:
                 response = await self.client.request(method, url, json=body, headers=headers)
+                # Follow chained 406 DC Change hops (wrong cache / multi-hop).
+                hops = 0
+                while (
+                    routable
+                    and hops < MAX_DC_HOPS
+                    and response.status_code == 406
+                ):
+                    dc_id = parse_dc_change(response.status_code, response.text)
+                    if not dc_id:
+                        break
+                    hops += 1
+                    url = rome_url_for_dc(url, dc_id)
+                    if pin:
+                        _DC_BY_PIN[pin] = dc_id
+                    _trace(f"  → {pin or '?'}: 406 DC Change — retry on {dc_id}.rome (hop {hops})")
+                    await self.gate.wait()
+                    response = await self.client.request(method, url, json=body, headers=headers)
             except httpx.HTTPError as error:
                 last_error = str(error)
                 if attempt + 1 < attempts:
@@ -1656,6 +1938,8 @@ class FlipkartSession:
                 continue
             if response.status_code >= 400:
                 last_error = f"HTTP Error {response.status_code}: {response.reason_phrase}"
+                if response.status_code in NO_RETRY_4XX and attempt >= 1:
+                    break
                 if attempt + 1 < attempts:
                     await asyncio.sleep(0.4 * (attempt + 1))
                 continue
@@ -1996,8 +2280,7 @@ async def fetch_product_metadata(
 
 async def fetch_pincode(
     *,
-    shared: FlipkartSession,
-    sessions: SessionPool | None,
+    sessions: SessionPool,
     pid: str,
     lid: str | None,
     place: dict[str, Any],
@@ -2008,13 +2291,22 @@ async def fetch_pincode(
     pincode = str(place.get("pincode") or "")
     label = str(place.get("place") or "")
     rows: list[dict[str, Any]] = []
-
-    if "flipkart" in channels:
-        lat = place.get("latitude")
-        lng = place.get("longitude")
-        rows.append(
-            await fetch_sellers_channel(
-                shared,
+    # One cookie jar per in-flight pin — Flipkart sellers and Minutes share it.
+    session = await sessions.checkout()
+    try:
+        # Drop prior Minutes location cookies so the next sellers call is clean.
+        session.reset_location()
+        if "banner" in channels:
+            rows.append(
+                await fetch_banner_channel(
+                    session, pid, lid, place, page_url, bind_gate=bind_gate
+                )
+            )
+        if "flipkart" in channels:
+            lat = place.get("latitude")
+            lng = place.get("longitude")
+            sellers_row = await fetch_sellers_channel(
+                session,
                 pid,
                 lid,
                 pincode,
@@ -2022,21 +2314,17 @@ async def fetch_pincode(
                 latitude=float(lat) if lat is not None else None,
                 longitude=float(lng) if lng is not None else None,
             )
-        )
+            rows.append(enrich_row_from_place(sellers_row, place))
 
-    if "minutes" in channels:
-        if sessions is None:
-            raise RuntimeError("Minutes channel requires a session pool")
-        _trace(f"▶ start {pincode} {label} (minutes)")
-        session = await sessions.checkout()
-        try:
+        if "minutes" in channels:
+            _trace(f"▶ start {pincode} {label} (minutes)")
             rows.append(
                 await fetch_minutes_for_pincode(
                     session, pid, lid, place, page_url, bind_gate=bind_gate
                 )
             )
-        finally:
-            sessions.checkin(session)
+    finally:
+        sessions.checkin(session)
 
     return merge_pincode_results(rows, pincode, label)
 
@@ -2180,6 +2468,135 @@ def prioritize_ncr_places(places: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(places, key=score)
 
 
+def pin_stats_path() -> Path | None:
+    """Pin-hit stats file; FLIPKART_PIN_STATS=0/off disables, any other value is a path."""
+    raw = (os.environ.get("FLIPKART_PIN_STATS") or "").strip()
+    if raw.lower() in {"0", "off", "false", "no"}:
+        return None
+    return Path(raw) if raw else DEFAULT_PIN_STATS
+
+
+def _read_pin_stats_unlocked(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        _trace(f"pin stats load failed ({path}): {error} — starting empty")
+        return {}
+    if not isinstance(data, dict):
+        _trace(f"pin stats load failed ({path}): not an object — starting empty")
+        return {}
+    return data
+
+
+def load_pin_stats(path: Path | None) -> dict[str, Any]:
+    if path is None:
+        return {}
+    return _read_pin_stats_unlocked(path)
+
+
+def _write_pin_stats_unlocked(data: dict[str, Any], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def save_pin_stats(data: dict[str, Any], path: Path | None) -> None:
+    """Overwrite stats file (tests / single-writer). Prefer append_pin_hit_events for scans."""
+    if path is None:
+        return
+    try:
+        _write_pin_stats_unlocked(data, path)
+    except OSError as error:
+        _trace(f"pin stats not saved: {error}")
+
+
+def append_pin_hit_events(
+    events: list[tuple[str, str | None]],
+    path: Path | None,
+) -> None:
+    """Lock, reload disk, replay this run's hits, write — safe under parallel scans."""
+    if path is None or not events:
+        return
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "a+", encoding="utf-8") as lockf:
+            if fcntl is not None:
+                fcntl.flock(lockf.fileno(), fcntl.LOCK_EX)
+            try:
+                data = _read_pin_stats_unlocked(path)
+                for pin, pid in events:
+                    record_pin_hit(data, pin, pid)
+                _write_pin_stats_unlocked(data, path)
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lockf.fileno(), fcntl.LOCK_UN)
+    except OSError as error:
+        _trace(f"pin stats not saved: {error}")
+
+
+def should_record_pin_hit(
+    *,
+    stats_enabled: bool,
+    page_seller: str | None,
+    channel: str,
+    status: str,
+    pincode: Any,
+) -> bool:
+    """Only Flipkart seller-matched deliverable pins feed adaptive order."""
+    return (
+        stats_enabled
+        and bool(page_seller)
+        and channel == "flipkart"
+        and status == "deliverable"
+        and pincode not in (None, "", "?")
+    )
+
+
+def _decay(age_seconds: float) -> float:
+    half_life = PIN_STATS_HALF_LIFE_DAYS * 86400.0
+    return 0.5 ** (max(0.0, age_seconds) / half_life)
+
+
+def record_pin_hit(stats: dict[str, Any], pincode: str, pid: str | None = None, now: float | None = None) -> None:
+    """Bump a pin's decayed hit score (deliverable + seller-matched rows only)."""
+    when = time.time() if now is None else now
+    entry = stats.setdefault(str(pincode), {})
+    last = float(entry.get("lastHitTs") or when)
+    entry["score"] = float(entry.get("score") or 0.0) * _decay(when - last) + 1.0
+    entry["hits"] = int(entry.get("hits") or 0) + 1
+    entry["lastHitTs"] = when
+    entry["last_hit"] = datetime.fromtimestamp(when, timezone.utc).isoformat()
+    if pid:
+        pids = entry.setdefault("pids", {})
+        pids[pid] = int(pids.get(pid) or 0) + 1
+
+
+def pin_hit_score(stats: dict[str, Any], pincode: str, now: float | None = None) -> float:
+    entry = stats.get(str(pincode))
+    if not isinstance(entry, dict):
+        return 0.0
+    when = time.time() if now is None else now
+    try:
+        return float(entry.get("score") or 0.0) * _decay(when - float(entry.get("lastHitTs") or when))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def prioritize_by_pin_stats(
+    places: list[dict[str, Any]],
+    stats: dict[str, Any],
+    now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Recent-hit pins first; stable sort keeps the existing (NCR-first) order for ties/unknown."""
+    if not stats:
+        return places
+    return sorted(places, key=lambda place: -pin_hit_score(stats, str(place.get("pincode") or ""), now))
+
+
 async def check_places_async(
     pid: str,
     lid: str | None,
@@ -2190,6 +2607,8 @@ async def check_places_async(
     max_seconds: float | None = None,
     page_seller: str | None = None,
     stop_after_matched: int | None = None,
+    adaptive_order: bool = True,
+    gate: RateGate | None = None,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
     """Return (rows, complete, early_exit).
 
@@ -2201,6 +2620,8 @@ async def check_places_async(
 
     stop_after_matched only applies when page_seller is set — otherwise Node may
     filter sellers and falsely see OOS after a short any-seller sample.
+
+    Pass a shared ``gate`` so metadata probe + pin scan share one 429 pause.
     """
     if "minutes" in channels:
         places = apply_verified_coords_to_places(places)
@@ -2213,13 +2634,19 @@ async def check_places_async(
         )
         if verified_n:
             _trace(f"Flipkart-verified area overlays: {verified_n}")
-    elif channels == ("flipkart",):
+    elif channels in {("flipkart",), ("banner",)}:
         places = prioritize_ncr_places(places)
+    stats_path = pin_stats_path() if adaptive_order else None
+    pin_stats = load_pin_stats(stats_path)
+    if channels == ("flipkart",) and pin_stats:
+        places = prioritize_by_pin_stats(places, pin_stats)
+
+    hit_events: list[tuple[str, str | None]] = []
     total = len(places)
     concurrency = max(1, workers)
     channel_label = "+".join(channels)
     proxy = optional_proxy_url()
-    gate = RateGate()
+    gate = gate or RateGate()
     deadline = (time.monotonic() + max_seconds) if max_seconds and max_seconds > 0 else None
     # Seller-matched early exit only — see docstring.
     effective_stop_after = (
@@ -2262,16 +2689,16 @@ async def check_places_async(
     sem = asyncio.Semaphore(concurrency)
     timeout = 12.0
 
-    shared_client = httpx.AsyncClient(**_client_kwargs(proxy, timeout, max_connections=concurrency * 2))
-    shared = FlipkartSession(shared_client, gate)
-    sessions = (
-        SessionPool(concurrency, gate, proxy, timeout)
-        if "minutes" in channels
-        else None
-    )
-    # Cap concurrent location/update a bit so Flipkart does not drop binds,
-    # but keep it high enough that workers stay busy.
-    bind_gate = asyncio.Semaphore(4) if "minutes" in channels else None
+    # Per-worker cookie jars for Flipkart sellers and Minutes (avoids shared-jar races).
+    sessions = SessionPool(concurrency, gate, proxy, timeout)
+    # Cap concurrent location/update so Flipkart does not drop binds.
+    # Minutes stays tight (4). Banner probe can run much hotter (near worker count).
+    if "minutes" in channels:
+        bind_gate: asyncio.Semaphore | None = asyncio.Semaphore(4)
+    elif "banner" in channels:
+        bind_gate = asyncio.Semaphore(min(24, concurrency))
+    else:
+        bind_gate = None
     in_flight = 0
     in_flight_lock = asyncio.Lock()
     stop_heartbeat = asyncio.Event()
@@ -2301,7 +2728,6 @@ async def check_places_async(
                     in_flight += 1
                 try:
                     return await fetch_pincode(
-                        shared=shared,
                         sessions=sessions,
                         pid=pid,
                         lid=lid,
@@ -2320,12 +2746,23 @@ async def check_places_async(
             row_channel = str(row.get("channel") or "")
             if not row_channel and channels == ("flipkart",):
                 row_channel = "flipkart"
+            if not row_channel and channels == ("banner",):
+                row_channel = "banner"
             locked = apply_page_seller_to_row(row, page_seller, channel=row_channel)
             results.append(locked)
             done += 1
             status = str(locked.get("status") or "?")
             if status == "deliverable":
                 hits += 1
+                # Seller lock already demoted mismatches; only Flipkart matched hits.
+                if should_record_pin_hit(
+                    stats_enabled=stats_path is not None,
+                    page_seller=page_seller,
+                    channel=row_channel,
+                    status=status,
+                    pincode=locked.get("pincode"),
+                ):
+                    hit_events.append((str(locked["pincode"]), pid))
             elif status == "error":
                 errors += 1
             _log_progress(done, total, hits, errors, started, locked)
@@ -2401,11 +2838,11 @@ async def check_places_async(
         await hb_task
     finally:
         stop_heartbeat.set()
-        if sessions is not None:
-            await sessions.aclose()
-        await shared_client.aclose()
+        await sessions.aclose()
         if gate.trips:
             _trace(f"rate-limit pauses: {gate.trips}")
+        if hit_events:
+            append_pin_hit_events(hit_events, stats_path)
 
     results.sort(key=lambda item: str(item.get("pincode") or ""))
     return results, complete, early_exit
@@ -2421,6 +2858,8 @@ def check_places(
     max_seconds: float | None = None,
     page_seller: str | None = None,
     stop_after_matched: int | None = None,
+    adaptive_order: bool = True,
+    gate: RateGate | None = None,
 ) -> list[dict[str, Any]]:
     rows, _complete, _early_exit = asyncio.run(
         check_places_async(
@@ -2433,6 +2872,8 @@ def check_places(
             max_seconds,
             page_seller=page_seller,
             stop_after_matched=stop_after_matched,
+            adaptive_order=adaptive_order,
+            gate=gate,
         )
     )
     return rows
@@ -2539,6 +2980,77 @@ def render(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def expand_banner_probe_pins(
+    cities_path: Path = DEFAULT_BANNER_PROBE_CITIES,
+    all_india_path: Path = DEFAULT_ALL_INDIA_PINS,
+) -> list[tuple[str, str]]:
+    """All unique pins from india-all for metro + Tier C scan cities (3-digit prefix expand).
+
+    Seed cities come from ``manual-supercoin-scan-city-pincodes.json`` (NCR/metros +
+    Tier C allowlist). Each city's seed PIN(s) contribute their 3-digit prefix; every
+    matching row in ``india-all-pincodes.csv`` is kept. Overlapping prefixes (e.g.
+    Mumbai/Thane ``400``) dedupe to one pin.
+    """
+    raw = json.loads(cities_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise ValueError(f"banner probe cities must be a list: {cities_path}")
+    by_place: dict[str, set[str]] = {}
+    seed_owner: dict[str, str] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        place = str(item.get("place") or "").strip()
+        pin = str(item.get("pincode") or "").strip()
+        if not place or len(pin) != 6 or not pin.isdigit():
+            continue
+        by_place.setdefault(place, set()).add(pin)
+        seed_owner.setdefault(pin, place)
+    if not by_place:
+        raise ValueError(f"no banner probe cities in {cities_path}")
+
+    prefixes_by_place = {place: {pin[:3] for pin in pins} for place, pins in by_place.items()}
+    wanted_prefixes = set().union(*prefixes_by_place.values())
+    by_pref: dict[str, list[str]] = {}
+    with all_india_path.open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            pin = str(row.get("pincode") or "").strip()
+            if len(pin) != 6 or not pin.isdigit():
+                continue
+            pref = pin[:3]
+            if pref in wanted_prefixes:
+                by_pref.setdefault(pref, []).append(pin)
+
+    selected: dict[str, str] = {}
+    for place in sorted(by_place):
+        for pref in sorted(prefixes_by_place[place]):
+            for pin in by_pref.get(pref, []):
+                if pin in selected:
+                    continue
+                owner = seed_owner.get(pin)
+                if owner and owner != place:
+                    continue
+                selected[pin] = place
+    for place, pins in by_place.items():
+        for pin in pins:
+            selected.setdefault(pin, place)
+    return sorted(selected.items(), key=lambda item: (item[1], item[0]))
+
+
+def write_banner_probe_pins_csv(
+    path: Path = DEFAULT_BANNER_PROBE_PINS,
+    cities_path: Path = DEFAULT_BANNER_PROBE_CITIES,
+    all_india_path: Path = DEFAULT_ALL_INDIA_PINS,
+) -> int:
+    """Rewrite ``banner-probe-pincodes.csv`` from the scan-city allowlist + all-India list."""
+    rows = expand_banner_probe_pins(cities_path, all_india_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["pincode", "place"])
+        writer.writerows(rows)
+    return len(rows)
+
+
 def build_places(args: argparse.Namespace) -> list[dict[str, Any]]:
     places: list[dict[str, Any]] = []
     known = {row["pincode"]: row for row in load_places(Path(args.cities_file))}
@@ -2573,7 +3085,7 @@ def build_places(args: argparse.Namespace) -> list[dict[str, Any]]:
         unique.append(row)
     if not unique:
         raise ValueError("no pincodes to check")
-    return unique
+    return attach_city_centroids(unique)
 
 
 def main() -> None:
@@ -2592,9 +3104,18 @@ def main() -> None:
     )
     parser.add_argument(
         "--channel",
-        choices=("flipkart", "minutes", "both"),
+        choices=("flipkart", "minutes", "both", "banner"),
         default="both",
-        help="scan Flipkart only, Minutes only, or both (default)",
+        help="flipkart sellers, Minutes, both, or banner (all-India SuperCoins page/fetch probe)",
+    )
+    parser.add_argument(
+        "--banner-probe",
+        action="store_true",
+        help=(
+            "Shortcut: channel=banner + banner-probe-pincodes.csv "
+            "(metro + Tier C cities, all pins from india-all ~3k). "
+            "Finds PINs where the yellow SuperCoins cashback banner is present."
+        ),
     )
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT))
     parser.add_argument(
@@ -2623,7 +3144,27 @@ def main() -> None:
             "Requires PDP seller lock; ignored without it. View locations should omit this."
         ),
     )
+    parser.add_argument(
+        "--no-adaptive-order",
+        action="store_true",
+        help="keep static NCR-first pin order; skip pin-hit stats (also FLIPKART_PIN_STATS=0)",
+    )
+    parser.add_argument(
+        "--seller",
+        default=None,
+        help=(
+            "Lock Flipkart deliverable pins to this seller name (case-insensitive). "
+            "Overrides PDP Fulfilled-by lock when set — use for deep scan of a known seller."
+        ),
+    )
     args = parser.parse_args()
+    if args.banner_probe:
+        args.channel = "banner"
+        if not args.file:
+            pins_path = DEFAULT_BANNER_PROBE_PINS
+            if not pins_path.is_file():
+                write_banner_probe_pins_csv(pins_path)
+            args.file = str(pins_path)
 
     try:
         target = parse_flipkart_target(args.url)
@@ -2638,15 +3179,22 @@ def main() -> None:
         channels = ("flipkart",)
     elif args.channel == "minutes":
         channels = ("minutes",)
+    elif args.channel == "banner":
+        channels = ("banner",)
     else:
         channels = ("flipkart", "minutes")
 
-    # Lock pins to yellow-banner Fulfilled-by when eligible — but resolve that
-    # seller from a pid-only PDP (ignore sticky affiliate lid). Stock API also
-    # omits lid so buy-box listing stock is visible (Timex HS lid vs RetailNet).
+    # Lock pins to a seller: CLI --seller wins; else yellow-banner Fulfilled-by
+    # from a pid-only PDP (ignore sticky affiliate lid). Stock API also omits lid.
+    # Banner probe: optional --seller filters which banner hits to keep.
     page_seller: str | None = None
     has_banner: bool | None = None
-    if args.channel == "flipkart":
+    cli_seller = clean_product_page_seller(str(args.seller).strip()) if args.seller else None
+    if cli_seller and args.channel in {"flipkart", "banner"}:
+        page_seller = cli_seller
+        _trace(f"page seller lock: {page_seller} (--seller override)")
+        print(f"Seller lock: {page_seller}", file=sys.stderr, flush=True)
+    elif args.channel == "flipkart":
         page_url = product_page_url_for_seller_lock(target)
         if page_url:
             try:
@@ -2684,6 +3232,7 @@ def main() -> None:
 
     async def _run() -> tuple[dict[str, Any], list[dict[str, Any]], bool, bool]:
         proxy = optional_proxy_url()
+        # One RateGate for metadata + pin scan so a 429 in either pauses both.
         gate = RateGate()
         client = httpx.AsyncClient(**_client_kwargs(proxy, 15.0, max_connections=4))
         session = FlipkartSession(client, gate)
@@ -2705,6 +3254,8 @@ def main() -> None:
             max_seconds=args.max_seconds,
             page_seller=page_seller,
             stop_after_matched=stop_after_matched,
+            adaptive_order=not args.no_adaptive_order,
+            gate=gate,
         )
         return meta_row, rows, complete, early_exit
 

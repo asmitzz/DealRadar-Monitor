@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Coins, Loader2, MapPin, Radar, Search, Send, Sparkles, Square, Timer, XCircle } from 'lucide-react';
+import { CheckCircle2, Coins, Flag, Loader2, MapPin, Radar, Search, Send, Sparkles, Square, Timer, XCircle } from 'lucide-react';
 import XPostModal from '@/components/x-post-modal';
 
 type Deliverable = {
@@ -20,12 +20,23 @@ type Deliverable = {
   price: number | null;
 };
 
-function mapsHref(row: Pick<Deliverable, 'mapsUrl' | 'latitude' | 'longitude' | 'address' | 'area'>) {
-  // Prefer exact lat/lng pin. Area-name search URLs zoom to a locality, not the bind point.
-  if (row.latitude != null && row.longitude != null) {
+function mapsHref(row: Pick<Deliverable, 'mapsUrl' | 'latitude' | 'longitude' | 'address' | 'area' | 'pincode' | 'place' | 'coordSource'>) {
+  // Minutes / verified store pin — exact lat/lng. Never city-centroid (wrong locality).
+  if (
+    row.latitude != null
+    && row.longitude != null
+    && row.coordSource !== 'city-centroid'
+    && row.coordSource !== 'pincode'
+  ) {
     return `https://www.google.com/maps?q=${row.latitude.toFixed(6)},${row.longitude.toFixed(6)}`;
   }
-  if (row.mapsUrl && /[?&]q=-?\d+(\.\d+)?,-?\d+(\.\d+)?/.test(row.mapsUrl)) return row.mapsUrl;
+  if (row.mapsUrl) return row.mapsUrl;
+  const pin = String(row.pincode || '').trim();
+  if (/^\d{6}$/.test(pin)) {
+    const place = (row.place || row.address || row.area || '').trim();
+    const query = place ? `${pin} ${place} India` : `${pin} India`;
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+  }
   return null;
 }
 
@@ -223,9 +234,11 @@ async function readNdjsonReport(
 
 export default function FlipkartPincodeStockPanel() {
   const [url, setUrl] = useState('');
+  const [sellerName, setSellerName] = useState('');
   const [tab, setTab] = useState<TabId>('flipkart');
   const [flipkartLoading, setFlipkartLoading] = useState(false);
   const [flipkartDeep, setFlipkartDeep] = useState(false);
+  const [bannerProbe, setBannerProbe] = useState(false);
   const [minutesLoading, setMinutesLoading] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [flipkartError, setFlipkartError] = useState('');
@@ -244,17 +257,18 @@ export default function FlipkartPincodeStockPanel() {
   const switchedToMinutes = useRef(false);
   const scanAbort = useRef<AbortController | null>(null);
   const toastTimer = useRef<number | null>(null);
-  /** Live deep-scan filter — eligibility often resolves mid-stream. */
+  /** Live deep-scan filter — manual seller input wins over eligibility banner. */
   const bannerSellerRef = useRef<string | null>(null);
+
+  const sellerLock = sellerName.trim() || (eligibility?.state === 'eligible' ? eligibility.seller?.trim() || '' : '');
 
   const flipkartDisplayReport = useMemo(() => {
     if (!flipkartReport) return null;
-    if (eligibility?.state === 'eligible' && eligibility.seller) {
-      return reportForBannerSeller(flipkartReport, eligibility.seller);
+    if (sellerLock) {
+      return reportForBannerSeller(flipkartReport, sellerLock);
     }
     return flipkartReport;
-  }, [flipkartReport, eligibility]);
-
+  }, [flipkartReport, sellerLock]);
   const activeReport = tab === 'flipkart' ? flipkartDisplayReport : minutesReport;
   const activeLoading = tab === 'flipkart' ? flipkartLoading : minutesLoading;
   const activeError = tab === 'flipkart' ? flipkartError : minutesError;
@@ -262,8 +276,7 @@ export default function FlipkartPincodeStockPanel() {
   const scanning = flipkartLoading || minutesLoading;
   const bannerSellerOos = Boolean(
     tab === 'flipkart'
-    && eligibility?.state === 'eligible'
-    && eligibility.seller
+    && sellerLock
     && flipkartReport
     && flipkartReport.deliverableCount > 0
     && (flipkartDisplayReport?.deliverableCount ?? 0) === 0,
@@ -352,7 +365,9 @@ export default function FlipkartPincodeStockPanel() {
   const checkEligibility = (signal: AbortSignal) => {
     const eligibilityId = eligibilityRequest.current + 1;
     eligibilityRequest.current = eligibilityId;
-    bannerSellerRef.current = null;
+    const manualSeller = sellerName.trim();
+    // Manual seller lock always wins for live deep-scan filtering.
+    bannerSellerRef.current = manualSeller || null;
     setEligibility({ state: 'checking', label: 'Checking SuperCoins' });
     void fetch('/api/flipkart-supercoin-eligibility', {
       method: 'POST',
@@ -363,12 +378,14 @@ export default function FlipkartPincodeStockPanel() {
       const body = await response.json() as Eligibility;
       if (eligibilityRequest.current !== eligibilityId) return;
       const next = body.state ? body : { state: 'unknown' as const, label: 'SuperCoins check failed' };
-      bannerSellerRef.current = next.state === 'eligible' && next.seller ? next.seller : null;
+      if (!manualSeller) {
+        bannerSellerRef.current = next.state === 'eligible' && next.seller ? next.seller : null;
+      }
       setEligibility(next);
     }).catch(caught => {
       if (caught instanceof DOMException && caught.name === 'AbortError') return;
       if (eligibilityRequest.current === eligibilityId) {
-        bannerSellerRef.current = null;
+        if (!manualSeller) bannerSellerRef.current = null;
         setEligibility({ state: 'unknown', label: 'SuperCoins check failed' });
       }
     });
@@ -382,6 +399,7 @@ export default function FlipkartPincodeStockPanel() {
     switchedToMinutes.current = false;
     setTab('flipkart');
     setFlipkartDeep(false);
+    setBannerProbe(false);
     setFlipkartLoading(true);
     setMinutesLoading(false);
     setFlipkartError('');
@@ -395,7 +413,11 @@ export default function FlipkartPincodeStockPanel() {
       const response = await fetch('/api/flipkart-pincode-stock', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, channel: 'flipkart' }),
+        body: JSON.stringify({
+          url,
+          channel: 'flipkart',
+          ...(sellerName.trim() ? { seller: sellerName.trim() } : {}),
+        }),
         signal,
       });
       const body = await response.json() as Report & { error?: string };
@@ -424,6 +446,7 @@ export default function FlipkartPincodeStockPanel() {
     switchedToMinutes.current = false;
     setTab('flipkart');
     setFlipkartDeep(true);
+    setBannerProbe(false);
     setFlipkartLoading(true);
     setMinutesLoading(false);
     setFlipkartError('');
@@ -437,7 +460,13 @@ export default function FlipkartPincodeStockPanel() {
       const response = await fetch('/api/flipkart-pincode-stock', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, channel: 'flipkart', deep: true, stream: true }),
+        body: JSON.stringify({
+          url,
+          channel: 'flipkart',
+          deep: true,
+          stream: true,
+          ...(sellerName.trim() ? { seller: sellerName.trim() } : {}),
+        }),
         signal,
       });
       if (!response.ok) {
@@ -481,6 +510,69 @@ export default function FlipkartPincodeStockPanel() {
     }
   };
 
+  const runBannerProbe = async () => {
+    if (!url.trim()) return;
+    await fetch('/api/flipkart-pincode-stock/stop', { method: 'POST' }).catch(() => undefined);
+    const { signal, requestId } = beginRequest();
+    switchedToMinutes.current = false;
+    setTab('flipkart');
+    setFlipkartDeep(false);
+    setBannerProbe(true);
+    setFlipkartLoading(true);
+    setMinutesLoading(false);
+    setFlipkartError('');
+    setFlipkartReport(null);
+    setFlipkartProgress(null);
+    setQuery('');
+    setPostOpen(false);
+    checkEligibility(signal);
+
+    try {
+      const response = await fetch('/api/flipkart-pincode-stock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url,
+          channel: 'banner',
+          bannerProbe: true,
+          stream: true,
+          ...(sellerName.trim() ? { seller: sellerName.trim() } : {}),
+        }),
+        signal,
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({})) as { error?: string };
+        throw new Error(body.error ?? 'Could not start banner probe');
+      }
+      const body = await readNdjsonReport(response, progress => {
+        if (scanRequest.current !== requestId || signal.aborted) return;
+        setFlipkartProgress(progress);
+        if (progress.hit?.pincode) {
+          setFlipkartReport(current => appendLiveHit(
+            current,
+            progress,
+            progressHit(progress, 'flipkart'),
+            'flipkart',
+            bannerSellerRef.current,
+          ));
+        } else {
+          setFlipkartReport(current => current ? {
+            ...current,
+            checked: Math.max(current.checked, progress.done),
+            errorCount: progress.errors,
+          } : current);
+        }
+      });
+      if (scanRequest.current !== requestId || signal.aborted) return;
+      setFlipkartReport(body);
+    } catch (caught) {
+      if (scanRequest.current !== requestId || isAbort(caught)) return;
+      setFlipkartError(caught instanceof Error ? caught.message : 'Could not finish banner probe');
+    } finally {
+      if (scanRequest.current === requestId) setFlipkartLoading(false);
+    }
+  };
+
   const runMinutes = async () => {
     if (!url.trim()) return;
     await fetch('/api/flipkart-pincode-stock/stop', { method: 'POST' }).catch(() => undefined);
@@ -490,6 +582,7 @@ export default function FlipkartPincodeStockPanel() {
     setMinutesLoading(true);
     setFlipkartLoading(false);
     setFlipkartDeep(false);
+    setBannerProbe(false);
     setMinutesError('');
     setMinutesReport(null);
     setMinutesProgress(null);
@@ -576,13 +669,16 @@ export default function FlipkartPincodeStockPanel() {
     : 0;
 
   const showMinutesLive = tab === 'minutes' && (minutesLoading || !!minutesReport);
-  const showFlipkartDeepLive = tab === 'flipkart' && flipkartDeep && (flipkartLoading || !!flipkartProgress);
+  const flipkartSweep = flipkartDeep || bannerProbe;
+  const showFlipkartSweepLive = tab === 'flipkart' && flipkartSweep && (flipkartLoading || !!flipkartProgress);
   const liveChecked = minutesProgress?.done ?? minutesReport?.checked ?? 0;
   const liveTotal = minutesProgress?.total ?? minutesReport?.checked ?? 0;
   const flipkartLiveChecked = flipkartProgress?.done ?? flipkartReport?.checked ?? 0;
   const flipkartLiveTotal = flipkartProgress?.total ?? flipkartReport?.checked ?? 0;
-  const flipkartColSpan = 5;
+  const showFlipkartMap = tab === 'flipkart';
+  const flipkartColSpan = showFlipkartMap ? 6 : 5;
   const minutesColSpan = 6;
+  const flipkartQuickLoading = flipkartLoading && !flipkartSweep;
 
   return <section className="pin-stock">
     {toast && (
@@ -609,8 +705,8 @@ export default function FlipkartPincodeStockPanel() {
           disabled={!url.trim() || scanning || stopping || postingTelegram}
           onClick={() => void runFlipkart()}
         >
-          {flipkartLoading && !flipkartDeep ? <Loader2 size={15} className="spin"/> : <MapPin size={15}/>}
-          {flipkartLoading && !flipkartDeep ? 'Flipkart…' : 'Check Flipkart'}
+          {flipkartQuickLoading ? <Loader2 size={15} className="spin"/> : <MapPin size={15}/>}
+          {flipkartQuickLoading ? 'Flipkart…' : 'Check Flipkart'}
         </button>
         <button
           className="btn secondary"
@@ -621,6 +717,16 @@ export default function FlipkartPincodeStockPanel() {
         >
           {flipkartLoading && flipkartDeep ? <Loader2 size={15} className="spin"/> : <Radar size={15}/>}
           {flipkartLoading && flipkartDeep ? 'Deep scan…' : 'Deep scan'}
+        </button>
+        <button
+          className="btn secondary"
+          type="button"
+          disabled={!url.trim() || scanning || stopping || postingTelegram}
+          onClick={() => void runBannerProbe()}
+          title="page/fetch SuperCoins banner on metro + Tier C city pins (~3,000 from the all-India list)"
+        >
+          {flipkartLoading && bannerProbe ? <Loader2 size={15} className="spin"/> : <Flag size={15}/>}
+          {flipkartLoading && bannerProbe ? 'Banner…' : 'Banner probe'}
         </button>
         <button
           className="btn secondary"
@@ -652,12 +758,30 @@ export default function FlipkartPincodeStockPanel() {
           {stopping ? 'Stopping…' : 'Stop'}
         </button>
       </div>
-      <p>Check Flipkart uses 144 city pins. Deep scan runs Flipkart sellers across all ~23,915 unique India pincodes (~10 min). Minutes is unchanged.</p>
+      <label htmlFor="flipkart-seller-name">Seller name (optional)</label>
+      <div>
+        <input
+          id="flipkart-seller-name"
+          type="text"
+          value={sellerName}
+          onChange={event => {
+            const next = event.target.value;
+            setSellerName(next);
+            bannerSellerRef.current = next.trim() || (
+              eligibility?.state === 'eligible' && eligibility.seller ? eligibility.seller : null
+            );
+          }}
+          placeholder="e.g. HSAtlastradeFashion — Flipkart / Deep / Banner lock to this seller"
+          disabled={scanning || stopping || postingTelegram}
+          autoComplete="off"
+        />
+      </div>
+      <p>Check Flipkart: 144 city pins (sellers). Deep scan: sellers across ~23,915 India pins. Banner probe: SuperCoins banner on metro + Tier C city pins only (~3,000 from the all-India list). Optional seller locks hits. Minutes unchanged.</p>
     </div>
 
     {(flipkartLoading || flipkartReport || flipkartError || minutesLoading || minutesReport || minutesError) && <div className="pin-stock-tabs" role="tablist" aria-label="Delivery channels">
       <button type="button" role="tab" aria-selected={tab === 'flipkart'} className={tab === 'flipkart' ? 'active' : ''} onClick={() => setTab('flipkart')}>
-        Flipkart
+        {bannerProbe ? 'Banner' : 'Flipkart'}
         {flipkartLoading ? <Loader2 size={12} className="spin"/> : flipkartReport ? <em>{flipkartReport.deliverableCount}</em> : null}
       </button>
       <button type="button" role="tab" aria-selected={tab === 'minutes'} className={tab === 'minutes' ? 'active' : ''} onClick={() => setTab('minutes')}>
@@ -667,7 +791,7 @@ export default function FlipkartPincodeStockPanel() {
       </button>
     </div>}
 
-    {activeLoading && tab === 'flipkart' && !flipkartDeep && <div className="pin-stock-status" role="status">
+    {activeLoading && tab === 'flipkart' && !flipkartSweep && <div className="pin-stock-status" role="status">
       <Loader2 size={18} className="spin"/>
       <div>
         <b>Checking Flipkart</b>
@@ -675,15 +799,17 @@ export default function FlipkartPincodeStockPanel() {
       </div>
     </div>}
 
-    {showFlipkartDeepLive && flipkartLoading && <div className="pin-stock-progress" role="status" aria-live="polite">
+    {showFlipkartSweepLive && flipkartLoading && <div className="pin-stock-progress" role="status" aria-live="polite">
       <div className="pin-stock-progress-head">
         <Loader2 size={18} className="spin"/>
         <div>
-          <b>Deep Flipkart scan</b>
+          <b>{bannerProbe ? 'Banner probe' : 'Deep Flipkart scan'}</b>
           <span>
             {flipkartProgress
               ? `${flipkartProgress.done} / ${flipkartProgress.total} pins · ${flipkartReport?.deliverableCount ?? flipkartProgress.hits} hits · ${flipkartProgress.elapsedSec.toFixed(0)}s`
-              : 'Starting all-India sellers sweep…'}
+              : bannerProbe
+                ? 'Starting metro + Tier C SuperCoins banner sweep…'
+                : 'Starting all-India sellers sweep…'}
           </span>
         </div>
         <strong>{flipkartPercent}%</strong>
@@ -728,42 +854,55 @@ export default function FlipkartPincodeStockPanel() {
           <b>{eligibility.state === 'eligible' ? `SuperCoins eligible · ${eligibility.percentage}%` : eligibility.label}</b>
           {eligibility.state !== 'unknown' && <span>{
             eligibility.state === 'eligible'
-              ? (eligibility.seller
-                ? `Banner seller ${eligibility.seller}. Pins below are only for this seller.`
+              ? (sellerLock
+                ? `Seller lock ${sellerLock}. Pins below are only for this seller.`
                 : 'Cashback is more than half the selling price.')
               : eligibility.state === 'checking'
                 ? 'Reading the yellow banner on the logged-in page.'
                 : 'The yellow banner is missing, or cashback is not more than half the price.'
           }</span>}
+          {sellerName.trim() && eligibility.state !== 'eligible' && (
+            <span>Manual seller lock: {sellerName.trim()}. Pins below are only for this seller.</span>
+          )}
+        </div>
+      </div>}
+      {!eligibility && sellerName.trim() && tab === 'flipkart' && <div className="pin-supercoin eligible" role="status">
+        <Coins size={22}/>
+        <div>
+          <small>Seller lock</small>
+          <b>{sellerName.trim()}</b>
+          <span>Pins below are only for this seller.</span>
         </div>
       </div>}
       <header>
         <div><small>PRODUCT</small><h2>{(productReport || minutesReport)?.title || (productReport || minutesReport)?.pid || 'Scanning…'}</h2><p>{(productReport || minutesReport)?.seller || 'Seller unavailable'}{tab === 'flipkart' && flipkartPriceRange ? ` · ${flipkartPriceRange}` : (productReport || minutesReport)?.price != null ? ` · ${money((productReport || minutesReport)!.price!)}` : ''}</p></div>
         <div className="pin-stock-side">
           {activeReport && !minutesLoading && !flipkartLoading && <button className="btn primary" type="button" onClick={() => setPostOpen(true)}><Sparkles size={14}/>Generate X post</button>}
-          {activeReport && <div className="pin-stock-count"><b>{activeReport.deliverableCount}</b><span>of {tab === 'minutes' && minutesLoading ? `${liveChecked}/${liveTotal}` : tab === 'flipkart' && flipkartLoading && flipkartDeep ? `${flipkartLiveChecked}/${flipkartLiveTotal}` : activeReport.checked} pincodes{((minutesLoading && tab === 'minutes') || (flipkartLoading && flipkartDeep && tab === 'flipkart')) ? ' · live' : activeReport.complete === false ? ' (partial)' : ''}</span></div>}
+          {activeReport && <div className="pin-stock-count"><b>{activeReport.deliverableCount}</b><span>of {tab === 'minutes' && minutesLoading ? `${liveChecked}/${liveTotal}` : tab === 'flipkart' && flipkartLoading && flipkartSweep ? `${flipkartLiveChecked}/${flipkartLiveTotal}` : activeReport.checked} pincodes{((minutesLoading && tab === 'minutes') || (flipkartLoading && flipkartSweep && tab === 'flipkart')) ? ' · live' : activeReport.complete === false ? ' (partial)' : ''}</span></div>}
         </div>
       </header>
 
       {activeReport?.complete === false && !minutesLoading && tab === 'minutes' && <div className="pin-stock-status" role="status"><MapPin size={18}/><div><b>Partial Minutes scan</b><span>Stopped at the time budget so the UI stays responsive. Hits below are from the pins checked so far (metros first).</span></div></div>}
       {activeReport && places.length > 0 && <div className="pin-stock-places">{places.map(([place, count]) => <span key={place}>{place}<b>{count}</b></span>)}</div>}
-      {activeReport && (activeReport.deliverableCount === 0 ? (!minutesLoading || tab !== 'minutes') && !(flipkartLoading && flipkartDeep && tab === 'flipkart') && <div className="pin-stock-status"><MapPin size={18}/><div><b>{bannerSellerOos ? 'SuperCoins seller out of stock' : `Not deliverable on ${tab === 'flipkart' ? 'Flipkart' : 'Minutes'}`}</b><span>{
+      {activeReport && (activeReport.deliverableCount === 0 ? (!minutesLoading || tab !== 'minutes') && !(flipkartLoading && flipkartSweep && tab === 'flipkart') && <div className="pin-stock-status"><MapPin size={18}/><div><b>{bannerSellerOos ? 'Seller out of stock' : bannerProbe ? 'No SuperCoins banner' : `Not deliverable on ${tab === 'flipkart' ? 'Flipkart' : 'Minutes'}`}</b><span>{
         bannerSellerOos
-          ? `${eligibility?.seller} has the yellow banner on this link, but none of the checked pins are deliverable for that seller (${flipkartReport?.deliverableCount ?? 0} pins belong to other sellers).`
+          ? `${sellerLock} is locked, but none of the checked pins are deliverable for that seller (${flipkartReport?.deliverableCount ?? 0} pins belong to other sellers).`
           : tab === 'minutes'
             ? 'No seeded area under the checked pincodes returned Minutes delivery for this listing.'
-            : flipkartDeep
+            : bannerProbe
+              ? 'None of the metro / Tier C city pins showed the yellow SuperCoins cashback banner for this listing.'
+              : flipkartDeep
               ? 'None of the ~23,915 unique India pincodes returned Flipkart sellers delivery for this listing.'
               : 'None of the checked city pincodes can receive this listing on Flipkart right now.'
       }</span></div></div> : <>
-        <div className="pin-stock-search"><Search size={15}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder={tab === 'minutes' ? 'Filter by pincode, city, area, address or delivery' : 'Filter by pincode, city, seller, price or delivery'} aria-label="Filter pincode results"/></div>
+        <div className="pin-stock-search"><Search size={15}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder={tab === 'minutes' ? 'Filter by pincode, city, area, address or delivery' : bannerProbe ? 'Filter by pincode, city, seller or banner text' : 'Filter by pincode, city, seller, price or delivery'} aria-label="Filter pincode results"/></div>
         <div className="pin-stock-table-wrap">
           <table>
-            <thead><tr><th>Pincode</th><th>Place</th>{tab === 'minutes' && <th>Area</th>}{tab === 'minutes' && <th>Address</th>}{tab === 'flipkart' && <th>Seller</th>}{tab === 'flipkart' && <th>Price</th>}<th>Delivery</th>{tab === 'minutes' && <th>Map</th>}</tr></thead>
+            <thead><tr><th>Pincode</th><th>Place</th>{tab === 'minutes' && <th>Area</th>}{tab === 'minutes' && <th>Address</th>}{tab === 'flipkart' && <th>Seller</th>}{tab === 'flipkart' && <th>Price</th>}<th>{bannerProbe ? 'Banner' : 'Delivery'}</th>{(tab === 'minutes' || showFlipkartMap) && <th>Map</th>}</tr></thead>
             <tbody>
               {rows.map((row, index) => {
-                const href = tab === 'minutes' ? mapsHref(row) : null;
-                return <tr key={row.pincode} className={((minutesLoading && tab === 'minutes') || (flipkartLoading && flipkartDeep && tab === 'flipkart')) && index === 0 ? 'pin-stock-new' : undefined}>
+                const href = (tab === 'minutes' || showFlipkartMap) ? mapsHref(row) : null;
+                return <tr key={row.pincode} className={((minutesLoading && tab === 'minutes') || (flipkartLoading && flipkartSweep && tab === 'flipkart')) && index === 0 ? 'pin-stock-new' : undefined}>
                 <td>{row.pincode}</td>
                 <td>{row.place || '—'}</td>
                 {tab === 'minutes' && <td>{row.area || '—'}</td>}
@@ -771,7 +910,7 @@ export default function FlipkartPincodeStockPanel() {
                 {tab === 'flipkart' && <td>{row.seller || '—'}</td>}
                 {tab === 'flipkart' && <td className="pin-stock-price">{row.price != null ? money(row.price) : '—'}</td>}
                 <td>{row.delivery || 'Deliverable'}</td>
-                {tab === 'minutes' && <td>{href ? <a className="pin-stock-maps" href={href} target="_blank" rel="noreferrer">Maps</a> : '—'}</td>}
+                {(tab === 'minutes' || showFlipkartMap) && <td>{href ? <a className="pin-stock-maps" href={href} target="_blank" rel="noreferrer">Maps</a> : '—'}</td>}
               </tr>;
               })}
               {rows.length === 0 && <tr><td colSpan={tab === 'minutes' ? minutesColSpan : flipkartColSpan}>No pincodes match that filter.</td></tr>}

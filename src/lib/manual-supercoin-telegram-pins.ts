@@ -1,6 +1,7 @@
 import {
   answerTelegramCallbackQuery,
   editTelegramMessageText,
+  telegramResultMessageId,
   escapeHtml,
   getTelegramBotUsername,
   sendTelegramDocument,
@@ -20,13 +21,13 @@ import {
   manualSupercoinPinsHtmlFilename,
 } from './manual-supercoin-pins-html';
 import {
+  isManualSupercoinPinRefreshInFlight,
   scheduleManualSupercoinPinRefresh,
   type ManualSupercoinPinRefreshResult,
 } from './manual-supercoin-pin-refresh';
 import {
   getManualSupercoinWatch,
   manualSupercoinLocationsUrl,
-  manualSupercoinShouldQueueFullPinPass,
 } from './manual-supercoin-watches';
 
 /** Public https host only — localhost/LAN URLs are useless for channel users. */
@@ -47,6 +48,23 @@ export function isPublicAppBaseUrl(baseUrl = process.env.APP_PUBLIC_BASE_URL) {
 
 const PINS_PER_PAGE = 25;
 
+/** Banner + DM copy when a full pin pass found nothing deliverable. */
+export const MANUAL_SUPERCOIN_NO_DELIVERY_LOCATIONS_MSG =
+  'No delivery locations found. The product may be out of stock, or it delivers somewhere we don’t have an exact pin for.';
+
+/**
+ * Explicit empty `stock_pins` [] from a View locations full pass (partial cleared).
+ * null/missing pins ≠ cached empty — those still Fetching.
+ */
+export function manualSupercoinCachedNoLocations(watch: {
+  stockPins?: unknown;
+  stockPinsPartial?: boolean | null;
+}) {
+  return Array.isArray(watch.stockPins)
+    && watch.stockPins.length === 0
+    && !watch.stockPinsPartial;
+}
+
 /** Telegram retries unanswered callbacks; ignore the same query id for a short window. */
 const recentCallbackIds = new Map<string, number>();
 const CALLBACK_DEDUP_MS = 120_000;
@@ -57,6 +75,37 @@ const CALLBACK_DEDUP_MS = 120_000;
  */
 const latestPinsPageByMessage = new Map<string, { page: number; at: number }>();
 const PINS_PAGE_TRACK_MS = 30 * 60_000;
+
+/** In-flight first Fetching DM — later clicks join this message instead of sending another. */
+const pendingFetchDmByProductUser = new Map<string, { chatId: number; messageId: number; at: number }>();
+const PENDING_FETCH_DM_MS = 3 * 60_000;
+
+function pendingFetchDmKey(productId: string, userId: number) {
+  return `${productId}:${userId}`;
+}
+
+function rememberPendingFetchDm(productId: string, userId: number, chatId: number, messageId: number) {
+  pendingFetchDmByProductUser.set(pendingFetchDmKey(productId, userId), {
+    chatId,
+    messageId,
+    at: Date.now(),
+  });
+}
+
+function peekPendingFetchDm(productId: string, userId: number) {
+  const key = pendingFetchDmKey(productId, userId);
+  const row = pendingFetchDmByProductUser.get(key);
+  if (!row) return null;
+  if (Date.now() - row.at > PENDING_FETCH_DM_MS) {
+    pendingFetchDmByProductUser.delete(key);
+    return null;
+  }
+  return row;
+}
+
+function clearPendingFetchDm(productId: string, userId: number) {
+  pendingFetchDmByProductUser.delete(pendingFetchDmKey(productId, userId));
+}
 
 function pinsMessageKey(chatId: string | number, messageId: number) {
   return `${chatId}:${messageId}`;
@@ -239,6 +288,48 @@ type PinRefreshPushTarget = {
   isPrivatePinsMessage: boolean;
 };
 
+async function editPlaceholderPinsMessage(
+  target: PinRefreshPushTarget,
+  statusLine: string,
+) {
+  if (target.chatId == null || target.messageId == null) {
+    console.error(JSON.stringify({
+      event: 'manual_supercoin_pins_refresh_edit_skipped',
+      productId: target.productId,
+      reason: 'missing_chat_or_message',
+      chatId: target.chatId ?? null,
+      messageId: target.messageId ?? null,
+    }));
+    return;
+  }
+  try {
+    await editTelegramMessageText({
+      chatId: target.chatId,
+      messageId: target.messageId,
+      text: [
+        `<b>Locations</b>`,
+        `<b>${escapeHtml(cleanManualSupercoinTitle(target.title, target.label))}</b>`,
+        statusLine,
+      ].join('\n'),
+    });
+    console.log(JSON.stringify({
+      event: 'manual_supercoin_pins_refresh_edited',
+      productId: target.productId,
+      chatId: target.chatId,
+      messageId: target.messageId,
+      statusLine,
+    }));
+  } catch (error) {
+    console.error(JSON.stringify({
+      event: 'manual_supercoin_pins_refresh_edit_failed',
+      productId: target.productId,
+      chatId: target.chatId,
+      messageId: target.messageId,
+      error: error instanceof Error ? error.message : String(error),
+    }));
+  }
+}
+
 async function pushRefreshedPinsToUser(
   target: PinRefreshPushTarget,
   result: ManualSupercoinPinRefreshResult,
@@ -247,7 +338,13 @@ async function pushRefreshedPinsToUser(
   const nextPins = result.pins;
   const priorSignature = pinsSignature(target.priorPins);
   const nextSignature = pinsSignature(nextPins);
-  if (priorSignature === nextSignature) return;
+  // Empty→empty used to bail here, so the "Fetching all delivery locations…" DM
+  // never got replaced after a 0-pin refresh.
+  const placeholderNeedsUpdate = target.priorPins.length === 0
+    && nextPins.length === 0
+    && target.chatId != null
+    && target.messageId != null;
+  if (priorSignature === nextSignature && !placeholderNeedsUpdate) return;
 
   if (!nextPins.length) {
     // A weak pass must not turn a locations DM into "out of stock", and must not
@@ -255,28 +352,11 @@ async function pushRefreshedPinsToUser(
     if (!result.confidentOutOfStock) {
       if (target.priorPins.length > 0) return;
       if (target.chatId == null || target.messageId == null) return;
-      await editTelegramMessageText({
-        chatId: target.chatId,
-        messageId: target.messageId,
-        text: [
-          `<b>Locations</b>`,
-          `<b>${escapeHtml(cleanManualSupercoinTitle(target.title, target.label))}</b>`,
-          'Could not refresh locations right now. Try again in a moment.',
-        ].join('\n'),
-      }).catch(() => undefined);
+      await editPlaceholderPinsMessage(target, 'Could not refresh locations right now. Try again in a moment.');
       return;
     }
-    const text = 'Out of stock — no delivery locations right now.';
     if (target.chatId == null || target.messageId == null) return;
-    await editTelegramMessageText({
-      chatId: target.chatId,
-      messageId: target.messageId,
-      text: [
-        `<b>Locations</b>`,
-        `<b>${escapeHtml(cleanManualSupercoinTitle(target.title, target.label))}</b>`,
-        text,
-      ].join('\n'),
-    }).catch(() => undefined);
+    await editPlaceholderPinsMessage(target, MANUAL_SUPERCOIN_NO_DELIVERY_LOCATIONS_MSG);
     return;
   }
 
@@ -339,7 +419,11 @@ function scheduleViewLocationsPinRefresh(target: PinRefreshPushTarget) {
       confidentOutOfStock: result.ok && !result.skipped ? result.confidentOutOfStock : undefined,
       error: result.ok ? undefined : result.error,
     }));
-    await pushRefreshedPinsToUser(target, result);
+    try {
+      await pushRefreshedPinsToUser(target, result);
+    } finally {
+      if (target.userId != null) clearPendingFetchDm(target.productId, target.userId);
+    }
   });
 }
 
@@ -394,10 +478,9 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
   // View locations button also uses mode=page (page 0). Only skip stock re-run on
   // Prev/Next edits of an existing Locations DM — not on the first channel click.
   const isPagerNavigation = canEditPrivatePinsMessage && parsed.mode === 'page';
-  const needsFullPinPass = manualSupercoinShouldQueueFullPinPass({
-    stockPinsPartial: watch.stockPinsPartial,
-    isPagerNavigation,
-  }) || (!isPagerNavigation && pins.length === 0);
+  // Only cold-path when we have nothing to show. Partial samples with pins are still
+  // served as cache + BG refresh (do not force Fetching and ignore the list).
+  const needsFullPinPass = !isPagerNavigation && pins.length === 0;
   const refreshTarget: PinRefreshPushTarget = {
     productId: parsed.productId,
     label: watch.label,
@@ -452,10 +535,104 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     }
   };
 
-  // Partial scan sample: do NOT show the short pin list. Queue a full pass and
-  // return quickly so telegram-poll is not blocked for ~STOCK_TIMEOUT_MS.
+  // No usable pin list yet: toast / banner, fetch in BG (or join in-flight), cache result.
+  // Cached empty after a full pass: banner (not "Locations sent to DM").
+  // In-flight: never send a second Fetching DM — join the existing refresh.
   if (needsFullPinPass) {
-    await answerOnce({ text: 'Fetching all locations…' });
+    const cachedNoLocations = pins.length === 0 && manualSupercoinCachedNoLocations(watch);
+    if (cachedNoLocations && !isPagerNavigation) {
+      await answerOnce({
+        text: MANUAL_SUPERCOIN_NO_DELIVERY_LOCATIONS_MSG,
+        showAlert: true,
+      });
+      // Quiet BG refresh — only DM if locations appear.
+      scheduleManualSupercoinPinRefresh(parsed.productId, async result => {
+        console.log(JSON.stringify({
+          event: 'manual_supercoin_pin_refresh',
+          productId: parsed.productId,
+          ok: result.ok,
+          skipped: result.ok ? Boolean(result.skipped) : false,
+          reason: result.ok && result.skipped ? result.reason : undefined,
+          inStock: result.ok && !result.skipped ? result.inStock : undefined,
+          pins: result.ok && !result.skipped ? result.pins.length : undefined,
+          confidentOutOfStock: result.ok && !result.skipped ? result.confidentOutOfStock : undefined,
+          error: result.ok ? undefined : result.error,
+          trigger: 'view_locations_cached_empty',
+        }));
+        if (!result.ok || result.skipped || !result.pins.length) return;
+        if (userId == null) return;
+        if (parsed.mode === 'html') {
+          const chatId = query.message?.chat?.type === 'private' && existingChatId != null
+            ? existingChatId
+            : userId;
+          const productTitle = cleanManualSupercoinTitle(watch.title, watch.label);
+          await sendTelegramDocument({
+            chatId,
+            filename: manualSupercoinPinsHtmlFilename(),
+            bytes: buildManualSupercoinPinsFilterHtml({
+              productId: parsed.productId,
+              label: watch.label,
+              title: watch.title,
+              seller: result.seller,
+              pins: result.pins,
+            }),
+            contentType: 'text/html; charset=utf-8',
+            caption: `Filter locations · ${productTitle}\nOpen in Chrome and type a pincode or city.`,
+          }).catch(() => undefined);
+          return;
+        }
+        const pagePayload = formatManualSupercoinPinsTelegramPage({
+          label: watch.label,
+          title: watch.title,
+          seller: result.seller,
+          pins: result.pins,
+          page: 0,
+        });
+        const keyboard = manualSupercoinPinsPagerKeyboard(
+          parsed.productId,
+          pagePayload.page,
+          pagePayload.totalPages,
+          result.pins.length,
+        );
+        const sent = await sendTelegramMessage({
+          chatId: userId,
+          text: pagePayload.text,
+          inlineKeyboard: keyboard,
+        }).catch(() => undefined);
+        const sentMessageId = sent ? telegramResultMessageId(sent) ?? undefined : undefined;
+        if (sentMessageId != null) rememberPinsMessagePage(userId, sentMessageId, 0);
+      });
+      return {
+        handled: true as const,
+        ok: true as const,
+        mode: 'oos_cached' as const,
+        refreshQueued: true as const,
+      };
+    }
+
+    // Same product already fetching — toast only, reuse the existing Fetching DM.
+    if (userId != null && isManualSupercoinPinRefreshInFlight(parsed.productId)) {
+      const pending = peekPendingFetchDm(parsed.productId, userId);
+      await answerOnce({ text: 'Locations sent to your DM.' });
+      scheduleViewLocationsPinRefresh({
+        productId: parsed.productId,
+        label: watch.label,
+        title: watch.title,
+        page: 0,
+        priorPins: [],
+        userId,
+        chatId: pending?.chatId ?? userId,
+        messageId: pending?.messageId,
+        isPrivatePinsMessage: true,
+      });
+      return {
+        handled: true as const,
+        ok: true as const,
+        mode: 'dm' as const,
+        refreshQueued: true as const,
+        joinedInFlight: true as const,
+      };
+    }
 
     if (parsed.mode === 'html') {
       const chatId = query.message?.chat?.type === 'private' && existingChatId != null
@@ -468,6 +645,9 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
         });
         return { handled: true as const, ok: false as const, reason: 'no_user' };
       }
+      await answerOnce({
+        text: 'Filter page sent — open the HTML file in Chrome.',
+      });
       scheduleManualSupercoinPinRefresh(parsed.productId, async result => {
         console.log(JSON.stringify({
           event: 'manual_supercoin_pin_refresh',
@@ -497,7 +677,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
               `<b>Locations</b>`,
               `<b>${escapeHtml(cleanManualSupercoinTitle(watch.title, watch.label))}</b>`,
               result.confidentOutOfStock
-                ? 'Out of stock — no delivery locations right now.'
+                ? MANUAL_SUPERCOIN_NO_DELIVERY_LOCATIONS_MSG
                 : 'Could not refresh locations right now. Try again in a moment.',
             ].join('\n'),
           }).catch(() => undefined);
@@ -536,6 +716,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     }
 
     try {
+      await answerOnce({ text: 'Locations sent to your DM.' });
       const placeholder = [
         `<b>Locations</b>`,
         `<b>${escapeHtml(cleanManualSupercoinTitle(watch.title, watch.label))}</b>`,
@@ -545,11 +726,16 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
         chatId: userId,
         text: placeholder,
       });
-      const sentMessageId = typeof (sent.result as { message_id?: unknown } | undefined)?.message_id === 'number'
-        ? (sent.result as { message_id: number }).message_id
-        : undefined;
-      if (sentMessageId != null) {
+      const sentMessageId = telegramResultMessageId(sent) ?? undefined;
+      if (sentMessageId == null) {
+        console.error(JSON.stringify({
+          event: 'manual_supercoin_pins_placeholder_missing_id',
+          productId: parsed.productId,
+          userId,
+        }));
+      } else {
         rememberPinsMessagePage(userId, sentMessageId, 0);
+        rememberPendingFetchDm(parsed.productId, userId, userId, sentMessageId);
       }
       scheduleViewLocationsPinRefresh({
         productId: parsed.productId,
@@ -583,7 +769,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     const scanCompleted = Boolean(watch.stockCheckedAt);
     const outOfStock = watch.inStock === false;
     const text = scanCompleted && outOfStock
-      ? 'Out of stock — no delivery locations right now.'
+      ? MANUAL_SUPERCOIN_NO_DELIVERY_LOCATIONS_MSG
       : 'No locations saved yet. Wait for the next scan.';
     await answerOnce({
       text,

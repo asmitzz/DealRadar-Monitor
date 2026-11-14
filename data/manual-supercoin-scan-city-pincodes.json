@@ -864,6 +864,19 @@
     "state": "Chattisgarh"
   },
   {
+    "pincode": "495001",
+    "place": "Bilaspur",
+    "areas": [
+      "Bilaspur (Bilaspur-CGH)",
+      "Bilaspur Kutchery (Bilaspur-CGH)",
+      "Gole Bazar Bilaspur",
+      "Juna Bilaspur",
+      "Kilaward Bilaspur",
+      "Mangla"
+    ],
+    "state": "Chattisgarh"
+  },
+  {
     "pincode": "500001",
     "place": "Hyderabad",
     "areas": [
@@ -1199,6 +1212,31 @@
       "Meria Bazar",
       "Nimasahi",
       "Pattapole"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "766001",
+    "place": "Bhawanipatna",
+    "areas": [
+      "Bhawanipatna",
+      "Bhawanipatna B.B.Pada",
+      "Bhawanipatna Collectorate",
+      "Bhawanipatna CollegeSquare",
+      "Bhawanipatna Naktiguda",
+      "Bhawanipatna Stadium"
+    ],
+    "state": "Odisha"
+  },
+  {
+    "pincode": "768001",
+    "place": "Sambalpur",
+    "areas": [
+      "Sambalpur",
+      "Bss Nagar",
+      "Golebazar",
+      "Jharuapara",
+      "Sambalpur Court"
     ],
     "state": "Odisha"
   },

@@ -12,8 +12,7 @@ import {
   flipkartCookieHeader,
   getManualSupercoinWatch,
   manualSupercoinWatchPageUrl,
-  updateManualSupercoinStock,
-  upsertManualSupercoinWatch,
+  updateManualSupercoinStockPinsOnly,
 } from './manual-supercoin-watches';
 
 const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
@@ -25,6 +24,8 @@ const STOCK_TIMEOUT_MS = Math.max(
 
 /** In-process dedupe so rapid View locations clicks don't stack stock workers. */
 const refreshing = new Set<string>();
+/** Shared promise so every View locations click gets the same finished result. */
+const inFlight = new Map<string, Promise<ManualSupercoinPinRefreshResult>>();
 
 type StockReport = {
   deliverableCount?: number;
@@ -164,8 +165,7 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
     }
 
     try {
-      // Fresh PDP seller — View locations used to lock onto a stale stock seller
-      // (e.g. BappaAssociates) while the yellow banner was Fulfilled by Wizrob.
+      // Fresh PDP seller for pin filtering only — do NOT upsert watch / stock flags.
       let hasBanner = watch.hasBanner;
       let bannerSeller = watch.seller;
       try {
@@ -179,10 +179,6 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
         });
         hasBanner = check.hasBanner;
         bannerSeller = check.seller ?? watch.seller;
-        // A single HTML miss must not clear a known SuperCoins banner.
-        if (check.hasBanner || !watch.hasBanner) {
-          await upsertManualSupercoinWatch(check, true);
-        }
       } catch {
         // Keep stored banner/seller if the PDP re-check fails; still refresh pins.
       }
@@ -214,13 +210,12 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
       });
       const checked = Number(stock.checked ?? 0);
 
-      if (decision.persist) {
-        await updateManualSupercoinStock({
+      // View locations: persist ONLY stock_pins (+ partial=false). Never touch
+      // in_stock / previously_in_stock / seller / stock_checked / notify fields.
+      const shouldWritePins = decision.persist || decision.pins.length > 0;
+      if (shouldWritePins) {
+        await updateManualSupercoinStockPinsOnly({
           productId,
-          inStock: decision.inStock,
-          deliverableCount: decision.pins.length,
-          checked,
-          seller: decision.seller,
           pins: decision.pins,
           pinsPartial: false,
         });
@@ -237,14 +232,7 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      // Don't wipe stock / pins on timeout — that falsely looks like OOS for notify + View locations.
-      await updateManualSupercoinStock({
-        productId,
-        inStock: Boolean(watch.inStock),
-        deliverableCount: Number(watch.stockDeliverableCount ?? 0),
-        checked: Number(watch.stockChecked ?? 0),
-        error: message,
-      }).catch(() => undefined);
+      // Do not write stock/error columns on View locations failure.
       return { ok: false, productId, error: message };
     }
   } finally {
@@ -252,11 +240,28 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
   }
 }
 
+/** True while a View locations / pin refresh is already running for this product. */
+export function isManualSupercoinPinRefreshInFlight(productId: string) {
+  return inFlight.has(productId);
+}
+
+/** Shared in-flight refresh — View locations joins this instead of starting a second Fetching DM. */
+export function manualSupercoinPinRefreshPromise(productId: string) {
+  let pending = inFlight.get(productId);
+  if (!pending) {
+    pending = refreshManualSupercoinPins(productId).finally(() => {
+      inFlight.delete(productId);
+    });
+    inFlight.set(productId, pending);
+  }
+  return pending;
+}
+
 export function scheduleManualSupercoinPinRefresh(
   productId: string,
   onDone?: (result: ManualSupercoinPinRefreshResult) => void | Promise<void>,
 ) {
-  void refreshManualSupercoinPins(productId)
+  void manualSupercoinPinRefreshPromise(productId)
     .then(async result => {
       if (onDone) await onDone(result);
     })
