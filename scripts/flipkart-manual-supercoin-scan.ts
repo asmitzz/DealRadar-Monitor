@@ -22,6 +22,7 @@ import {
   type ManualSupercoinWatch,
 } from '../src/lib/manual-supercoin-watches';
 import {
+  decideManualSupercoinStockNotify,
   detectManualSupercoinPriceChange,
   formatManualSupercoinStockTelegramMessage,
   isBrillareManualSupercoinWatch,
@@ -29,7 +30,6 @@ import {
   notifyManualSupercoinStockIfConfigured,
   pinsMatchingSeller,
   resolveManualSupercoinSeller,
-  shouldRemindManualSupercoinStock,
   shouldRunManualSupercoinProductScan,
   type ManualSupercoinPriceChange,
   type StockPin,
@@ -420,35 +420,24 @@ export async function runManualSupercoinScan(options?: {
       const priceChange = wasInStock && inStock
         ? detectManualSupercoinPriceChange(previousPrice, check.price)
         : null;
-      const shouldNotifyNewStock = Boolean(check.eligible && inStock && !wasInStock && seller);
-      const shouldNotifyPriceChange = Boolean(check.eligible && inStock && wasInStock && seller && priceChange);
-      // Still eligible + stocked at same price: re-post normal template every N hours.
-      const shouldNotifyReminder = Boolean(
-        check.eligible
-        && inStock
-        && wasInStock
-        && seller
-        && !priceChange
-        && shouldRemindManualSupercoinStock({ lastStockNotifiedAt: watch.lastStockNotifiedAt }),
-      );
+      const decision = decideManualSupercoinStockNotify({
+        eligible: Boolean(check.eligible),
+        inStock,
+        wasInStock,
+        hasSeller: Boolean(seller),
+        priceChange,
+        lastStockNotifiedAt: watch.lastStockNotifiedAt,
+      });
+      const shouldNotifyNewStock = decision.shouldNotifyNewStock;
+      const shouldNotifyPriceChange = decision.shouldNotifyPriceChange;
+      const shouldNotifyReminder = decision.shouldNotifyReminder;
       // Queue only: a failed first alert leaves previously_in_stock set and last_stock_notified_at null.
-      const shouldNotifyUnsentFirst = Boolean(
-        queueNotify
-        && check.eligible
-        && inStock
-        && wasInStock
-        && seller
-        && !priceChange
-        && !watch.lastStockNotifiedAt,
-      );
+      // Direct (non-queue) send marks notified in the same stock write when it succeeds.
+      const shouldNotifyUnsentFirst = Boolean(queueNotify && decision.shouldNotifyUnsentFirst);
       let notified = false;
 
       if (shouldNotifyNewStock || shouldNotifyPriceChange || shouldNotifyReminder || shouldNotifyUnsentFirst) {
-        const notifyKind = shouldNotifyPriceChange
-          ? 'price_change'
-          : shouldNotifyReminder
-            ? 'reminder'
-            : (watch.lastStockNotifiedAt ? 'restock' : 'first_stock');
+        const notifyKind = (decision.kind ?? 'first_stock') as ManualSupercoinNotifyKind;
         // Safety net: Brillare / scan_notify=false are filtered before processStock.
         // Brillare → end-of-scan digest only (never per-product spam).
         if (isBrillareManualSupercoinWatch(watch) || isBrillareManualSupercoinWatch(check)) {

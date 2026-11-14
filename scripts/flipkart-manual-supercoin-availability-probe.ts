@@ -12,20 +12,21 @@ import {
 } from '../src/lib/manual-supercoin-availability-probe';
 import { readProductHtmlOffer, readProductPageSeller } from '../src/lib/flipkart-supercoins';
 import {
+  decideManualSupercoinStockNotify,
   detectManualSupercoinPriceChange,
   formatManualSupercoinStockTelegramMessage,
   isBrillareManualSupercoinWatch,
   notifyManualSupercoinStockIfConfigured,
-  shouldRemindManualSupercoinStock,
+  previouslyInStockAfterProbe,
   type ManualSupercoinPriceChange,
 } from '../src/lib/manual-supercoin-notify';
 import {
   buyUrlForManualSupercoinWatch,
+  clearManualSupercoinStockNotified,
   flipkartCookieHeader,
   getManualSupercoinAffiliateProvider,
   listManualSupercoinWatches,
   manualSupercoinWatchPageUrl,
-  markManualSupercoinStockNotified,
   setManualSupercoinTelegramMessageId,
   shouldSendManualScanTelegram,
   updateManualSupercoinStock,
@@ -160,20 +161,41 @@ async function applyProbeStockAndMaybeNotify(input: {
   const { watch, html, inStock, eligible, telegramEnabled } = input;
   const offer = readProductHtmlOffer(html);
   const seller = offer.seller || readProductPageSeller(html) || watch.seller?.trim() || null;
+  const hasSeller = Boolean(seller);
   const previousPrice = watch.price;
   const nextPrice = offer.price ?? watch.price;
   const wasInStock = Boolean(watch.previouslyInStock);
   const priceChange = wasInStock && inStock
     ? detectManualSupercoinPriceChange(previousPrice, nextPrice)
     : null;
+  const previouslyInStock = previouslyInStockAfterProbe({ inStock, hasSeller, wasInStock });
 
   const deliverableCount = inStock
     ? Math.max(1, Number(watch.stockDeliverableCount ?? 0) || 1)
     : 0;
 
+  const canTelegram = Boolean(
+    telegramEnabled
+    && shouldSendManualScanTelegram(watch)
+    && !isBrillareManualSupercoinWatch(watch)
+    && eligible
+    && inStock
+    && hasSeller,
+  );
+  const decision = decideManualSupercoinStockNotify({
+    eligible,
+    inStock,
+    wasInStock,
+    hasSeller,
+    priceChange,
+    lastStockNotifiedAt: watch.lastStockNotifiedAt,
+  });
+  const willNotify = canTelegram && decision.shouldNotify;
+
   // DB first — always, so previously_in_stock / in_stock stay in sync with the probe.
-  // Restock (was OOS → in stock) with no pin list clears stock_pins to null inside
-  // updateManualSupercoinStock so View locations shows Fetching, not stale OOS [].
+  // OOS clears last_stock_notified_at. Notify path marks last_stock_notified_at=now
+  // in the same write; failed Telegram rolls that back so the next pass can retry.
+  // Restock without a pin list clears stock_pins to null (Fetching, not stale []).
   await updateManualSupercoinStock({
     productId: watch.productId,
     inStock,
@@ -181,14 +203,19 @@ async function applyProbeStockAndMaybeNotify(input: {
     // Keep a real View-locations pin-pass count when still OOS / still in stock.
     checked: Math.max(1, Number(watch.stockChecked ?? 0) || 1),
     seller,
-    previouslyInStock: inStock,
-    markNotified: false,
+    previouslyInStock,
+    markNotified: willNotify,
     error: null,
   });
-  watch.previouslyInStock = inStock;
+  watch.previouslyInStock = previouslyInStock;
   watch.inStock = inStock;
   if (seller) watch.seller = seller;
   watch.stockDeliverableCount = deliverableCount;
+  if (!inStock) {
+    watch.lastStockNotifiedAt = null;
+  } else if (willNotify) {
+    watch.lastStockNotifiedAt = new Date().toISOString();
+  }
 
   if (!telegramEnabled) {
     return { sent: false as const, reason: 'telegram_flag_off' };
@@ -208,78 +235,97 @@ async function applyProbeStockAndMaybeNotify(input: {
   if (!seller) {
     return { sent: false as const, reason: 'no_seller' };
   }
-
-  const shouldNotifyNewStock = Boolean(eligible && inStock && !wasInStock && seller);
-  const shouldNotifyPriceChange = Boolean(eligible && inStock && wasInStock && seller && priceChange);
-  const shouldNotifyReminder = Boolean(
-    eligible
-    && inStock
-    && wasInStock
-    && seller
-    && !priceChange
-    && shouldRemindManualSupercoinStock({ lastStockNotifiedAt: watch.lastStockNotifiedAt }),
-  );
-
-  if (!shouldNotifyNewStock && !shouldNotifyPriceChange && !shouldNotifyReminder) {
+  if (!decision.shouldNotify || !decision.kind) {
     return { sent: false as const, reason: 'already_alerted' };
   }
 
-  const kind = shouldNotifyPriceChange
-    ? 'price_change'
-    : shouldNotifyReminder
-      ? 'reminder'
-      : (watch.lastStockNotifiedAt ? 'restock' : 'first_stock');
+  const kind = decision.kind;
+  // Optimistic last_stock_notified_at already written. Any soft-fail OR throw must
+  // clear it so the next pass can unsent-first retry.
+  const rollbackNotified = async () => {
+    await clearManualSupercoinStockNotified(watch.productId).catch(() => undefined);
+    watch.lastStockNotifiedAt = null;
+  };
 
-  const withAffiliate = await ensureManualSupercoinAffiliate(
-    watch.productId,
-    manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl,
-  );
-  const preferred = await getManualSupercoinAffiliateProvider();
-  const buyUrl = buyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred);
-  const text = formatManualSupercoinStockTelegramMessage({
-    label: watch.label,
-    title: watch.title,
-    brand: watch.brand,
-    productId: watch.productId,
-    price: nextPrice,
-    previousPrice: shouldNotifyPriceChange ? previousPrice : null,
-    coinAmount: offer.coinAmount ?? watch.coinAmount,
-    supercoinPercentage: watch.supercoinPercentage,
-    seller,
-    locationCount: deliverableCount,
-    isRestock: shouldNotifyNewStock ? Boolean(watch.lastStockNotifiedAt) : false,
-    priceChange: shouldNotifyPriceChange ? priceChange as ManualSupercoinPriceChange : null,
-  });
-  const result = await notifyManualSupercoinStockIfConfigured({
-    text,
-    buyUrl,
-    productId: watch.productId,
-    imageUrl: offer.imageUrl ?? watch.imageUrl,
-    previousMessageId: watch.lastTelegramMessageId,
-  });
-  if (result.sent) {
-    await markManualSupercoinStockNotified(watch.productId).catch(() => undefined);
-    if (result.messageId != null) {
-      await setManualSupercoinTelegramMessageId(watch.productId, result.messageId).catch(() => undefined);
+  let buyUrl: string | null = null;
+  try {
+    const withAffiliate = await ensureManualSupercoinAffiliate(
+      watch.productId,
+      manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl,
+    );
+    const preferred = await getManualSupercoinAffiliateProvider();
+    buyUrl = buyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred);
+    const text = formatManualSupercoinStockTelegramMessage({
+      label: watch.label,
+      title: watch.title,
+      brand: watch.brand,
+      productId: watch.productId,
+      price: nextPrice,
+      previousPrice: decision.shouldNotifyPriceChange ? previousPrice : null,
+      coinAmount: offer.coinAmount ?? watch.coinAmount,
+      supercoinPercentage: watch.supercoinPercentage,
+      seller,
+      locationCount: deliverableCount,
+      isRestock: kind === 'restock',
+      priceChange: decision.shouldNotifyPriceChange ? priceChange as ManualSupercoinPriceChange : null,
+    });
+    const result = await notifyManualSupercoinStockIfConfigured({
+      text,
+      buyUrl,
+      productId: watch.productId,
+      imageUrl: offer.imageUrl ?? watch.imageUrl,
+      previousMessageId: watch.lastTelegramMessageId,
+    });
+    if (result.sent) {
+      if (result.messageId != null) {
+        await setManualSupercoinTelegramMessageId(watch.productId, result.messageId).catch(() => undefined);
+      }
+      watch.lastTelegramMessageId = result.messageId;
+      console.log(JSON.stringify({
+        event: 'availability_telegram_notified',
+        pid: watch.productId,
+        seller,
+        buyUrl,
+        kind,
+        priceChange,
+        previousPrice,
+        price: nextPrice,
+        messageId: result.messageId ?? undefined,
+      }));
+      return { sent: true as const, kind, messageId: result.messageId };
     }
-    watch.lastStockNotifiedAt = new Date().toISOString();
-    watch.lastTelegramMessageId = result.messageId;
+    await rollbackNotified();
+    console.log(JSON.stringify({
+      event: 'availability_telegram_skipped',
+      pid: watch.productId,
+      seller,
+      buyUrl,
+      kind,
+      priceChange,
+      previousPrice,
+      price: nextPrice,
+      reason: 'reason' in result ? result.reason : undefined,
+    }));
+    return {
+      sent: false as const,
+      reason: 'reason' in result ? result.reason ?? 'telegram_skipped' : 'telegram_skipped',
+    };
+  } catch (error) {
+    await rollbackNotified();
+    const message = error instanceof Error ? error.message : String(error);
+    console.log(JSON.stringify({
+      event: 'availability_telegram_failed',
+      pid: watch.productId,
+      seller,
+      buyUrl,
+      kind,
+      priceChange,
+      previousPrice,
+      price: nextPrice,
+      error: message.slice(0, 300),
+    }));
+    return { sent: false as const, reason: 'telegram_throw' };
   }
-  console.log(JSON.stringify({
-    event: result.sent ? 'availability_telegram_notified' : 'availability_telegram_skipped',
-    pid: watch.productId,
-    seller,
-    buyUrl,
-    kind,
-    priceChange,
-    previousPrice,
-    price: nextPrice,
-    messageId: result.messageId ?? undefined,
-    reason: 'reason' in result ? result.reason : undefined,
-  }));
-  return result.sent
-    ? { sent: true as const, kind, messageId: result.messageId }
-    : { sent: false as const, reason: 'reason' in result ? result.reason ?? 'telegram_skipped' : 'telegram_skipped' };
 }
 
 async function main() {

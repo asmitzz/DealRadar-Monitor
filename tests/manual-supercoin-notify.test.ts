@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  decideManualSupercoinStockNotify,
   detectManualSupercoinPriceChange,
   formatBrillareDigestTelegramMessage,
   formatManualSupercoinStockTelegramMessage,
@@ -8,6 +9,7 @@ import {
   manualSupercoinReminderIntervalMs,
   decideManualSupercoinViewPins,
   preferSellerName,
+  previouslyInStockAfterProbe,
   resolveManualSupercoinSeller,
   shouldRemindManualSupercoinStock,
   shouldRunManualSupercoinProductScan,
@@ -34,6 +36,86 @@ test('reminds only after the in-stock notify interval', () => {
     now,
   }), true);
   assert.equal(manualSupercoinReminderIntervalMs({ MANUAL_SUPERCOIN_REMINDER_HOURS: '6' } as unknown as NodeJS.ProcessEnv), 6 * 60 * 60 * 1000);
+});
+
+test('probe/scan notify cadence matches expected buy + OOS rules', () => {
+  const now = Date.parse('2026-11-12T12:00:00.000Z');
+  const fourHours = 4 * 60 * 60 * 1000;
+  const base = {
+    eligible: true,
+    inStock: true,
+    hasSeller: true,
+    priceChange: null as null,
+    now,
+  };
+
+  // previously false → first notify
+  const first = decideManualSupercoinStockNotify({
+    ...base,
+    wasInStock: false,
+    lastStockNotifiedAt: null,
+  });
+  assert.equal(first.shouldNotifyNewStock, true);
+  assert.equal(first.kind, 'first_stock');
+
+  // previously true, <4h → silent
+  const quiet = decideManualSupercoinStockNotify({
+    ...base,
+    wasInStock: true,
+    lastStockNotifiedAt: new Date(now - fourHours + 60_000).toISOString(),
+  });
+  assert.equal(quiet.shouldNotify, false);
+
+  // previously true, ≥4h → reminder
+  const remind = decideManualSupercoinStockNotify({
+    ...base,
+    wasInStock: true,
+    lastStockNotifiedAt: new Date(now - fourHours).toISOString(),
+  });
+  assert.equal(remind.shouldNotifyReminder, true);
+  assert.equal(remind.kind, 'reminder');
+
+  // failed send left prev=true, last=null → retry unsent
+  const unsent = decideManualSupercoinStockNotify({
+    ...base,
+    wasInStock: true,
+    lastStockNotifiedAt: null,
+  });
+  assert.equal(unsent.shouldNotifyUnsentFirst, true);
+  assert.equal(unsent.kind, 'first_stock');
+
+  // price change inside 4h → suppressed
+  const priceEarly = decideManualSupercoinStockNotify({
+    ...base,
+    wasInStock: true,
+    priceChange: 'decreased',
+    lastStockNotifiedAt: new Date(now - 60_000).toISOString(),
+  });
+  assert.equal(priceEarly.shouldNotify, false);
+
+  // price change after 4h → allowed
+  const priceDue = decideManualSupercoinStockNotify({
+    ...base,
+    wasInStock: true,
+    priceChange: 'decreased',
+    lastStockNotifiedAt: new Date(now - fourHours).toISOString(),
+  });
+  assert.equal(priceDue.shouldNotifyPriceChange, true);
+  assert.equal(priceDue.kind, 'price_change');
+
+  // no seller → no notify
+  const noSeller = decideManualSupercoinStockNotify({
+    ...base,
+    hasSeller: false,
+    wasInStock: false,
+    lastStockNotifiedAt: null,
+  });
+  assert.equal(noSeller.shouldNotify, false);
+
+  assert.equal(previouslyInStockAfterProbe({ inStock: false, hasSeller: true, wasInStock: true }), false);
+  assert.equal(previouslyInStockAfterProbe({ inStock: true, hasSeller: false, wasInStock: false }), false);
+  assert.equal(previouslyInStockAfterProbe({ inStock: true, hasSeller: true, wasInStock: false }), true);
+  assert.equal(previouslyInStockAfterProbe({ inStock: true, hasSeller: false, wasInStock: true }), true);
 });
 
 test('detects Brillare watches from title/label (not brand hex)', () => {

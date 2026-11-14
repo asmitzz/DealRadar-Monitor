@@ -857,11 +857,21 @@ export async function markManualSupercoinWatchError(productId: string, error: st
   assertScanLeaseWrite(productId, result.rowCount);
 }
 
-/** Advance reminder cadence only after Telegram actually accepted the alert. */
+/** Advance reminder cadence after Telegram accepted the alert (or with the stock write). */
 export async function markManualSupercoinStockNotified(productId: string) {
   await db.query(
     `UPDATE flipkart_manual_supercoin_watches
      SET last_stock_notified_at = now(), updated_at = now()
+     WHERE product_id = $1`,
+    [productId],
+  );
+}
+
+/** Roll back notify timestamp when Telegram send fails after an optimistic mark. */
+export async function clearManualSupercoinStockNotified(productId: string) {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET last_stock_notified_at = NULL, updated_at = now()
      WHERE product_id = $1`,
     [productId],
   );
@@ -911,7 +921,12 @@ export async function updateManualSupercoinStock(input: {
            ELSE stock_pins_partial
          END,
          previously_in_stock = COALESCE($8, previously_in_stock),
-         last_stock_notified_at = CASE WHEN $9 THEN now() ELSE last_stock_notified_at END,
+         -- OOS / Notify Me: clear cadence anchor. markNotified: set now. Else keep.
+         last_stock_notified_at = CASE
+           WHEN $2 IS FALSE THEN NULL
+           WHEN $9 THEN now()
+           ELSE last_stock_notified_at
+         END,
          updated_at = now()
      WHERE product_id = $1
        ${guard}`,

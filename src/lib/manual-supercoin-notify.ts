@@ -287,6 +287,83 @@ export function shouldRemindManualSupercoinStock(input: {
   return (input.now ?? Date.now()) - at >= interval;
 }
 
+/**
+ * Probe / scan Telegram cadence for buyable products.
+ * Price-change and reminder both require the reminder interval (or no prior notify).
+ * Unsent-first covers failed Telegram after previously_in_stock was already set.
+ */
+export function decideManualSupercoinStockNotify(input: {
+  eligible: boolean;
+  inStock: boolean;
+  wasInStock: boolean;
+  hasSeller: boolean;
+  priceChange: ManualSupercoinPriceChange | null;
+  lastStockNotifiedAt: string | Date | null | undefined;
+  now?: number;
+  intervalMs?: number;
+}): {
+  shouldNotifyNewStock: boolean;
+  shouldNotifyPriceChange: boolean;
+  shouldNotifyReminder: boolean;
+  shouldNotifyUnsentFirst: boolean;
+  shouldNotify: boolean;
+  kind: 'first_stock' | 'restock' | 'reminder' | 'price_change' | null;
+} {
+  const remindDue = shouldRemindManualSupercoinStock({
+    lastStockNotifiedAt: input.lastStockNotifiedAt,
+    now: input.now,
+    intervalMs: input.intervalMs,
+  });
+  const notifyWindowOpen = !input.lastStockNotifiedAt || remindDue;
+  const base = Boolean(input.eligible && input.inStock && input.hasSeller);
+  const shouldNotifyNewStock = Boolean(base && !input.wasInStock);
+  const shouldNotifyUnsentFirst = Boolean(
+    base && input.wasInStock && !input.priceChange && !input.lastStockNotifiedAt,
+  );
+  const shouldNotifyPriceChange = Boolean(
+    base && input.wasInStock && input.priceChange && notifyWindowOpen,
+  );
+  const shouldNotifyReminder = Boolean(
+    base && input.wasInStock && !input.priceChange && remindDue,
+  );
+  const shouldNotify = Boolean(
+    shouldNotifyNewStock
+    || shouldNotifyPriceChange
+    || shouldNotifyReminder
+    || shouldNotifyUnsentFirst,
+  );
+  // Unsent-first after a failed send: wasInStock true, last null → first_stock.
+  const kind = !shouldNotify
+    ? null
+    : shouldNotifyPriceChange
+      ? 'price_change'
+      : shouldNotifyReminder
+        ? 'reminder'
+        : shouldNotifyNewStock
+          ? (input.lastStockNotifiedAt ? 'restock' : 'first_stock')
+          : shouldNotifyUnsentFirst
+            ? 'first_stock'
+            : 'restock';
+  return {
+    shouldNotifyNewStock,
+    shouldNotifyPriceChange,
+    shouldNotifyReminder,
+    shouldNotifyUnsentFirst,
+    shouldNotify,
+    kind,
+  };
+}
+
+/** Keep previously_in_stock false until a seller is known so the next pass can still first-notify. */
+export function previouslyInStockAfterProbe(input: {
+  inStock: boolean;
+  hasSeller: boolean;
+  wasInStock: boolean;
+}): boolean {
+  if (!input.inStock) return false;
+  return Boolean(input.hasSeller || input.wasInStock);
+}
+
 export function manualSupercoinStockInlineKeyboard(buyUrl: string, productId: string): TelegramInlineKeyboardButton[][] {
   return [[
     { text: '🛒 Buy on Flipkart', url: buyUrl },
