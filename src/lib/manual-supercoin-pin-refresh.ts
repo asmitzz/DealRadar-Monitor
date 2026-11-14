@@ -3,17 +3,23 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  isAvailableSomewhere,
+  readAvailabilitySignals,
+} from './manual-supercoin-availability-probe';
+import { readProductHtmlOffer, readProductPageSeller } from './flipkart-supercoins';
+import {
   decideManualSupercoinViewPins,
   resolveManualSupercoinSeller,
   type StockPin,
 } from './manual-supercoin-notify';
 import {
-  checkManualSupercoinUrl,
   flipkartCookieHeader,
   getManualSupercoinWatch,
   manualSupercoinWatchPageUrl,
   updateManualSupercoinStockPinsOnly,
 } from './manual-supercoin-watches';
+
+const PDP_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
 /** City-pin stock pass budget (was 25s — too tight under Flipkart lag). */
@@ -144,15 +150,39 @@ export type ManualSupercoinPinRefreshResult =
     };
 
 /**
- * Full city-pin Flipkart stock pass for View locations / Post.
- * Never uses scan early-exit (--stop-after-matched) so the pin list is complete.
- * Stock script resolves banner seller on a pid-only PDP (ignores sticky lids), then
- * keeps only matching pins. Does not fire channel restock notifies.
+ * View locations / Post pin refresh:
+ * 1) Caller shows cached pins (or Fetching / OOS) immediately.
+ * 2) This pass probes PDP: banner + Buy (not Notify Me / Change) → 144-pin walk.
+ * 3) Not buyable → write stock_pins=[] (confident OOS). Probe failure → still try 144.
+ * Never uses scan early-exit. Does not fire channel restock notifies.
+ *
+ * Concurrent callers share one in-flight promise.
  */
 export async function refreshManualSupercoinPins(productId: string): Promise<ManualSupercoinPinRefreshResult> {
-  if (refreshing.has(productId)) {
-    return { ok: true, productId, skipped: true, reason: 'already_refreshing' };
-  }
+  return manualSupercoinPinRefreshPromise(productId);
+}
+
+async function probeViewLocationsAvailability(url: string, cookie: string) {
+  const response = await fetch(url, {
+    headers: { Accept: 'text/html', 'User-Agent': PDP_USER_AGENT, Cookie: cookie },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const html = await response.text();
+  const signals = readAvailabilitySignals(html);
+  const offer = readProductHtmlOffer(html);
+  const seller = readProductPageSeller(html) || offer.seller || null;
+  return {
+    availableSomewhere: isAvailableSomewhere(signals),
+    hasBanner: signals.banner,
+    seller,
+    notify: signals.notify,
+    changeAddress: signals.changeAddress,
+  };
+}
+
+async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSupercoinPinRefreshResult> {
   refreshing.add(productId);
   try {
     const watch = await getManualSupercoinWatch(productId);
@@ -165,25 +195,52 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
     }
 
     try {
-      // Fresh PDP seller for pin filtering only — do NOT upsert watch / stock flags.
       let hasBanner = watch.hasBanner;
       let bannerSeller = watch.seller;
+      let availableSomewhere: boolean | null = null;
+
       try {
         const cookie = await flipkartCookieHeader();
-        const check = await checkManualSupercoinUrl({
-          label: watch.label,
-          sourceShortUrl: watch.sourceShortUrl,
-          url,
-          fallbackUrl: watch.sourceShortUrl && watch.productUrl ? watch.sourceShortUrl : null,
-          cookie,
-        });
-        hasBanner = check.hasBanner;
-        bannerSeller = check.seller ?? watch.seller;
-      } catch {
-        // Keep stored banner/seller if the PDP re-check fails; still refresh pins.
+        const probe = await probeViewLocationsAvailability(url, cookie);
+        availableSomewhere = probe.availableSomewhere;
+        hasBanner = probe.hasBanner;
+        bannerSeller = probe.seller ?? watch.seller;
+        console.log(JSON.stringify({
+          event: 'manual_supercoin_pin_refresh_probe',
+          productId,
+          availableSomewhere,
+          hasBanner: probe.hasBanner,
+          notify: probe.notify,
+          changeAddress: probe.changeAddress,
+        }));
+      } catch (probeError) {
+        // Keep stored banner/seller; still attempt the pin walk.
+        console.log(JSON.stringify({
+          event: 'manual_supercoin_pin_refresh_probe_failed',
+          productId,
+          error: probeError instanceof Error ? probeError.message : String(probeError),
+        }));
       }
 
-      // Trust stock.pageSeller only when stock PDP itself has SuperCoins banner.
+      // Not buyable (no banner / Notify Me / Change) → empty pins, skip 144 walk.
+      if (availableSomewhere === false) {
+        await updateManualSupercoinStockPinsOnly({
+          productId,
+          pins: [],
+          pinsPartial: false,
+        });
+        return {
+          ok: true,
+          productId,
+          inStock: false,
+          pins: [],
+          seller: bannerSeller ?? null,
+          checked: 0,
+          confidentOutOfStock: true,
+        };
+      }
+
+      // Buyable (or probe failed): full 144-pin pass.
       const stock = await checkStock(url);
       const allPins = stockPinsFromReport(stock);
       const stockHasBanner = Boolean(stock.hasBanner);
@@ -245,11 +302,11 @@ export function isManualSupercoinPinRefreshInFlight(productId: string) {
   return inFlight.has(productId);
 }
 
-/** Shared in-flight refresh — View locations joins this instead of starting a second Fetching DM. */
+/** Shared in-flight refresh — View locations / Post join this instead of racing. */
 export function manualSupercoinPinRefreshPromise(productId: string) {
   let pending = inFlight.get(productId);
   if (!pending) {
-    pending = refreshManualSupercoinPins(productId).finally(() => {
+    pending = runManualSupercoinPinRefresh(productId).finally(() => {
       inFlight.delete(productId);
     });
     inFlight.set(productId, pending);

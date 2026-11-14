@@ -96,19 +96,22 @@ async function main() {
         timeout: 25,
         allowed_updates: ['callback_query'],
       }) as TelegramUpdate[];
+      // Do not await View locations handlers here — a full 144-pin pass can take
+      // ~60s and would leave every other user stuck on "Fetching…" in the queue.
       for (const update of updates ?? []) {
         if (typeof update.update_id === 'number') offset = update.update_id + 1;
-        try {
-          const result = await handleManualSupercoinPinsCallback(update);
-          if (result.handled) {
-            console.log(JSON.stringify({ event: 'telegram_callback_handled', ...result }));
-          }
-        } catch (error) {
-          console.error(JSON.stringify({
-            event: 'telegram_callback_failed',
-            error: error instanceof Error ? error.message : String(error),
-          }));
-        }
+        void handleManualSupercoinPinsCallback(update)
+          .then(result => {
+            if (result.handled) {
+              console.log(JSON.stringify({ event: 'telegram_callback_handled', ...result }));
+            }
+          })
+          .catch(error => {
+            console.error(JSON.stringify({
+              event: 'telegram_callback_failed',
+              error: error instanceof Error ? error.message : String(error),
+            }));
+          });
       }
     } catch (error) {
       // Network blips used to kill the whole poller; keep retrying instead.

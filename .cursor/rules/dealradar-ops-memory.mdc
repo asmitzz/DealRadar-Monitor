@@ -1,0 +1,16 @@
+---
+description: Load DealRadar ops memory for VM, Manual SuperCoins, and live-bot work
+alwaysApply: true
+---
+
+# DealRadar ops memory
+
+`MEMORY.md` at the repo root is **local-only** (gitignored). Before VM changes, Manual SuperCoins catalogue/scan/Telegram work, affiliate backfills, or long watch loops, read and follow it if present.
+
+After each completed task or push that changes ops behavior, update `MEMORY.md` in the same turn — do not commit it.
+
+Especially:
+
+- Live bot → careful VM changes; restart only what is down or what the deploy requires
+- Deploy via commit → push → VM git pull (`GIT_USER` / `GIT_PASS` in `.env`), not ad-hoc scp as the default
+- Default health scope is scan-loop + telegram-poll unless the user expands it

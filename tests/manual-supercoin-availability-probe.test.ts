@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readAvailabilitySignals } from '../src/lib/manual-supercoin-availability-probe';
+import {
+  isAvailableSomewhere,
+  readAvailabilitySignals,
+} from '../src/lib/manual-supercoin-availability-probe';
 
 test('select delivery location is not the change button', () => {
   const html = `
@@ -29,4 +32,19 @@ test('a saved-address Change control is the change button', () => {
   assert.equal(signals.notify, false);
   assert.equal(signals.addressControl, 'Change');
   assert.equal(signals.changeAddress, true);
+  assert.equal(isAvailableSomewhere(signals), false);
+});
+
+test('banner + Buy Now without Change is available somewhere', () => {
+  const html = `
+    1851 SuperCoins cashback on this product
+    "productActionButtonType":"BUY_NOW"
+    "text":"Select delivery location"
+    default_fk_pp_delivery_widget
+  `;
+  const signals = readAvailabilitySignals(html);
+  assert.equal(signals.banner, true);
+  assert.equal(signals.notify, false);
+  assert.equal(signals.changeAddress, false);
+  assert.equal(isAvailableSomewhere(signals), true);
 });

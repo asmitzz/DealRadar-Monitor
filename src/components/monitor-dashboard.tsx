@@ -6,7 +6,7 @@ import type { Category, MonitoredPost, MonitoredSource, ReviewStatus } from '@/l
 import { createDealDraft, type DealTemplate } from '@/lib/deal-draft';
 import { calculateTapworthyScore, calculatePostPotential, emptyVerification, tapworthyModes, verificationLabels, type DraftVerification, type PostEvidence, type TapworthyContentMode, type VerificationKey } from '@/lib/tapworthy';
 import { detectMarketplace, marketplacesForLinks } from '@/lib/marketplace';
-import AvailabilityProbePanel from '@/components/availability-probe-panel';
+import { AvailabilityProbePage } from '@/components/availability-probe-panel';
 import GoldCataloguePanel from '@/components/gold-catalogue-panel';
 import FlipkartPincodeStockPanel from '@/components/flipkart-pincode-stock-panel';
 import ManualSupercoinsPanel from '@/components/manual-supercoins-panel';
@@ -126,7 +126,7 @@ export default function MonitorDashboard() {
      <Stat icon={<CheckCircle2 size={18}/>} label="Approved" value={String(approvedTotal)} detail="Affiliate drafts prepared" color="green"/>
      <Stat icon={<Clock3 size={18}/>} label="New to review" value={String(posts.filter(p=>p.status==='new').length)} detail="Awaiting your decision" color="amber"/>
     </section>}
-    {view==='sources'?<Sources sources={sources} onAdd={()=>setSourceOpen(true)} onToggle={toggleSource}/>:view==='assured-supercoins'?<TargetSupercoinsPanel/>:view==='manual-supercoins'?<ManualSupercoinsPanel/>:view==='pincode-stock'?<FlipkartPincodeStockPanel/>:view==='gold-catalogue'?<GoldCataloguePanel/>:view==='availability'?<AvailabilityProbePanel/>:<>
+    {view==='sources'?<Sources sources={sources} onAdd={()=>setSourceOpen(true)} onToggle={toggleSource}/>:view==='assured-supercoins'?<TargetSupercoinsPanel/>:view==='manual-supercoins'?<ManualSupercoinsPanel/>:view==='pincode-stock'?<FlipkartPincodeStockPanel/>:view==='gold-catalogue'?<GoldCataloguePanel/>:view==='availability'?<AvailabilityProbePage/>:<>
      <div className="toolbar"><div className="search"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search posts, brands, products or sources..."/><kbd>⌘ K</kbd></div><button className={'btn tool-btn '+(filters?'selected':'')} onClick={()=>setFilters(!filters)}><SlidersHorizontal size={16}/>Filters<ChevronDown size={14}/></button><button className="btn tool-btn sort" onClick={()=>notify('Showing newest posts first')}><ArrowDownUp size={15}/>Newest</button></div>
      {filters&&<div className="filter-panel"><label>Source<select value={sourceFilter} onChange={e=>setSourceFilter(e.target.value)}><option value="All">All sources</option>{sources.map(s=><option key={s.id} value={s.id}>@{s.handle}</option>)}</select></label><label>Review status<select value={status} onChange={e=>setStatus(e.target.value as 'All'|ReviewStatus)}><option value="All">All statuses</option><option value="new">New</option><option value="shortlisted">Approved</option><option value="rejected">Rejected</option></select></label><button onClick={()=>{setSourceFilter('All');setStatus('All');setCategory('All');setQuery('');}}>Clear all</button></div>}
      <div className="feed-heading"><div className="tabs">{cats.map(c=><button key={c} className={category===c?'tab active':'tab'} onClick={()=>setCategory(c)}>{c}</button>)}</div><span>{visible.length} of {filteredPostTotal} posts</span></div>

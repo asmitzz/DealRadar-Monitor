@@ -10,40 +10,49 @@ function flag(value: boolean) {
     : <em className="avail-no"><XCircle size={14}/>No</em>;
 }
 
-export default function AvailabilityProbePanel() {
+type AvailabilityProbePanelProps = {
+  host: 'VM' | 'Mac';
+  endpoint: string;
+  /** Poll interval; VM SSH is heavier so default slower there. */
+  pollMs?: number;
+  blurb: string;
+};
+
+export default function AvailabilityProbePanel({
+  host,
+  endpoint,
+  pollMs = 1500,
+  blurb,
+}: AvailabilityProbePanelProps) {
   const [report, setReport] = useState<AvailabilityProbeReport | null>(null);
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
-    const response = await fetch('/api/flipkart-availability-probe', { cache: 'no-store' });
-    if (!response.ok) throw new Error('Could not load availability probe');
+    const response = await fetch(endpoint, { cache: 'no-store' });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({})) as { error?: string };
+      throw new Error(body.error ?? `Could not load ${host} probe`);
+    }
     setReport(await response.json() as AvailabilityProbeReport);
-  }, []);
+    setError('');
+  }, [endpoint, host]);
 
+  // Read-only — never POST/start a local probe from this panel.
   useEffect(() => {
     let cancelled = false;
-    const boot = async () => {
-      try {
-        const response = await fetch('/api/flipkart-availability-probe', { method: 'POST' });
-        const body = await response.json() as { error?: string; reason?: string };
-        if (!response.ok && body.reason !== 'already_running') {
-          throw new Error(body.error ?? 'Could not start probe');
-        }
-        if (!cancelled) await load();
-      } catch (caught) {
-        if (!cancelled) setError(caught instanceof Error ? caught.message : 'Could not start probe');
-      }
-    };
-    void boot();
+    void load()
+      .catch(caught => {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : `Could not load ${host} probe`);
+      });
     return () => { cancelled = true; };
-  }, [load]);
+  }, [load, host]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
       void load().catch(() => undefined);
-    }, 1500);
+    }, pollMs);
     return () => window.clearInterval(timer);
-  }, [load]);
+  }, [load, pollMs]);
 
   const rows = [...(report?.rows ?? [])].sort((a, b) => Number(b.availableSomewhere) - Number(a.availableSomewhere) || a.label.localeCompare(b.label));
   const somewhere = rows.filter(row => row.availableSomewhere).length;
@@ -52,14 +61,14 @@ export default function AvailabilityProbePanel() {
   const total = report?.total ?? 0;
   const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
 
-  return <section className="avail-probe">
+  return <section className={`avail-probe avail-probe-${host.toLowerCase()}`}>
     <header>
       <div>
-        <b>Buy-box probe</b>
-        <p>Runs on its own. Banner on, Notify off, and Change off means the watch is in stock.</p>
+        <b>Buy-box probe · {host}</b>
+        <p>{blurb}</p>
       </div>
       <div className="avail-progress">
-        <div><span>{running ? `Pass ${report?.pass ?? 1}` : 'Waiting'}</span><b>{done}/{total}</b></div>
+        <div><span>{running ? `Pass ${report?.pass ?? 1}` : (report?.status === 'stopped' ? 'Stopped' : 'Waiting')}</span><b>{done}/{total}</b></div>
         <div className="avail-bar"><i style={{ width: `${percent}%` }}/></div>
         {report?.current ? <small>{report.current}</small> : null}
       </div>
@@ -72,7 +81,7 @@ export default function AvailabilityProbePanel() {
       <div><small>Buyable somewhere</small><strong>{somewhere}</strong></div>
     </div>
     {!rows.length && !running
-      ? <div className="fk-watch-empty"><b>Starting probe</b><p>Every Manual SuperCoins watch is checked again as soon as the pass finishes.</p></div>
+      ? <div className="fk-watch-empty"><b>{host === 'VM' ? 'Waiting for VM probe' : 'Mac probe idle'}</b><p>{host === 'VM' ? 'SSH-ing the live report from the VM loop.' : 'Local loop is off — status only, does not start a Mac probe.'}</p></div>
       : <div className="avail-table-wrap">
         <table>
           <thead>
@@ -103,4 +112,21 @@ export default function AvailabilityProbePanel() {
         </table>
       </div>}
   </section>;
+}
+
+export function AvailabilityProbePage() {
+  return <div className="avail-probe-stack">
+    <AvailabilityProbePanel
+      host="VM"
+      endpoint="/api/flipkart-availability-probe/vm"
+      pollMs={3000}
+      blurb="Live loop on the Oracle VM (pm2 dealradar-probe). Banner on, Notify off, and Change off means in stock. Telegram sends from this host."
+    />
+    <AvailabilityProbePanel
+      host="Mac"
+      endpoint="/api/flipkart-availability-probe"
+      pollMs={2000}
+      blurb="Local status only — does not start a Mac probe. Keep this off while the VM owns the loop."
+    />
+  </div>;
 }

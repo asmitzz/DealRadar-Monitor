@@ -5,6 +5,7 @@ import {
   AVAILABILITY_PROBE_FILE,
   AVAILABILITY_PROBE_PID,
   availabilityProbeTelegramEnabled,
+  isAvailableSomewhere,
   readAvailabilitySignals,
   type AvailabilityProbeReport,
   type AvailabilityProbeRow,
@@ -171,12 +172,13 @@ async function applyProbeStockAndMaybeNotify(input: {
     : 0;
 
   // DB first — always, so previously_in_stock / in_stock stay in sync with the probe.
+  // Restock (was OOS → in stock) with no pin list clears stock_pins to null inside
+  // updateManualSupercoinStock so View locations shows Fetching, not stale OOS [].
   await updateManualSupercoinStock({
     productId: watch.productId,
     inStock,
     deliverableCount,
-    // Keep a real View-locations pin-pass count — do not wipe 144→1 (that forces
-    // Fetching again instead of the cached empty-locations banner).
+    // Keep a real View-locations pin-pass count when still OOS / still in stock.
     checked: Math.max(1, Number(watch.stockChecked ?? 0) || 1),
     seller,
     previouslyInStock: inStock,
@@ -354,7 +356,7 @@ async function main() {
           row.notify = signals.notify;
           row.changeAddress = signals.changeAddress;
           row.addressControl = signals.addressControl;
-          row.availableSomewhere = signals.banner && !signals.notify && !signals.changeAddress;
+          row.availableSomewhere = isAvailableSomewhere(signals);
           row.seller = readProductPageSeller(html) || watch.seller || null;
           row.ms = probed.ms;
         } catch (error) {

@@ -890,6 +890,8 @@ export async function updateManualSupercoinStock(input: {
   const guard = lease.token
     ? `AND ${manualSupercoinScanLeaseGuardSql('$11', '$12')}`
     : '';
+  // Restock / first in-stock without a fresh pin list: clear stock_pins so View
+  // locations treats it as a miss (Fetching) instead of serving a stale [].
   const result = await db.query(
     `UPDATE flipkart_manual_supercoin_watches
      SET in_stock = $2,
@@ -898,9 +900,14 @@ export async function updateManualSupercoinStock(input: {
          stock_checked_at = now(),
          stock_error = $5,
          seller = COALESCE($6, seller),
-         stock_pins = COALESCE($7::jsonb, stock_pins),
+         stock_pins = CASE
+           WHEN $7::jsonb IS NOT NULL THEN $7::jsonb
+           WHEN $2 IS TRUE AND COALESCE(previously_in_stock, false) IS FALSE THEN NULL
+           ELSE stock_pins
+         END,
          stock_pins_partial = CASE
            WHEN $7::jsonb IS NOT NULL THEN COALESCE($10, false)
+           WHEN $2 IS TRUE AND COALESCE(previously_in_stock, false) IS FALSE THEN false
            ELSE stock_pins_partial
          END,
          previously_in_stock = COALESCE($8, previously_in_stock),

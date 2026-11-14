@@ -33,7 +33,7 @@ export type AvailabilityProbeRow = {
 };
 
 export type AvailabilityProbeReport = {
-  status: 'idle' | 'running' | 'done' | 'error';
+  status: 'idle' | 'running' | 'done' | 'error' | 'stopped';
   startedAt: string | null;
   finishedAt: string | null;
   pass: number;
@@ -94,4 +94,13 @@ export function readAvailabilitySignals(html: string): {
     changeAddress: addressControl === 'Change',
     addressControl,
   };
+}
+
+/** Banner on + buy box (not Notify Me) + not the delivery Change control. */
+export function isAvailableSomewhere(signals: {
+  banner: boolean;
+  notify: boolean;
+  changeAddress: boolean;
+}) {
+  return signals.banner && !signals.notify && !signals.changeAddress;
 }
