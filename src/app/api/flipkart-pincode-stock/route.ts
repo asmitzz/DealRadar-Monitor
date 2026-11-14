@@ -40,7 +40,9 @@ function buildArgs(
   if (bannerProbe) {
     args.push('--banner-probe');
   } else if (deep && effectiveChannel === 'flipkart') {
-    args.push('--file', ALL_INDIA_PINS);
+    // Deep: all-India pins, no PDP Fulfilled-by probe — stream every deliverable seller
+    // unless the UI input box passed an explicit --seller (post-filter; API has no seller param).
+    args.push('--file', ALL_INDIA_PINS, '--no-page-seller');
   }
   if (effectiveChannel === 'minutes' || effectiveChannel === 'both') {
     // Minutes across ~766 QCM pins can exceed 6 minutes; stop early with partial hits.

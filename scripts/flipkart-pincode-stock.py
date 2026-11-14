@@ -3154,7 +3154,16 @@ def main() -> None:
         default=None,
         help=(
             "Lock Flipkart deliverable pins to this seller name (case-insensitive). "
-            "Overrides PDP Fulfilled-by lock when set — use for deep scan of a known seller."
+            "product-sellers API has no seller filter — lock is applied after each pin response. "
+            "Overrides PDP Fulfilled-by lock when set."
+        ),
+    )
+    parser.add_argument(
+        "--no-page-seller",
+        action="store_true",
+        help=(
+            "Do not probe the PDP for Fulfilled-by / SuperCoins seller lock. "
+            "Deep scan uses this: every pin hits sellers API; optional --seller filters after."
         ),
     )
     args = parser.parse_args()
@@ -3184,9 +3193,9 @@ def main() -> None:
     else:
         channels = ("flipkart", "minutes")
 
-    # Lock pins to a seller: CLI --seller wins; else yellow-banner Fulfilled-by
-    # from a pid-only PDP (ignore sticky affiliate lid). Stock API also omits lid.
-    # Banner probe: optional --seller filters which banner hits to keep.
+    # Seller lock: CLI --seller only when --no-page-seller (deep scan).
+    # Else Flipkart channel may still probe PDP Fulfilled-by (144-city / View locations).
+    # product-sellers request never includes seller name — filter after each pin.
     page_seller: str | None = None
     has_banner: bool | None = None
     cli_seller = clean_product_page_seller(str(args.seller).strip()) if args.seller else None
@@ -3194,6 +3203,8 @@ def main() -> None:
         page_seller = cli_seller
         _trace(f"page seller lock: {page_seller} (--seller override)")
         print(f"Seller lock: {page_seller}", file=sys.stderr, flush=True)
+    elif args.no_page_seller:
+        _trace("page seller lock off: --no-page-seller (stream all deliverable sellers)")
     elif args.channel == "flipkart":
         page_url = product_page_url_for_seller_lock(target)
         if page_url:

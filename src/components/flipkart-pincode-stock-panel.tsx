@@ -257,10 +257,10 @@ export default function FlipkartPincodeStockPanel() {
   const switchedToMinutes = useRef(false);
   const scanAbort = useRef<AbortController | null>(null);
   const toastTimer = useRef<number | null>(null);
-  /** Live deep-scan filter — manual seller input wins over eligibility banner. */
+  /** Live filter — only the Seller name input box (never auto from eligibility). */
   const bannerSellerRef = useRef<string | null>(null);
 
-  const sellerLock = sellerName.trim() || (eligibility?.state === 'eligible' ? eligibility.seller?.trim() || '' : '');
+  const sellerLock = sellerName.trim();
 
   const flipkartDisplayReport = useMemo(() => {
     if (!flipkartReport) return null;
@@ -365,9 +365,8 @@ export default function FlipkartPincodeStockPanel() {
   const checkEligibility = (signal: AbortSignal) => {
     const eligibilityId = eligibilityRequest.current + 1;
     eligibilityRequest.current = eligibilityId;
-    const manualSeller = sellerName.trim();
-    // Manual seller lock always wins for live deep-scan filtering.
-    bannerSellerRef.current = manualSeller || null;
+    // Live seller filter = input box only (not eligibility Fulfilled-by).
+    bannerSellerRef.current = sellerName.trim() || null;
     setEligibility({ state: 'checking', label: 'Checking SuperCoins' });
     void fetch('/api/flipkart-supercoin-eligibility', {
       method: 'POST',
@@ -378,14 +377,10 @@ export default function FlipkartPincodeStockPanel() {
       const body = await response.json() as Eligibility;
       if (eligibilityRequest.current !== eligibilityId) return;
       const next = body.state ? body : { state: 'unknown' as const, label: 'SuperCoins check failed' };
-      if (!manualSeller) {
-        bannerSellerRef.current = next.state === 'eligible' && next.seller ? next.seller : null;
-      }
       setEligibility(next);
     }).catch(caught => {
       if (caught instanceof DOMException && caught.name === 'AbortError') return;
       if (eligibilityRequest.current === eligibilityId) {
-        if (!manualSeller) bannerSellerRef.current = null;
         setEligibility({ state: 'unknown', label: 'SuperCoins check failed' });
       }
     });
@@ -767,16 +762,14 @@ export default function FlipkartPincodeStockPanel() {
           onChange={event => {
             const next = event.target.value;
             setSellerName(next);
-            bannerSellerRef.current = next.trim() || (
-              eligibility?.state === 'eligible' && eligibility.seller ? eligibility.seller : null
-            );
+            bannerSellerRef.current = next.trim() || null;
           }}
-          placeholder="e.g. HSAtlastradeFashion — Flipkart / Deep / Banner lock to this seller"
+          placeholder="e.g. HSAtlastradeFashion — optional; Deep streams all sellers unless set"
           disabled={scanning || stopping || postingTelegram}
           autoComplete="off"
         />
       </div>
-      <p>Check Flipkart: 144 city pins (sellers). Deep scan: sellers across ~23,915 India pins. Banner probe: SuperCoins banner on metro + Tier C city pins only (~3,000 from the all-India list). Optional seller locks hits. Minutes unchanged.</p>
+      <p>Check Flipkart: 144 city pins (sellers). Deep scan: ~23,915 India pins, no PDP seller probe — streams deliverable pins live; optional seller name filters client-side / post-response. Banner probe: SuperCoins banner on metro + Tier C pins (~3,000). Minutes unchanged.</p>
     </div>
 
     {(flipkartLoading || flipkartReport || flipkartError || minutesLoading || minutesReport || minutesError) && <div className="pin-stock-tabs" role="tablist" aria-label="Delivery channels">
