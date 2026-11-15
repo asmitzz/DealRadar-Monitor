@@ -1,4 +1,11 @@
-import { matchSuperCoinBanner } from './flipkart-supercoins';
+import {
+  deriveSuperCoinPercentage,
+  matchSuperCoinBanner,
+  readProductHtmlOffer,
+} from './flipkart-supercoins';
+
+/** Same bar as Manual SuperCoins eligibility: cashback must be strictly more than half the price. */
+export const AVAILABILITY_BANNER_MIN_PERCENT = 50;
 
 export const AVAILABILITY_PROBE_FILE = '.dealradar/manual-supercoin-availability-probe.json';
 export const AVAILABILITY_PROBE_PID = '.dealradar/manual-supercoin-availability-probe.pid';
@@ -82,6 +89,13 @@ export function readAvailabilitySignals(html: string): {
   addressControl: AddressControl | null;
 } {
   const bannerMatch = matchSuperCoinBanner(html);
+  const offer = readProductHtmlOffer(html);
+  const percentage = deriveSuperCoinPercentage(offer.coinAmount, offer.price);
+  const banner = Boolean(
+    bannerMatch
+    && percentage != null
+    && percentage > AVAILABILITY_BANNER_MIN_PERCENT,
+  );
   const actions = new Set<string>();
   for (const match of html.matchAll(ACTION_RE)) {
     if (match[1]) actions.add(match[1]);
@@ -89,8 +103,8 @@ export function readAvailabilitySignals(html: string): {
   const notify = [...actions].some(action => action.startsWith('NOTIFY_ME'));
   const addressControl = readAddressControl(html);
   return {
-    banner: Boolean(bannerMatch),
-    bannerText: bannerMatch?.[0] ?? null,
+    banner,
+    bannerText: banner ? (bannerMatch?.[0] ?? null) : null,
     notify,
     changeAddress: addressControl === 'Change',
     addressControl,

@@ -162,6 +162,7 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
   return manualSupercoinPinRefreshPromise(productId);
 }
 
+/** PDP probe for View locations — same banner gate as availability probe (>50% SuperCoins). */
 async function probeViewLocationsAvailability(url: string, cookie: string) {
   const response = await fetch(url, {
     headers: { Accept: 'text/html', 'User-Agent': PDP_USER_AGENT, Cookie: cookie },
@@ -170,6 +171,7 @@ async function probeViewLocationsAvailability(url: string, cookie: string) {
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const html = await response.text();
+  // hasBanner / availableSomewhere come from readAvailabilitySignals (loot|Plus AND % > 50).
   const signals = readAvailabilitySignals(html);
   const offer = readProductHtmlOffer(html);
   const seller = readProductPageSeller(html) || offer.seller || null;

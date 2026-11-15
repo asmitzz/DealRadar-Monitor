@@ -7,6 +7,7 @@ import {
 
 test('select delivery location is not the change button', () => {
   const html = `
+    {"isLoggedIn":true}"ppd":{"finalPrice":8000}
     9102 SuperCoins cashback on this product
     "productActionButtonType":"NOTIFY_ME_V4"
     "text":"Notify Me"
@@ -23,6 +24,7 @@ test('select delivery location is not the change button', () => {
 
 test('a saved-address Change control is the change button', () => {
   const html = `
+    {"isLoggedIn":true}"ppd":{"finalPrice":2000}
     1851 SuperCoins cashback on this product
     "productActionButtonType":"BUY_NOW"
     "text":"Change"
@@ -37,6 +39,7 @@ test('a saved-address Change control is the change button', () => {
 
 test('banner + Buy Now without Change is available somewhere', () => {
   const html = `
+    {"isLoggedIn":true}"ppd":{"finalPrice":2000}
     1851 SuperCoins cashback on this product
     "productActionButtonType":"BUY_NOW"
     "text":"Select delivery location"
@@ -49,8 +52,9 @@ test('banner + Buy Now without Change is available somewhere', () => {
   assert.equal(isAvailableSomewhere(signals), true);
 });
 
-test('Plus SuperCoins cashback counts as banner for availability', () => {
+test('Plus SuperCoins cashback counts as banner when cashback is over 50%', () => {
   const html = `
+    {"isLoggedIn":true}"ppd":{"finalPrice":546}
     551 SuperCoins cashback with Plus
     "productActionButtonType":"BUY_NOW"
     "text":"Select delivery location"
@@ -60,4 +64,36 @@ test('Plus SuperCoins cashback counts as banner for availability', () => {
   assert.equal(signals.banner, true);
   assert.match(signals.bannerText ?? '', /551 SuperCoins cashback with/i);
   assert.equal(isAvailableSomewhere(signals), true);
+});
+
+test('SuperCoins cashback at or below 50% is not a banner', () => {
+  const low = `
+    {"isLoggedIn":true}"ppd":{"finalPrice":2000}
+    551 SuperCoins cashback with Plus
+    "productActionButtonType":"BUY_NOW"
+    "text":"Select delivery location"
+    default_fk_pp_delivery_widget
+  `;
+  const equal = `
+    {"isLoggedIn":true}"ppd":{"finalPrice":1102}
+    551 SuperCoins cashback on this product
+    "productActionButtonType":"BUY_NOW"
+    "text":"Select delivery location"
+    default_fk_pp_delivery_widget
+  `;
+  assert.equal(readAvailabilitySignals(low).banner, false);
+  assert.equal(readAvailabilitySignals(equal).banner, false);
+  assert.equal(isAvailableSomewhere(readAvailabilitySignals(low)), false);
+});
+
+test('banner text without a parseable price is not treated as banner', () => {
+  const html = `
+    1851 SuperCoins cashback on this product
+    "productActionButtonType":"BUY_NOW"
+    "text":"Select delivery location"
+    default_fk_pp_delivery_widget
+  `;
+  const signals = readAvailabilitySignals(html);
+  assert.equal(signals.banner, false);
+  assert.equal(signals.bannerText, null);
 });
