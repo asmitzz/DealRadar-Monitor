@@ -34,7 +34,13 @@ import {
 } from '../src/lib/manual-supercoin-watches';
 import { query } from '../src/lib/db';
 
-const CONCURRENCY = 8;
+/** Parallel PDP fetches per catalogue pass. Default 8; raise carefully (Flipkart 429 risk). */
+function probeConcurrency(env: NodeJS.ProcessEnv = process.env) {
+  const raw = Number(env.AVAILABILITY_PROBE_CONCURRENCY || '8');
+  if (!Number.isFinite(raw)) return 8;
+  return Math.max(1, Math.min(32, Math.trunc(raw)));
+}
+const CONCURRENCY = probeConcurrency();
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const reportPath = path.join(process.cwd(), AVAILABILITY_PROBE_FILE);
@@ -338,7 +344,9 @@ async function main() {
   report.error = null;
   await save(report);
   const telegramEnabled = availabilityProbeTelegramEnabled();
-  console.log(`availability probe loop pid ${process.pid} telegram=${telegramEnabled ? 'on' : 'off'}`);
+  console.log(
+    `availability probe loop pid ${process.pid} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
+  );
 
   const stop = async () => {
     report.status = 'idle';
@@ -365,7 +373,9 @@ async function main() {
     report.current = null;
     report.status = 'running';
     await save(report);
-    console.log(`pass ${report.pass} probing ${watches.length} telegram=${telegramEnabled ? 'on' : 'off'}`);
+    console.log(
+      `pass ${report.pass} probing ${watches.length} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
+    );
 
     let cursor = 0;
     async function worker() {
