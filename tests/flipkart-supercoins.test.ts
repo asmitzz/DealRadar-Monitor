@@ -6,6 +6,29 @@ test('parses verified SuperCoins cashback banner text', () => {
   assert.deepEqual(parseSuperCoinText('4365 SuperCoins cashback on this product'), { coinAmount: 4365, explicitPercentage: null });
 });
 
+test('parses Flipkart Plus SuperCoins cashback as a banner', () => {
+  assert.deepEqual(parseSuperCoinText('551 SuperCoins cashback with Plus'), {
+    coinAmount: 551,
+    explicitPercentage: null,
+  });
+  assert.deepEqual(parseSuperCoinText('551 SuperCoins cashback with'), {
+    coinAmount: 551,
+    explicitPercentage: null,
+  });
+  const plusHtml = '{"isLoggedIn":true}"ppd":{"finalPrice":546}551 SuperCoins cashback with Plus Fulfilled by BrillareScience';
+  const offer = readProductHtmlOffer(plusHtml);
+  assert.equal(offer.coinAmount, 551);
+  assert.equal(offer.bannerText, '551 SuperCoins cashback with Plus');
+  assert.equal(offer.price, 546);
+});
+
+test('prefers loot banner text when both loot and Plus cashback appear', () => {
+  const html = '551 SuperCoins cashback with Plus 2567 SuperCoins cashback on this product';
+  const offer = readProductHtmlOffer(html);
+  assert.equal(offer.bannerText, '2567 SuperCoins cashback on this product');
+  assert.equal(offer.coinAmount, 2567);
+});
+
 test('finds a SuperCoins JSON path without retaining complex response data', () => {
   const evidence = findSuperCoinEvidence({ page: { benefits: [{ title: '100% SuperCoins cashback', coins: 4365, secret: { ignored: true } }] } });
   assert.equal(evidence[0].path, '$.page.benefits[0].title');

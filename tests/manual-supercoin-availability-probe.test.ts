@@ -48,3 +48,16 @@ test('banner + Buy Now without Change is available somewhere', () => {
   assert.equal(signals.changeAddress, false);
   assert.equal(isAvailableSomewhere(signals), true);
 });
+
+test('Plus SuperCoins cashback counts as banner for availability', () => {
+  const html = `
+    551 SuperCoins cashback with Plus
+    "productActionButtonType":"BUY_NOW"
+    "text":"Select delivery location"
+    default_fk_pp_delivery_widget
+  `;
+  const signals = readAvailabilitySignals(html);
+  assert.equal(signals.banner, true);
+  assert.match(signals.bannerText ?? '', /551 SuperCoins cashback with/i);
+  assert.equal(isAvailableSomewhere(signals), true);
+});

@@ -1,3 +1,5 @@
+import { matchSuperCoinBanner } from './flipkart-supercoins';
+
 export const AVAILABILITY_PROBE_FILE = '.dealradar/manual-supercoin-availability-probe.json';
 export const AVAILABILITY_PROBE_PID = '.dealradar/manual-supercoin-availability-probe.pid';
 
@@ -7,7 +9,6 @@ export function availabilityProbeTelegramEnabled(env: NodeJS.ProcessEnv = proces
   return raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes';
 }
 
-const BANNER_RE = /\d[\d,]*\s*SuperCoins?\s+cashback\s+on\s+this\s+product/i;
 const ACTION_RE = /"productActionButtonType"\s*:\s*"([^"]+)"/g;
 
 export type AddressControl = 'Change' | 'Select delivery location';
@@ -80,7 +81,7 @@ export function readAvailabilitySignals(html: string): {
   changeAddress: boolean;
   addressControl: AddressControl | null;
 } {
-  const bannerMatch = BANNER_RE.exec(html);
+  const bannerMatch = matchSuperCoinBanner(html);
   const actions = new Set<string>();
   for (const match of html.matchAll(ACTION_RE)) {
     if (match[1]) actions.add(match[1]);

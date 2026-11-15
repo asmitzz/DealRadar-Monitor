@@ -6,11 +6,25 @@ export type SuperCoinEvidence = {
   context: Record<string, string | number | boolean | null>;
 };
 
-const coinPattern = /(\d[\d,]*)\s*SuperCoins?\s+cashback\s+on\s+this\s+product/i;
+/** Classic yellow loot banner. */
+const lootBannerPattern = /(\d[\d,]*)\s*SuperCoins?\s+cashback\s+on\s+this\s+product/i;
+/**
+ * Flipkart Plus membership cashback ("551 SuperCoins cashback with Plus").
+ * HTML sometimes truncates before "Plus" — still treat "cashback with" as banner.
+ */
+const plusCashbackPattern = /(\d[\d,]*)\s*SuperCoins?\s+cashback\s+with(?:\s+Plus)?/i;
+/** Either loot or Plus cashback — prefer loot when both appear. */
+export const SUPERCOIN_BANNER_RE =
+  /(\d[\d,]*)\s*SuperCoins?\s+cashback\s+(?:on\s+this\s+product|with(?:\s+Plus)?)/i;
 const percentPattern = /(\d+(?:\.\d+)?)\s*%[^.]{0,80}(?:SuperCoins?|coins?\s*back|cashback)/i;
 
+/** Prefer loot banner text; fall back to Plus cashback. */
+export function matchSuperCoinBanner(text: string) {
+  return text.match(lootBannerPattern) ?? text.match(plusCashbackPattern);
+}
+
 export function parseSuperCoinText(text: string) {
-  const amount = text.match(coinPattern);
+  const amount = matchSuperCoinBanner(text);
   const percentage = text.match(percentPattern);
   return {
     coinAmount: amount ? Number(amount[1].replaceAll(',', '')) : null,
@@ -119,7 +133,7 @@ export function readProductPageSeller(html: string) {
 export function readProductHtmlOffer(html: string) {
   const parsed = parseSuperCoinText(html);
   const priceMatch = html.match(productPricePattern) ?? html.match(sellingPricePattern);
-  const banner = html.match(coinPattern);
+  const banner = matchSuperCoinBanner(html);
   const loggedIn = html.includes('"isLoggedIn":true');
   return {
     loggedIn,
