@@ -58,6 +58,10 @@ export type ManualSupercoinWatch = {
   stockPins: unknown;
   /** True when last stock pass early-exited / timed out — View locations should full-refresh. */
   stockPinsPartial: boolean;
+  /** Last confident non-empty pin list (kept across restock NULL / OOS []). */
+  lastStockAvailablePins: unknown;
+  lastStockAvailablePinsAt: string | null;
+  lastStockAvailablePinsSeller: string | null;
   previouslyInStock: boolean;
   lastStockNotifiedAt: string | null;
   /** Last stock-alert Telegram message_id in the channel (for delete-before-repost). */
@@ -124,6 +128,9 @@ const columns = `product_id AS "productId",
   stock_error AS "stockError",
   stock_pins AS "stockPins",
   stock_pins_partial AS "stockPinsPartial",
+  last_stock_available_pins AS "lastStockAvailablePins",
+  last_stock_available_pins_at AS "lastStockAvailablePinsAt",
+  last_stock_available_pins_seller AS "lastStockAvailablePinsSeller",
   previously_in_stock AS "previouslyInStock",
   last_stock_notified_at AS "lastStockNotifiedAt",
   last_telegram_message_id AS "lastTelegramMessageId",
@@ -920,6 +927,35 @@ export async function updateManualSupercoinStock(input: {
            WHEN $2 IS TRUE AND COALESCE(previously_in_stock, false) IS FALSE THEN false
            ELSE stock_pins_partial
          END,
+         -- Snapshot last good pins only when writing a new non-empty, non-partial
+         -- list. Same JSON as current last_* must not bump As-of.
+         last_stock_available_pins = CASE
+           WHEN $7::jsonb IS NOT NULL
+             AND jsonb_typeof($7::jsonb) = 'array'
+             AND jsonb_array_length($7::jsonb) > 0
+             AND COALESCE($10, false) IS FALSE
+             AND $7::jsonb IS DISTINCT FROM last_stock_available_pins
+           THEN $7::jsonb
+           ELSE last_stock_available_pins
+         END,
+         last_stock_available_pins_at = CASE
+           WHEN $7::jsonb IS NOT NULL
+             AND jsonb_typeof($7::jsonb) = 'array'
+             AND jsonb_array_length($7::jsonb) > 0
+             AND COALESCE($10, false) IS FALSE
+             AND $7::jsonb IS DISTINCT FROM last_stock_available_pins
+           THEN now()
+           ELSE last_stock_available_pins_at
+         END,
+         last_stock_available_pins_seller = CASE
+           WHEN $7::jsonb IS NOT NULL
+             AND jsonb_typeof($7::jsonb) = 'array'
+             AND jsonb_array_length($7::jsonb) > 0
+             AND COALESCE($10, false) IS FALSE
+             AND $7::jsonb IS DISTINCT FROM last_stock_available_pins
+           THEN COALESCE($6, seller)
+           ELSE last_stock_available_pins_seller
+         END,
          previously_in_stock = COALESCE($8, previously_in_stock),
          -- OOS / Notify Me: clear cadence anchor. markNotified: set now. Else keep.
          last_stock_notified_at = CASE
@@ -961,15 +997,34 @@ export async function updateManualSupercoinStockPinsOnly(input: {
     delivery: string | null;
   }>;
   pinsPartial?: boolean;
+  /** Seller for last-pins snapshot (non-empty writes only). */
+  seller?: string | null;
 }) {
   const lease = scanLeaseBind();
+  // $1 productId, $2 pins, $3 partial, $4 snapshot, $5 seller, [$6 token, $7 worker]
   const guard = lease.token
-    ? `AND ${manualSupercoinScanLeaseGuardSql('$4', '$5')}`
+    ? `AND ${manualSupercoinScanLeaseGuardSql('$6', '$7')}`
     : '';
+  const snapshotLast = input.pins.length > 0 && !(input.pinsPartial ?? false);
   const result = await db.query(
     `UPDATE flipkart_manual_supercoin_watches
      SET stock_pins = $2::jsonb,
          stock_pins_partial = COALESCE($3, false),
+         last_stock_available_pins = CASE
+           WHEN $4::boolean AND $2::jsonb IS DISTINCT FROM last_stock_available_pins
+           THEN $2::jsonb
+           ELSE last_stock_available_pins
+         END,
+         last_stock_available_pins_at = CASE
+           WHEN $4::boolean AND $2::jsonb IS DISTINCT FROM last_stock_available_pins
+           THEN now()
+           ELSE last_stock_available_pins_at
+         END,
+         last_stock_available_pins_seller = CASE
+           WHEN $4::boolean AND $2::jsonb IS DISTINCT FROM last_stock_available_pins
+           THEN COALESCE($5, seller)
+           ELSE last_stock_available_pins_seller
+         END,
          updated_at = now()
      WHERE product_id = $1
        ${guard}`,
@@ -977,10 +1032,28 @@ export async function updateManualSupercoinStockPinsOnly(input: {
       input.productId,
       JSON.stringify(input.pins),
       input.pinsPartial ?? false,
+      snapshotLast,
+      input.seller ?? null,
       ...(lease.token ? [lease.token, lease.workerId] : []),
     ],
   );
   assertScanLeaseWrite(input.productId, result.rowCount);
+}
+
+/** True when Telegram "Last pins" has a snapshot to show. */
+export async function hasManualSupercoinLastStockPins(productId: string) {
+  const result = await db.query<{ ok: boolean }>(
+    `SELECT (
+        last_stock_available_pins IS NOT NULL
+        AND jsonb_typeof(last_stock_available_pins) = 'array'
+        AND jsonb_array_length(last_stock_available_pins) > 0
+      ) AS ok
+     FROM flipkart_manual_supercoin_watches
+     WHERE product_id = $1
+     LIMIT 1`,
+    [productId],
+  );
+  return Boolean(result.rows[0]?.ok);
 }
 
 /** Env for scan-only early exit after N seller-matched pins. 0 = disabled. */

@@ -17,6 +17,7 @@ export type StockPin = {
 };
 
 export const MANUAL_SUPERCOIN_PINS_CALLBACK_PREFIX = 'mscpins';
+export const MANUAL_SUPERCOIN_LAST_PINS_CALLBACK_PREFIX = 'msclast';
 export const MANUAL_SUPERCOIN_PINS_HTML_CALLBACK_TOKEN = 'html';
 
 export function manualSupercoinPinsCallbackData(productId: string, page = 0) {
@@ -26,6 +27,15 @@ export function manualSupercoinPinsCallbackData(productId: string, page = 0) {
 /** Opens a self-contained HTML filter page (sent as a Telegram document). */
 export function manualSupercoinPinsHtmlCallbackData(productId: string) {
   return `${MANUAL_SUPERCOIN_PINS_CALLBACK_PREFIX}:${productId}:${MANUAL_SUPERCOIN_PINS_HTML_CALLBACK_TOKEN}`;
+}
+
+/** Last known good pins (survives restock NULL / OOS []) — DM pagination only, no live refresh. */
+export function manualSupercoinLastPinsCallbackData(productId: string, page = 0) {
+  return `${MANUAL_SUPERCOIN_LAST_PINS_CALLBACK_PREFIX}:${productId}:${page}`;
+}
+
+export function manualSupercoinLastPinsHtmlCallbackData(productId: string) {
+  return `${MANUAL_SUPERCOIN_LAST_PINS_CALLBACK_PREFIX}:${productId}:${MANUAL_SUPERCOIN_PINS_HTML_CALLBACK_TOKEN}`;
 }
 
 export function normalizeSellerName(value: string | null | undefined) {
@@ -365,10 +375,15 @@ export function previouslyInStockAfterProbe(input: {
 }
 
 export function manualSupercoinStockInlineKeyboard(buyUrl: string, productId: string): TelegramInlineKeyboardButton[][] {
-  return [[
-    { text: '🛒 Buy on Flipkart', url: buyUrl },
-    { text: '📍 View locations', callback_data: manualSupercoinPinsCallbackData(productId, 0) },
-  ]];
+  return [
+    [
+      { text: '🛒 Buy on Flipkart', url: buyUrl },
+      { text: '📍 View locations', callback_data: manualSupercoinPinsCallbackData(productId, 0) },
+    ],
+    [
+      { text: '📍 Last known locations', callback_data: manualSupercoinLastPinsCallbackData(productId, 0) },
+    ],
+  ];
 }
 
 export async function notifyManualSupercoinStockIfConfigured(input: {

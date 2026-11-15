@@ -9,9 +9,12 @@ import {
   type TelegramInlineKeyboardButton,
 } from './telegram';
 import {
+  MANUAL_SUPERCOIN_LAST_PINS_CALLBACK_PREFIX,
   MANUAL_SUPERCOIN_PINS_CALLBACK_PREFIX,
   MANUAL_SUPERCOIN_PINS_HTML_CALLBACK_TOKEN,
   cleanManualSupercoinTitle,
+  manualSupercoinLastPinsCallbackData,
+  manualSupercoinLastPinsHtmlCallbackData,
   manualSupercoinPinsCallbackData,
   manualSupercoinPinsHtmlCallbackData,
   type StockPin,
@@ -208,6 +211,32 @@ export function parseManualSupercoinPinsCallback(data: string | undefined) {
   return { productId, mode: 'page' as const, page };
 }
 
+export function parseManualSupercoinLastPinsCallback(data: string | undefined) {
+  if (!data?.startsWith(`${MANUAL_SUPERCOIN_LAST_PINS_CALLBACK_PREFIX}:`)) return null;
+  const [, productId, pageRaw] = data.split(':');
+  if (!productId || !/^[A-Z0-9]{16}$/i.test(productId)) return null;
+  if (pageRaw === MANUAL_SUPERCOIN_PINS_HTML_CALLBACK_TOKEN) {
+    return { productId, mode: 'html' as const, page: 0 };
+  }
+  const page = Math.max(0, Number(pageRaw || '0') || 0);
+  return { productId, mode: 'page' as const, page };
+}
+
+function formatLastPinsAsOf(iso: string | null | undefined) {
+  if (!iso) return null;
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return null;
+  return at.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }) + ' IST';
+}
+
 export function formatManualSupercoinPinsTelegramPage(input: {
   label: string;
   title: string | null;
@@ -235,6 +264,43 @@ export function formatManualSupercoinPinsTelegramPage(input: {
       ``,
       slice.length ? formatPinsTable(slice) : 'No locations saved.',
     ].filter(line => line !== null).join('\n'),
+  };
+}
+
+/** Same 25/page DM layout as View locations, labeled as last-known snapshot. */
+export function formatManualSupercoinLastPinsTelegramPage(input: {
+  label: string;
+  title: string | null;
+  seller: string | null;
+  pins: StockPin[];
+  page: number;
+  asOf?: string | null;
+}) {
+  const totalPages = Math.max(1, Math.ceil(input.pins.length / PINS_PER_PAGE));
+  const page = Math.min(Math.max(0, input.page), totalPages - 1);
+  const start = page * PINS_PER_PAGE;
+  const slice = input.pins.slice(start, start + PINS_PER_PAGE);
+  const name = escapeHtml(cleanManualSupercoinTitle(input.title, input.label));
+  const countLine = totalPages > 1
+    ? `Page ${page + 1}/${totalPages} · ${input.pins.length} locations`
+    : `${input.pins.length} location${input.pins.length === 1 ? '' : 's'}`;
+  const asOf = formatLastPinsAsOf(input.asOf);
+  const sellerLine = input.seller?.trim()
+    ? `Seller: ${escapeHtml(plain(input.seller))}`
+    : null;
+
+  return {
+    page,
+    totalPages,
+    text: [
+      `<b>Last known locations</b>`,
+      `<b>${name}</b>`,
+      countLine,
+      sellerLine,
+      asOf ? `As of ${escapeHtml(asOf)}` : null,
+      ``,
+      slice.length ? formatPinsTable(slice) : 'No previous locations saved.',
+    ].filter((line): line is string => line != null).join('\n'),
   };
 }
 
@@ -271,6 +337,34 @@ export function manualSupercoinPinsPagerKeyboard(
         callback_data: manualSupercoinPinsHtmlCallbackData(productId),
       }]);
     }
+  }
+  return rows;
+}
+
+/** Last-pins pager — same 25/page UX; Filter always sends HTML from the snapshot (not live URL). */
+export function manualSupercoinLastPinsPagerKeyboard(
+  productId: string,
+  page: number,
+  totalPages: number,
+  pinCount = 0,
+): TelegramInlineKeyboardButton[][] {
+  const rows: TelegramInlineKeyboardButton[][] = [];
+  if (totalPages > 1) {
+    const row: TelegramInlineKeyboardButton[] = [];
+    if (page > 0) {
+      row.push({ text: '⬅️ Prev', callback_data: manualSupercoinLastPinsCallbackData(productId, page - 1) });
+    }
+    row.push({ text: `${page + 1}/${totalPages}`, callback_data: manualSupercoinLastPinsCallbackData(productId, page) });
+    if (page < totalPages - 1) {
+      row.push({ text: 'Next ➡️', callback_data: manualSupercoinLastPinsCallbackData(productId, page + 1) });
+    }
+    rows.push(row);
+  }
+  if (pinCount > PINS_PER_PAGE) {
+    rows.push([{
+      text: '🔍 Filter in browser',
+      callback_data: manualSupercoinLastPinsHtmlCallbackData(productId),
+    }]);
   }
   return rows;
 }
@@ -443,6 +537,10 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
       // Already answered / expired — fine.
     }
     return { handled: true as const, ok: true as const, mode: 'deduped' as const };
+  }
+
+  if (parseManualSupercoinLastPinsCallback(query.data)) {
+    return handleManualSupercoinLastPinsCallback(update, { skipDedup: true });
   }
 
   const parsed = parseManualSupercoinPinsCallback(query.data);
@@ -886,6 +984,217 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     }
     await answerOnce({
       text: 'Could not open locations. Try again.',
+      showAlert: true,
+    });
+    throw error;
+  }
+}
+
+/**
+ * Last pins — same 25/page DM pagination as View locations, from last_stock_available_pins.
+ * No live pin refresh; snapshot only.
+ */
+export async function handleManualSupercoinLastPinsCallback(
+  update: TelegramUpdate,
+  opts: { skipDedup?: boolean } = {},
+) {
+  const query = update.callback_query;
+  if (!query?.id || !query.data) return { handled: false as const };
+
+  if (!opts.skipDedup) {
+    if (!rememberCallbackQueryId(String(query.id))) {
+      try {
+        await answerTelegramCallbackQuery({ callbackQueryId: query.id });
+      } catch {
+        // Already answered / expired.
+      }
+      return { handled: true as const, ok: true as const, mode: 'deduped' as const };
+    }
+  }
+
+  const parsed = parseManualSupercoinLastPinsCallback(query.data);
+  if (!parsed) return { handled: false as const };
+
+  const watch = await getManualSupercoinWatch(parsed.productId);
+  if (!watch) {
+    await answerTelegramCallbackQuery({
+      callbackQueryId: query.id,
+      text: 'Watch not found.',
+      showAlert: true,
+    });
+    return { handled: true as const, ok: false as const, reason: 'missing_watch' };
+  }
+
+  const pins = parsePins(watch.lastStockAvailablePins);
+  const seller = watch.lastStockAvailablePinsSeller ?? watch.seller;
+  const userId = query.from?.id;
+  const existingChatId = query.message?.chat?.id;
+  const existingMessageId = query.message?.message_id;
+  const isPrivateChat = query.message?.chat?.type === 'private';
+  const canEditPrivatePinsMessage = isPrivateChat
+    && existingChatId != null
+    && existingMessageId != null
+    && (parsed.mode === 'page' || Boolean(query.message?.text?.includes('Last known locations')));
+  const isPagerNavigation = canEditPrivatePinsMessage && parsed.mode === 'page';
+
+  let answered = false;
+  const answerOnce = async (input: { text?: string; showAlert?: boolean; url?: string } = {}) => {
+    if (answered) return;
+    try {
+      await answerTelegramCallbackQuery({
+        callbackQueryId: query.id,
+        text: input.text,
+        showAlert: input.showAlert,
+        url: input.url,
+      });
+      answered = true;
+    } catch (error) {
+      if (input.url) {
+        await answerTelegramCallbackQuery({
+          callbackQueryId: query.id,
+          text: input.text,
+          showAlert: input.showAlert,
+        });
+        answered = true;
+        return;
+      }
+      throw error;
+    }
+  };
+
+  const answerNeedsStart = async () => {
+    const username = await getTelegramBotUsername().catch(() => null);
+    const botUrl = username ? `https://t.me/${username}?start=last_pins` : undefined;
+    if (botUrl) {
+      await answerOnce({
+        url: botUrl,
+        text: `Opening @${username} — tap Start, then press Last known locations again.`,
+      });
+    } else {
+      await answerOnce({
+        text: 'Open this bot, tap Start, then press Last known locations again.',
+        showAlert: true,
+      });
+    }
+  };
+
+  if (!pins.length) {
+    await answerOnce({
+      text: 'No previous locations saved for this product yet.',
+      showAlert: true,
+    });
+    return { handled: true as const, ok: true as const, mode: 'empty' as const };
+  }
+
+  if (parsed.mode === 'html') {
+    const chatId = isPrivateChat && existingChatId != null ? existingChatId : userId;
+    if (chatId == null) {
+      await answerOnce({
+        text: 'Could not identify Telegram user.',
+        showAlert: true,
+      });
+      return { handled: true as const, ok: false as const, reason: 'no_user' };
+    }
+    try {
+      const productTitle = cleanManualSupercoinTitle(watch.title, watch.label);
+      await sendTelegramDocument({
+        chatId,
+        filename: manualSupercoinPinsHtmlFilename(),
+        bytes: buildManualSupercoinPinsFilterHtml({
+          productId: parsed.productId,
+          label: watch.label,
+          title: watch.title,
+          seller,
+          pins,
+        }),
+        contentType: 'text/html; charset=utf-8',
+        caption: `Filter last known locations · ${productTitle}\nOpen in Chrome and type a pincode or city.`,
+      });
+      await answerOnce({
+        text: 'Filter page sent — open the HTML file in Chrome.',
+      });
+      return { handled: true as const, ok: true as const, mode: 'html' as const };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/can't initiate conversation|bot was blocked|forbidden|chat not found/i.test(message)) {
+        await answerNeedsStart();
+        return { handled: true as const, ok: false as const, reason: 'needs_start' };
+      }
+      await answerOnce({
+        text: 'Could not send filter page. Try again.',
+        showAlert: true,
+      });
+      throw error;
+    }
+  }
+
+  const pagePayload = formatManualSupercoinLastPinsTelegramPage({
+    label: watch.label,
+    title: watch.title,
+    seller,
+    pins,
+    page: parsed.page,
+    asOf: watch.lastStockAvailablePinsAt,
+  });
+  const keyboard = manualSupercoinLastPinsPagerKeyboard(
+    parsed.productId,
+    pagePayload.page,
+    pagePayload.totalPages,
+    pins.length,
+  );
+
+  // Prev/Next on an existing Last known locations DM — edit in place.
+  if (isPagerNavigation) {
+    if (existingChatId != null && existingMessageId != null) {
+      rememberPinsMessagePage(existingChatId, existingMessageId, pagePayload.page);
+      try {
+        await editTelegramMessageText({
+          chatId: existingChatId,
+          messageId: existingMessageId,
+          text: pagePayload.text,
+          inlineKeyboard: keyboard,
+        });
+      } catch (error) {
+        if (!isTelegramMessageNotModified(error)) throw error;
+      }
+    }
+    await answerOnce();
+    return { handled: true as const, ok: true as const, mode: 'edit' as const };
+  }
+
+  try {
+    if (userId == null) {
+      await answerOnce({
+        text: 'Could not identify Telegram user.',
+        showAlert: true,
+      });
+      return { handled: true as const, ok: false as const, reason: 'no_user' };
+    }
+
+    const sent = await sendTelegramMessage({
+      chatId: userId,
+      text: pagePayload.text,
+      inlineKeyboard: keyboard,
+    });
+    const messageId = telegramResultMessageId(sent) ?? undefined;
+    if (messageId == null) {
+      await answerOnce({
+        text: 'Could not open last known locations. Try again.',
+        showAlert: true,
+      });
+      return { handled: true as const, ok: false as const, reason: 'dm_send_failed' };
+    }
+    rememberPinsMessagePage(userId, messageId, pagePayload.page);
+    await answerOnce({ text: 'Last known locations sent to your DM.' });
+    return { handled: true as const, ok: true as const, mode: 'dm' as const };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/can't initiate conversation|bot was blocked|forbidden|chat not found/i.test(message)) {
+      await answerNeedsStart();
+      return { handled: true as const, ok: false as const, reason: 'needs_start' };
+    }
+    await answerOnce({
+      text: 'Could not open last known locations. Try again.',
       showAlert: true,
     });
     throw error;

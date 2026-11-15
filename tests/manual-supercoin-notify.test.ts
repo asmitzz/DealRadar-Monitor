@@ -204,6 +204,7 @@ test('View locations keeps the banner-seller list when a later pass is weak', ()
     checked: 12,
     errors: 40,
   });
+  // persist:false → pin-refresh must not re-save (would bump last_stock_available_pins_at).
   assert.equal(kept.persist, false);
   assert.equal(kept.confidentOutOfStock, false);
   assert.equal(kept.pins.length, 3);

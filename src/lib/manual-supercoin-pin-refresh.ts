@@ -228,6 +228,7 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
           productId,
           pins: [],
           pinsPartial: false,
+          seller: bannerSeller ?? null,
         });
         return {
           ok: true,
@@ -267,14 +268,15 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
       });
       const checked = Number(stock.checked ?? 0);
 
-      // View locations: persist ONLY stock_pins (+ partial=false). Never touch
-      // in_stock / previously_in_stock / seller / stock_checked / notify fields.
-      const shouldWritePins = decision.persist || decision.pins.length > 0;
-      if (shouldWritePins) {
+      // View locations: persist ONLY when decideManualSupercoinViewPins says so.
+      // keepPrevious (persist:false) must not re-save — that would bump
+      // last_stock_available_pins_at even when the list did not change.
+      if (decision.persist) {
         await updateManualSupercoinStockPinsOnly({
           productId,
           pins: decision.pins,
           pinsPartial: false,
+          seller: decision.seller,
         });
       }
 
