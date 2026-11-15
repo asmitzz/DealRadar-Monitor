@@ -25,7 +25,8 @@ const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
 /** City-pin stock pass budget (was 25s — too tight under Flipkart lag). */
 const STOCK_TIMEOUT_MS = Math.max(
   30_000,
-  Number(process.env.MANUAL_SUPERCOIN_STOCK_TIMEOUT_MS || '60000') || 60_000,
+  // page/fetch fallback (sellers empty stub) needs more headroom than sellers-only.
+  Number(process.env.MANUAL_SUPERCOIN_STOCK_TIMEOUT_MS || '120000') || 120_000,
 );
 
 /** In-process dedupe so rapid View locations clicks don't stack stock workers. */
@@ -77,26 +78,32 @@ async function runNormalPincodeStock(url: string, output: string) {
   const env = cookie
     ? { ...process.env, FLIPKART_COOKIE: cookie }
     : { ...process.env };
-  return new Promise<void>((resolve, reject) => {
+  // Python stops gracefully and writes a partial report; Node kill is only a safety net.
+  const maxSeconds = Math.max(20, Math.floor((STOCK_TIMEOUT_MS - 15_000) / 1000));
+  return new Promise<'ok' | 'timeout'>((resolve, reject) => {
     const child = spawn('python3', [
       SCRIPT,
       url,
       '--workers', String(workers),
       '--channel', 'flipkart',
       '--output', output,
+      '--max-seconds', String(maxSeconds),
     ], { cwd: process.cwd(), env });
     let stderr = '';
     let settled = false;
-    const finish = (error?: Error) => {
+    let timedOut = false;
+    const finish = (error?: Error, outcome: 'ok' | 'timeout' = 'ok') => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (error) reject(error);
-      else resolve();
+      else resolve(outcome);
     };
     const timer = setTimeout(() => {
+      timedOut = true;
       killChildTree(child);
-      finish(new Error('Flipkart stock check took too long.'));
+      // Prefer reading a partial report.json if Python flushed one before kill.
+      finish(undefined, 'timeout');
     }, STOCK_TIMEOUT_MS);
     child.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString();
@@ -105,6 +112,10 @@ async function runNormalPincodeStock(url: string, output: string) {
       finish(error);
     });
     child.on('close', code => {
+      if (timedOut) {
+        finish(undefined, 'timeout');
+        return;
+      }
       if (code === 0) {
         finish();
         return;
@@ -115,12 +126,31 @@ async function runNormalPincodeStock(url: string, output: string) {
   });
 }
 
+async function readStockReportIfPresent(output: string): Promise<StockReport | null> {
+  try {
+    return JSON.parse(await readFile(output, 'utf8')) as StockReport;
+  } catch {
+    return null;
+  }
+}
+
 async function checkStock(url: string): Promise<StockReport> {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'manual-supercoin-pin-refresh-'));
   const output = path.join(directory, 'report.json');
   try {
-    await runNormalPincodeStock(url, output);
-    return JSON.parse(await readFile(output, 'utf8')) as StockReport;
+    const outcome = await runNormalPincodeStock(url, output);
+    const report = await readStockReportIfPresent(output);
+    if (report) {
+      if (outcome === 'timeout' && report.complete !== false) {
+        report.complete = false;
+        report.pinsPartial = true;
+      }
+      return report;
+    }
+    if (outcome === 'timeout') {
+      throw new Error('Flipkart stock check took too long.');
+    }
+    throw new Error('Flipkart stock check failed.');
   } finally {
     await rm(directory, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -277,7 +307,7 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
         await updateManualSupercoinStockPinsOnly({
           productId,
           pins: decision.pins,
-          pinsPartial: false,
+          pinsPartial: stock.complete === false || stock.pinsPartial === true,
           seller: decision.seller,
         });
       }

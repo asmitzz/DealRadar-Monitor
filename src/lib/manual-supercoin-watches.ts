@@ -1090,6 +1090,25 @@ export async function deactivateManualSupercoinWatch(productId: string) {
   );
 }
 
+export async function listAvailabilityProbeCatalog() {
+  const result = await db.query<{
+    productId: string;
+    imageUrl: string | null;
+    scanNotify: boolean;
+    title: string | null;
+    seller: string | null;
+  }>(
+    `SELECT product_id AS "productId",
+            image_url AS "imageUrl",
+            COALESCE(scan_notify, true) AS "scanNotify",
+            title,
+            seller
+     FROM flipkart_manual_supercoin_watches
+     WHERE active = true`,
+  );
+  return result.rows;
+}
+
 export async function setManualSupercoinScanNotify(productId: string, scanNotify: boolean) {
   const result = await db.query<ManualSupercoinWatch>(
     `UPDATE flipkart_manual_supercoin_watches

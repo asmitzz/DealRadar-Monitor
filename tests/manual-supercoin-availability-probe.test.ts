@@ -34,7 +34,7 @@ test('a saved-address Change control is the change button', () => {
   assert.equal(signals.notify, false);
   assert.equal(signals.addressControl, 'Change');
   assert.equal(signals.changeAddress, true);
-  assert.equal(isAvailableSomewhere(signals), false);
+  assert.equal(isAvailableSomewhere(signals), true);
 });
 
 test('banner + Buy Now without Change is available somewhere', () => {
@@ -96,4 +96,50 @@ test('banner text without a parseable price is not treated as banner', () => {
   const signals = readAvailabilitySignals(html);
   assert.equal(signals.banner, false);
   assert.equal(signals.bannerText, null);
+});
+
+test('recommendation NOTIFY_ME does not shadow buy-box BUY_NOW', () => {
+  const html = `
+    {"isLoggedIn":true}"ppd":{"finalPrice":1399}
+    1386 SuperCoins cashback with Plus
+    "productActionButtonData_0":{"value":{"productActionButtonType":"BUY_NOW","text":"Buy now"}}
+    "productActionButtonData_1":{"value":{"productActionButtonType":"CART_ADD","text":"Add to cart"}}
+    "RECOMMENDATION":{"cta":{"productActionButtonType":"NOTIFY_ME","text":"Notify Me"}}
+    "text":"Select delivery location"
+    default_fk_pp_delivery_widget
+  `;
+  const signals = readAvailabilitySignals(html);
+  assert.equal(signals.banner, true);
+  assert.equal(signals.notify, false);
+  assert.equal(isAvailableSomewhere(signals), true);
+});
+
+test('buy-box CHANGE_ADDRESS still passes when Notify Me is absent and cashback is over 50%', () => {
+  const html = `
+    {"isLoggedIn":true}"ppd":{"finalPrice":1399}
+    1386 SuperCoins cashback with Plus
+    "productActionButtonData_0":{"value":{"productActionButtonType":"BUY_NOW","text":"Buy now"}}
+    "productActionButtonData_1":{"value":{"productActionButtonType":"CHANGE_ADDRESS","text":"Change Address"}}
+    "text":"Select delivery location"
+    default_fk_pp_delivery_widget
+  `;
+  const signals = readAvailabilitySignals(html);
+  assert.equal(signals.banner, true);
+  assert.equal(signals.notify, false);
+  assert.equal(signals.changeAddress, true);
+  assert.equal(isAvailableSomewhere(signals), true);
+});
+
+test('buy-box NOTIFY_ME wins over recommendation BUY_NOW', () => {
+  const html = `
+    {"isLoggedIn":true}"ppd":{"finalPrice":1499}
+    1485 SuperCoins cashback on this product
+    "productActionButtonData_0":{"value":{"productActionButtonType":"NOTIFY_ME","text":"Notify Me"}}
+    "RECOMMENDATION":{"cta":{"productActionButtonType":"BUY_NOW","text":"Buy now"}}
+    "text":"Select delivery location"
+    default_fk_pp_delivery_widget
+  `;
+  const signals = readAvailabilitySignals(html);
+  assert.equal(signals.notify, true);
+  assert.equal(isAvailableSomewhere(signals), false);
 });

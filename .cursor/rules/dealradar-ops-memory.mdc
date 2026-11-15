@@ -13,5 +13,5 @@ Especially:
 
 - Live bot → careful VM changes; restart only what is down or what the deploy requires
 - Deploy via commit → push → VM git pull (`GIT_USER` / `GIT_PASS` in `.env`), not ad-hoc scp as the default
-- Live stack = **Probe + Tele poll + affiliate switch** (`dealradar-probe` + `dealradar-poll` + `dealradar-affiliate-switch`). **MSC catalogue scan is legacy** — keep OFF; remove later; do not start unless user explicitly asks
+- Live stack = **Probe + Tele poll + affiliate switch** (`dealradar-probe` + `dealradar-poll` + `dealradar-affiliate-switch`). **MSC catalogue scan is legacy** — keep OFF; do not start unless user explicitly asks; **planned full codebase removal later** (do not add features there)
 - Default health scope is probe + telegram-poll + affiliate-switch unless the user expands it

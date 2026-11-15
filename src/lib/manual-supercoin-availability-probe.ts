@@ -17,8 +17,24 @@ export function availabilityProbeTelegramEnabled(env: NodeJS.ProcessEnv = proces
 }
 
 const ACTION_RE = /"productActionButtonType"\s*:\s*"([^"]+)"/g;
+/** Prefer buy-box widgets — recommendation slots can embed stray BUY_NOW / NOTIFY_ME. */
+const BUYBOX_ACTION_RE = /"productActionButtonData_\d+"\s*:\s*\{[\s\S]{0,500}?"productActionButtonType"\s*:\s*"([^"]+)"/g;
 
 export type AddressControl = 'Change' | 'Select delivery location';
+
+/** CTA types from productActionButtonData_* when present; else any productActionButtonType. */
+export function buyboxActionTypes(raw: string): Set<string> {
+  const scoped = new Set<string>();
+  for (const match of (raw || '').matchAll(BUYBOX_ACTION_RE)) {
+    if (match[1]) scoped.add(match[1]);
+  }
+  if (scoped.size > 0) return scoped;
+  const fallback = new Set<string>();
+  for (const match of (raw || '').matchAll(ACTION_RE)) {
+    if (match[1]) fallback.add(match[1]);
+  }
+  return fallback;
+}
 
 export type AvailabilityProbeRow = {
   productId: string;
@@ -38,6 +54,11 @@ export type AvailabilityProbeRow = {
   availableSomewhere: boolean;
   ms: number | null;
   error: string | null;
+  imageUrl?: string | null;
+  /** False when catalogue scan alerts are muted for this product. */
+  scanNotify?: boolean;
+  /** Shown when alerts are off, so the row stays even if the live probe skipped it. */
+  alertsPaused?: boolean;
 };
 
 export type AvailabilityProbeReport = {
@@ -96,26 +117,24 @@ export function readAvailabilitySignals(html: string): {
     && percentage != null
     && percentage > AVAILABILITY_BANNER_MIN_PERCENT,
   );
-  const actions = new Set<string>();
-  for (const match of html.matchAll(ACTION_RE)) {
-    if (match[1]) actions.add(match[1]);
-  }
+  const actions = buyboxActionTypes(html);
   const notify = [...actions].some(action => action.startsWith('NOTIFY_ME'));
   const addressControl = readAddressControl(html);
+  // Strip "Change" OR buy-box CHANGE_ADDRESS (same as Python page/fetch stock).
+  const changeAddress = addressControl === 'Change' || actions.has('CHANGE_ADDRESS');
   return {
     banner,
     bannerText: banner ? (bannerMatch?.[0] ?? null) : null,
     notify,
-    changeAddress: addressControl === 'Change',
-    addressControl,
+    changeAddress,
+    addressControl: changeAddress && !addressControl ? 'Change' : addressControl,
   };
 }
 
-/** Banner on + buy box (not Notify Me) + not the delivery Change control. */
+/** Available when SuperCoins cashback is over 50% and Notify Me is not showing. Change address does not block this. */
 export function isAvailableSomewhere(signals: {
   banner: boolean;
   notify: boolean;
-  changeAddress: boolean;
 }) {
-  return signals.banner && !signals.notify && !signals.changeAddress;
+  return signals.banner && !signals.notify;
 }

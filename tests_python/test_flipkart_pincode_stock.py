@@ -222,6 +222,40 @@ class FlipkartPincodeStockTests(unittest.TestCase):
         self.assertEqual(miss["status"], "not_deliverable")
         self.assertEqual(miss["reasons"], ["NO_SUPERCOIN_BANNER"])
 
+    def test_banner_page_under_50_percent_is_not_a_hit(self):
+        row = checker.interpret_banner_page(
+            {
+                "RESPONSE": {
+                    "finalPrice": {"value": 2000},
+                    "note": "551 SuperCoins cashback with Plus",
+                    "productActionButtonData_0": {
+                        "value": {"productActionButtonType": "BUY_NOW"},
+                    },
+                }
+            },
+            "110001",
+            "Delhi",
+        )
+        self.assertEqual(row["status"], "not_deliverable")
+        self.assertIn("BANNER_UNDER_50", row["reasons"])
+
+    def test_banner_page_change_address_is_not_a_hit(self):
+        row = checker.interpret_banner_page(
+            {
+                "RESPONSE": {
+                    "finalPrice": {"value": 1399},
+                    "note": "1386 SuperCoins cashback with Plus",
+                    "productActionButtonData_0": {
+                        "value": {"productActionButtonType": "CHANGE_ADDRESS"},
+                    },
+                }
+            },
+            "560001",
+            "Bengaluru",
+        )
+        self.assertEqual(row["status"], "not_deliverable")
+        self.assertIn("CHANGE_ADDRESS", row["reasons"])
+
     def test_banner_probe_pins_cover_metro_and_tier_c_only(self):
         rows = checker.expand_banner_probe_pins()
         pins = {pin for pin, _place in rows}
@@ -376,6 +410,100 @@ class FlipkartPincodeStockTests(unittest.TestCase):
         row = checker.interpret_action_buttons(payload, "400001", "Mumbai")
         self.assertEqual(row["status"], "deliverable")
         self.assertEqual(row["delivery"], "Delivery by Today")
+        self.assertEqual(row["seller"], "XONIGHT E-Commerce")
+
+    def test_sellers_empty_stub_detected(self):
+        self.assertTrue(checker.sellers_row_is_empty_stub({
+            "status": "not_deliverable",
+            "serviceable": False,
+            "seller": None,
+            "availability": None,
+            "reasons": [],
+        }))
+        self.assertFalse(checker.sellers_row_is_empty_stub({
+            "status": "not_deliverable",
+            "serviceable": False,
+            "seller": None,
+            "availability": None,
+            "reasons": ["NO_SERVICEABLE_SELLER"],
+        }))
+        self.assertFalse(checker.sellers_row_is_empty_stub({
+            "status": "deliverable",
+            "serviceable": True,
+            "seller": "BUZZINDIA",
+            "reasons": [],
+        }))
+        # API/timeout errors must not trigger page/fetch fallback.
+        self.assertFalse(checker.sellers_row_is_empty_stub({
+            "status": "error",
+            "serviceable": False,
+            "seller": None,
+            "availability": None,
+            "reasons": [],
+            "error": "HTTP 429",
+        }))
+
+    def test_page_fetch_buy_box_with_buzzindia_is_deliverable(self):
+        payload = {
+            "RESPONSE": {
+                "note": "Fulfilled by BUZZINDIA",
+                "slots": [{"widget": {"data": {
+                    "productActionButtonData_0": {
+                        "value": {"productActionButtonType": "BUY_NOW", "text": "Buy now"},
+                    },
+                }}}],
+            }
+        }
+        row = checker.interpret_flipkart_page_stock(payload, "412207", "Pune")
+        self.assertEqual(row["status"], "deliverable")
+        self.assertEqual(row["seller"], "BUZZINDIA")
+        self.assertEqual(row["source"], "page_fetch")
+
+    def test_page_fetch_change_address_is_not_deliverable(self):
+        payload = {
+            "RESPONSE": {
+                "slots": [{"widget": {"data": {
+                    "productActionButtonData_0": {
+                        "value": {"productActionButtonType": "CART_ADD", "text": "Add to cart"},
+                    },
+                    "productActionButtonData_1": {
+                        "value": {"productActionButtonType": "CHANGE_ADDRESS", "text": "Change Address"},
+                    },
+                }}}],
+            }
+        }
+        row = checker.interpret_flipkart_page_stock(payload, "560076", "Bengaluru")
+        self.assertEqual(row["status"], "not_deliverable")
+        self.assertIn("CHANGE_ADDRESS", row["reasons"])
+
+    def test_page_fetch_ignores_recommendation_buy_now(self):
+        # BUY_NOW outside productActionButtonData_* must not mark the pin deliverable.
+        payload = {
+            "RESPONSE": {
+                "slots": [
+                    {"widget": {"data": {
+                        "productActionButtonData_0": {
+                            "value": {"productActionButtonType": "NOTIFY_ME", "text": "Notify Me"},
+                        },
+                    }}},
+                    {"widget": {"type": "RECOMMENDATION", "data": {
+                        "cta": {"productActionButtonType": "BUY_NOW", "text": "Buy now"},
+                    }}},
+                ],
+            }
+        }
+        row = checker.interpret_flipkart_page_stock(payload, "110001", "Delhi")
+        self.assertEqual(row["status"], "not_deliverable")
+        self.assertIn("NOTIFY_ME", row["reasons"])
+
+    def test_page_fetch_fallback_only_for_metro_places(self):
+        self.assertTrue(checker.place_allows_sellers_page_fallback({"place": "Pune", "pincode": "412207"}))
+        self.assertTrue(checker.place_allows_sellers_page_fallback({"place": "Delhi", "pincode": "110001"}))
+        self.assertTrue(checker.place_allows_sellers_page_fallback({"place": "Bengaluru", "pincode": "560001"}))
+        self.assertTrue(checker.place_allows_sellers_page_fallback({"place": "Lucknow", "pincode": "226001"}))
+        self.assertTrue(checker.place_allows_sellers_page_fallback({"place": "Bhubaneswar", "pincode": "751001"}))
+        self.assertFalse(checker.place_allows_sellers_page_fallback({"place": "Raipur", "pincode": "492001"}))
+        self.assertFalse(checker.place_allows_sellers_page_fallback({"place": "Jabalpur", "pincode": "482001"}))
 
     def test_minutes_needs_buy_now_and_two_hour_promise(self):
         payload = {"RESPONSE": {"slots": [{"widget": {"data": {

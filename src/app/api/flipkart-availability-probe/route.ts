@@ -2,12 +2,12 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { NextResponse } from 'next/server';
 import { errorResponse, requireWriteAccess } from '@/lib/api';
-import { query } from '@/lib/db';
 import {
   AVAILABILITY_PROBE_FILE,
   emptyAvailabilityProbeReport,
   type AvailabilityProbeReport,
 } from '@/lib/manual-supercoin-availability-probe';
+import { decorateAvailabilityProbeRows } from '@/lib/availability-probe-catalog';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -24,25 +24,12 @@ async function readReport(): Promise<AvailabilityProbeReport> {
   }
 }
 
-async function alertsOffIds() {
-  const result = await query<{ productId: string }>(
-    `SELECT product_id AS "productId"
-     FROM flipkart_manual_supercoin_watches
-     WHERE scan_notify = false`,
-  );
-  return new Set(result.rows.map(row => row.productId));
-}
-
 export async function GET() {
   const report = await readReport();
-  const hidden = await alertsOffIds();
-  const rows = report.rows.filter(row => !hidden.has(row.productId));
-  const hiddenCount = report.rows.length - rows.length;
+  const rows = await decorateAvailabilityProbeRows(report.rows);
   return NextResponse.json({
     ...report,
     rows,
-    done: Math.max(0, report.done - hiddenCount),
-    total: Math.max(0, report.total - hiddenCount),
   }, { headers: { 'Cache-Control': 'no-store' } });
 }
 

@@ -1,8 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, XCircle } from 'lucide-react';
-import type { AvailabilityProbeReport } from '@/lib/manual-supercoin-availability-probe';
+import { Bell, BellOff, CheckCircle2, XCircle } from 'lucide-react';
+import type { AvailabilityProbeReport, AvailabilityProbeRow } from '@/lib/manual-supercoin-availability-probe';
 
 function flag(value: boolean) {
   return value
@@ -26,6 +26,8 @@ export default function AvailabilityProbePanel({
 }: AvailabilityProbePanelProps) {
   const [report, setReport] = useState<AvailabilityProbeReport | null>(null);
   const [error, setError] = useState('');
+  const [alertOverride, setAlertOverride] = useState<Record<string, boolean>>({});
+  const [savingId, setSavingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const response = await fetch(endpoint, { cache: 'no-store' });
@@ -33,9 +35,40 @@ export default function AvailabilityProbePanel({
       const body = await response.json().catch(() => ({})) as { error?: string };
       throw new Error(body.error ?? `Could not load ${host} probe`);
     }
-    setReport(await response.json() as AvailabilityProbeReport);
+    const next = await response.json() as AvailabilityProbeReport;
+    setReport(next);
+    setAlertOverride(current => {
+      const kept: Record<string, boolean> = {};
+      for (const [productId, value] of Object.entries(current)) {
+        const row = next.rows.find(item => item.productId === productId);
+        if (row && (row.scanNotify !== false) !== value) kept[productId] = value;
+      }
+      return kept;
+    });
     setError('');
   }, [endpoint, host]);
+
+  const toggleScanAlerts = async (row: AvailabilityProbeRow) => {
+    const current = alertOverride[row.productId] ?? row.scanNotify !== false;
+    const next = !current;
+    setSavingId(row.productId);
+    setAlertOverride(prev => ({ ...prev, [row.productId]: next }));
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set-scan-notify', productId: row.productId, scanNotify: next }),
+      });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? 'Could not update scan alerts');
+      setError('');
+    } catch (caught) {
+      setAlertOverride(prev => ({ ...prev, [row.productId]: current }));
+      setError(caught instanceof Error ? caught.message : 'Could not update scan alerts');
+    } finally {
+      setSavingId(null);
+    }
+  };
 
   // Read-only — never POST/start a local probe from this panel.
   useEffect(() => {
@@ -91,23 +124,46 @@ export default function AvailabilityProbePanel({
               <th>SuperCoins banner</th>
               <th>Notify button</th>
               <th>Change address</th>
+              <th>Scan alerts</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map(row => <tr key={row.productId} className={row.availableSomewhere ? 'avail-hit' : undefined}>
+            {rows.map(row => {
+              const alertsOn = alertOverride[row.productId] ?? row.scanNotify !== false;
+              return <tr key={row.productId} className={row.availableSomewhere ? 'avail-hit' : undefined}>
               <td>
-                <b>{row.title || row.label}</b>
-                <small>{row.productId}{row.error ? ` · ${row.error}` : ''}</small>
-                <span className="avail-links">
-                  {row.extrapeUrl ? <a href={row.extrapeUrl} target="_blank" rel="noreferrer">ExtraPe</a> : <span>ExtraPe —</span>}
-                  {row.earnlyUrl ? <a href={row.earnlyUrl} target="_blank" rel="noreferrer">Earnly</a> : <span>Earnly —</span>}
-                </span>
+                <div className="avail-product">
+                  {row.imageUrl
+                    ? <img src={row.imageUrl} alt="" />
+                    : <span className="avail-photo-fallback" aria-hidden="true" />}
+                  <div>
+                    <b>{row.title || row.label}</b>
+                    <small>{row.productId}{row.error ? ` · ${row.error}` : ''}</small>
+                    <span className="avail-links">
+                      {row.extrapeUrl ? <a href={row.extrapeUrl} target="_blank" rel="noreferrer">ExtraPe</a> : <span>ExtraPe —</span>}
+                      {row.earnlyUrl ? <a href={row.earnlyUrl} target="_blank" rel="noreferrer">Earnly</a> : <span>Earnly —</span>}
+                    </span>
+                  </div>
+                </div>
               </td>
               <td><b>{row.seller || '—'}</b></td>
-              <td>{flag(row.banner)}{row.bannerText ? <small>{row.bannerText}</small> : null}</td>
-              <td>{flag(row.notify)}</td>
-              <td>{flag(row.changeAddress)}{row.addressControl ? <small>{row.addressControl}</small> : null}</td>
-            </tr>)}
+              <td>{row.alertsPaused ? <small>Alerts off</small> : <>{flag(row.banner)}{row.bannerText ? <small>{row.bannerText}</small> : null}</>}</td>
+              <td>{row.alertsPaused ? <small>—</small> : flag(row.notify)}</td>
+              <td>{row.alertsPaused ? <small>—</small> : <>{flag(row.changeAddress)}{row.addressControl ? <small>{row.addressControl}</small> : null}</>}</td>
+              <td>
+                <button
+                  type="button"
+                  className={alertsOn ? 'avail-alert on' : 'avail-alert off'}
+                  disabled={savingId === row.productId}
+                  onClick={() => void toggleScanAlerts(row)}
+                  title={alertsOn ? 'Scan alerts are on. Click to mute this product.' : 'Scan alerts are off. Click to turn them back on.'}
+                >
+                  {alertsOn ? <Bell size={14}/> : <BellOff size={14}/>}
+                  {alertsOn ? 'On' : 'Off'}
+                </button>
+              </td>
+            </tr>;
+            })}
           </tbody>
         </table>
       </div>}
@@ -120,7 +176,7 @@ export function AvailabilityProbePage() {
       host="VM"
       endpoint="/api/flipkart-availability-probe/vm"
       pollMs={3000}
-      blurb="Live loop on the Oracle VM (pm2 dealradar-probe). Banner on, Notify off, and Change off means in stock. Telegram sends from this host."
+      blurb="Live loop on the Oracle VM (pm2 dealradar-probe). In stock when SuperCoins cashback is over 50% and Notify Me is not showing. Telegram sends from this host."
     />
     <AvailabilityProbePanel
       host="Mac"

@@ -359,6 +359,8 @@ def clean_product_page_seller(raw: str | None) -> str | None:
         .strip()
     )
     name = re.sub(r"\s+", " ", name)
+    # page/fetch often glues "Fulfilled by SELLER by Today, …" into one capture.
+    name = re.split(r"\s+by\s+(?:\d|Today|Tomorrow|Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b", name, maxsplit=1, flags=re.I)[0].strip()
     if len(name) < 2 or len(name) > 80:
         return None
     if re.fullmatch(r"(see other sellers|about seller|seller|flipkart|supercoins?)", name, re.I):
@@ -369,7 +371,8 @@ def clean_product_page_seller(raw: str | None) -> str | None:
 def read_product_page_seller(html: str) -> str | None:
     """Buy-box / Fulfilled-by seller on the PDP — used to lock Flipkart pin hits."""
     patterns = (
-        r"Fulfilled by\s+([^<\"\\]{2,80})",
+        r"Fulfilled by\s+([^<\"\\]{2,80}?)"
+        r"(?=\s+by\s+(?:\d|Today|Tomorrow)|[<\"]|\\n|$)",
         r'"sellerName"\s*:\s*"([^"]+)"',
         r'"sellerDisplayName"\s*:\s*"([^"]+)"',
         r"Sold by\s+([^<\"\\]{2,80})",
@@ -383,13 +386,13 @@ def read_product_page_seller(html: str) -> str | None:
 
 
 SUPERCOIN_BANNER_RE = re.compile(
-    r"\d[\d,]*\s*SuperCoins?\s+cashback\s+on\s+this\s+product",
+    r"\d[\d,]*\s*SuperCoins?\s+cashback\s+(?:on\s+this\s+product|with(?:\s+Plus)?)",
     re.I,
 )
 
 
 def has_supercoin_banner(html: str) -> bool:
-    """True when the yellow SuperCoins cashback banner is present on the PDP."""
+    """True when loot or Plus SuperCoins cashback banner is present on the PDP."""
     return bool(SUPERCOIN_BANNER_RE.search(html or ""))
 
 
@@ -484,23 +487,38 @@ def interpret_banner_page(
                 coin_amount = int(digits.group(1).replace(",", ""))
             except ValueError:
                 coin_amount = None
+    # Same bar as availability probe: cashback must be strictly more than half the price.
+    percentage = None
+    if coin_amount is not None and price and price > 0:
+        percentage = (coin_amount / price) * 100
+    over_half = percentage is not None and percentage > 50
+    types = buybox_action_types(raw)
+    blocked = "CHANGE_ADDRESS" in types or any(str(t).startswith("NOTIFY_ME") for t in types)
+    eligible = bool(has_banner and over_half and not blocked)
+    reasons: list[str] = []
+    if not has_banner:
+        reasons.append("NO_SUPERCOIN_BANNER")
+    elif not over_half:
+        reasons.append("BANNER_UNDER_50")
+    elif blocked:
+        reasons.append("CHANGE_ADDRESS" if "CHANGE_ADDRESS" in types else "NOTIFY_ME")
     return {
         "pincode": pincode,
         "place": place,
-        "status": "deliverable" if has_banner else "not_deliverable",
-        "serviceable": has_banner,
+        "status": "deliverable" if eligible else "not_deliverable",
+        "serviceable": eligible,
         "channel": "banner",
-        "hasBanner": has_banner,
-        "bannerText": banner_text,
+        "hasBanner": eligible,
+        "bannerText": banner_text if eligible else None,
         "coinAmount": coin_amount,
-        "delivery": banner_text,
+        "delivery": banner_text if eligible else None,
         "seller": seller,
         "title": title,
         "price": price,
         "mrp": None,
-        "availability": "AVAILABLE" if has_banner else None,
+        "availability": "AVAILABLE" if eligible else None,
         "shipment": None,
-        "reasons": [] if has_banner else ["NO_SUPERCOIN_BANNER"],
+        "reasons": reasons,
         "mapsUrl": maps_url_for_pincode(pincode, place) if len(pincode) == 6 else None,
         "coordSource": "pincode" if len(pincode) == 6 else None,
     }
@@ -1525,6 +1543,169 @@ def merge_pincode_results(rows: list[dict[str, Any]], pincode: str, place: str =
     }
 
 
+def sellers_row_is_empty_stub(row: dict[str, Any]) -> bool:
+    """True when product-sellers returned no usable listing (known Flipkart blind spot).
+
+    Real OOS usually includes reasons like NO_SERVICEABLE_*; empty stubs have no
+    seller, no availability, and no reasons — page/fetch is the source of truth.
+    API/timeout errors are NOT stubs (do not trigger page/fetch fallback).
+    """
+    if row.get("serviceable") is True or row.get("status") == "deliverable":
+        return False
+    # Transient sellers failures must stay "error" — not optimistic page/fetch.
+    if row.get("status") == "error":
+        return False
+    if row.get("seller"):
+        return False
+    if row.get("availability"):
+        return False
+    reasons = row.get("reasons") or []
+    if any(isinstance(r, str) and r.strip() for r in reasons):
+        return False
+    return True
+
+
+# page/fetch fallback is expensive — only for metro / NCR pins (not all 144 cities).
+PAGE_FETCH_FALLBACK_METRO_KEYS = (
+    "delhi",
+    "new delhi",
+    "mumbai",
+    "navi mumbai",
+    "thane",
+    "bengaluru",
+    "bangalore",
+    "hyderabad",
+    "chennai",
+    "kolkata",
+    "calcutta",
+    "pune",
+    "gurugram",
+    "gurgaon",
+    "noida",
+    "greater noida",
+    "ghaziabad",
+    "faridabad",
+    "ahmedabad",
+    "jaipur",
+    "chandigarh",
+    # Tier-2 metros still worth a buy-box probe within the UI budget.
+    "lucknow",
+    "kanpur",
+    "indore",
+    "bhopal",
+    "nagpur",
+    "surat",
+    "coimbatore",
+    "kochi",
+    "bhubaneswar",
+    "visakhapatnam",
+    "patna",
+)
+
+
+def place_allows_sellers_page_fallback(place: dict[str, Any] | str | None) -> bool:
+    """True for metro/NCR city labels where empty sellers → page/fetch is worth it."""
+    if isinstance(place, dict):
+        city = str(place.get("place") or "").strip().casefold()
+    else:
+        city = str(place or "").strip().casefold()
+    if not city:
+        return False
+    return any(key == city or key in city for key in PAGE_FETCH_FALLBACK_METRO_KEYS)
+
+
+# Prefer buy-box widget CTAs — whole-JSON BUY_NOW matches recommendation slots.
+_PRODUCT_ACTION_BUTTON_TYPE_RE = re.compile(
+    r'"productActionButtonData_\d+"\s*:\s*\{.{0,500}?"productActionButtonType"\s*:\s*"([^"]+)"',
+    re.DOTALL,
+)
+
+
+def buybox_action_types(raw: str) -> set[str]:
+    """CTA types from productActionButtonData_* widgets (not unrelated page slots)."""
+    types = {match.group(1) for match in _PRODUCT_ACTION_BUTTON_TYPE_RE.finditer(raw or "")}
+    if types:
+        return types
+    # Sparse payloads / tests sometimes omit the Data_N wrapper.
+    return set(re.findall(r'"productActionButtonType"\s*:\s*"([^"]+)"', raw or ""))
+
+
+def interpret_flipkart_page_stock(
+    payload: dict[str, Any],
+    pincode: str,
+    place: str = "",
+) -> dict[str, Any]:
+    """Buy-box stock from page/fetch when product-sellers returns an empty stub."""
+    raw = json.dumps(payload)
+    types = buybox_action_types(raw)
+    has_change = "CHANGE_ADDRESS" in types
+    has_notify = any(str(t).startswith("NOTIFY_ME") for t in types)
+    has_buy_now = "BUY_NOW" in types
+    select_location = bool(re.search(r'"text"\s*:\s*"Select delivery location"', raw, re.I))
+    seller = read_product_page_seller(raw)
+    title_match = re.search(r'"title"\s*:\s*"([^"]{3,160})"', raw)
+    price = None
+    price_match = re.search(r'"finalPrice"\s*:\s*\{[^}]{0,120}?"value"\s*:\s*(\d+)', raw)
+    if price_match:
+        price = int(price_match.group(1))
+    elif re.search(r'"fsp"\s*:\s*(\d+)', raw):
+        price = int(re.search(r'"fsp"\s*:\s*(\d+)', raw).group(1))  # type: ignore[union-attr]
+    empty = {
+        "pincode": pincode,
+        "place": place,
+        "channel": "flipkart",
+        "actionTypes": sorted(types),
+        "seller": seller,
+        "listingId": None,
+        "title": title_match.group(1) if title_match else None,
+        "price": price,
+        "mrp": None,
+        "source": "page_fetch",
+        "mapsUrl": maps_url_for_pincode(pincode, place) if len(pincode) == 6 else None,
+        "coordSource": "pincode" if len(pincode) == 6 else None,
+    }
+    if has_change:
+        return {
+            **empty,
+            "status": "not_deliverable",
+            "serviceable": False,
+            "availability": "AVAILABLE" if "CART_ADD" in types else None,
+            "delivery": None,
+            "shipment": None,
+            "reasons": ["CHANGE_ADDRESS"],
+        }
+    if select_location:
+        return {
+            **empty,
+            "status": "not_deliverable",
+            "serviceable": False,
+            "availability": None,
+            "delivery": None,
+            "shipment": None,
+            "reasons": ["SELECT_LOCATION"],
+        }
+    if has_notify or not has_buy_now:
+        return {
+            **empty,
+            "status": "not_deliverable",
+            "serviceable": False,
+            "availability": None,
+            "delivery": None,
+            "shipment": None,
+            "reasons": ["NOTIFY_ME"] if has_notify else ["NO_BUY_CTA"],
+        }
+    delivery = "Delivery by Today" if ("by Today" in raw or "Today," in raw) else "Available for delivery"
+    return {
+        **empty,
+        "status": "deliverable",
+        "serviceable": True,
+        "availability": "AVAILABLE",
+        "delivery": delivery,
+        "shipment": None,
+        "reasons": [],
+    }
+
+
 def interpret_action_buttons(
     payload: dict[str, Any],
     pincode: str,
@@ -1558,6 +1739,8 @@ def interpret_action_buttons(
         }
     if channel == "minutes":
         return interpret_minutes_page(payload, pincode, place)
+    if channel == "flipkart":
+        return interpret_flipkart_page_stock(payload, pincode, place)
     if has_buy_now:
         delivery = "Delivery by Today" if ("by Today" in raw or "Today," in raw) else "Available for delivery"
         return {
@@ -1568,7 +1751,7 @@ def interpret_action_buttons(
             "delivery": delivery,
             "shipment": None,
             "reasons": [],
-            "seller": "XONIGHT E-Commerce" if "XONIGHT" in raw else None,
+            "seller": read_product_page_seller(raw) or ("XONIGHT E-Commerce" if "XONIGHT" in raw else None),
         }
     return {
         **empty,
@@ -2061,6 +2244,61 @@ async def fetch_sellers_channel(
         }
 
 
+async def fetch_flipkart_page_stock_channel(
+    session: FlipkartSession,
+    pid: str,
+    lid: str | None,
+    place: dict[str, Any],
+    page_url: str | None = None,
+    bind_gate: asyncio.Semaphore | None = None,
+) -> dict[str, Any]:
+    """page/fetch buy-box for one PIN — fallback when product-sellers is an empty stub."""
+    pincode = str(place.get("pincode") or "")
+    label = str(place.get("place") or "")
+    location_context: dict[str, Any] = {"pincode": pincode}
+    if place.get("latitude") is not None and place.get("longitude") is not None:
+        try:
+            location_context["geoLocation"] = {
+                "latitude": float(place["latitude"]),
+                "longitude": float(place["longitude"]),
+            }
+        except (TypeError, ValueError):
+            pass
+
+    async def run() -> dict[str, Any]:
+        # Same pin bind as banner channel — reset_location() cleared the jar above.
+        await session.ensure_warm(pid, lid)
+        await session.set_location(place)
+        payload = await session.call(
+            "POST",
+            PAGE_FETCH_URL,
+            {
+                "pageUri": product_page_uri(pid, lid, MARKET_FLIPKART, page_url),
+                "locationContext": location_context,
+                "pageContext": {"trackingContext": {"context": {}}, "networkSpeed": 10000},
+            },
+        )
+        return interpret_flipkart_page_stock(payload, pincode, label)
+
+    try:
+        if bind_gate is not None:
+            async with bind_gate:
+                return await run()
+        return await run()
+    except RuntimeError as error:
+        return {
+            "pincode": pincode,
+            "place": label,
+            "status": "error",
+            "serviceable": False,
+            "channel": "flipkart",
+            "source": "page_fetch",
+            "error": str(error),
+            "mapsUrl": maps_url_for_pincode(pincode, label) if len(pincode) == 6 else None,
+            "coordSource": "pincode" if len(pincode) == 6 else None,
+        }
+
+
 async def fetch_minutes_channel(
     session: FlipkartSession,
     pid: str,
@@ -2287,6 +2525,7 @@ async def fetch_pincode(
     page_url: str | None,
     channels: tuple[str, ...],
     bind_gate: asyncio.Semaphore | None = None,
+    sellers_page_fallback: bool = True,
 ) -> dict[str, Any]:
     pincode = str(place.get("pincode") or "")
     label = str(place.get("place") or "")
@@ -2314,6 +2553,17 @@ async def fetch_pincode(
                 latitude=float(lat) if lat is not None else None,
                 longitude=float(lng) if lng is not None else None,
             )
+            # product-sellers sometimes returns an empty stub while the live PDP
+            # buy box is still Buy Now (e.g. BUZZINDIA nationwide listings).
+            # Limit page/fetch to metro/NCR pins — full 144 was timing out the UI.
+            if (
+                sellers_page_fallback
+                and sellers_row_is_empty_stub(sellers_row)
+                and place_allows_sellers_page_fallback(place)
+            ):
+                sellers_row = await fetch_flipkart_page_stock_channel(
+                    session, pid, lid, place, page_url, bind_gate=bind_gate
+                )
             rows.append(enrich_row_from_place(sellers_row, place))
 
         if "minutes" in channels:
@@ -2699,6 +2949,15 @@ async def check_places_async(
         bind_gate = asyncio.Semaphore(min(24, concurrency))
     else:
         bind_gate = None
+    # page/fetch fallback only on metro/NCR pins within city lists. Skip deep
+    # all-India sweeps — too slow when sellers is stubby everywhere.
+    sellers_page_fallback = "flipkart" in channels and total <= 400
+    if sellers_page_fallback:
+        metro_n = sum(1 for place in places if place_allows_sellers_page_fallback(place))
+        _trace(
+            "flipkart sellers empty-stub → page/fetch buy-box fallback "
+            f"on metro/NCR only ({metro_n}/{total} pins)"
+        )
     in_flight = 0
     in_flight_lock = asyncio.Lock()
     stop_heartbeat = asyncio.Event()
@@ -2735,6 +2994,7 @@ async def check_places_async(
                         page_url=page_url,
                         channels=channels,
                         bind_gate=bind_gate,
+                        sellers_page_fallback=sellers_page_fallback,
                     )
                 finally:
                     async with in_flight_lock:

@@ -388,8 +388,8 @@ export default function FlipkartPincodeStockPanel() {
 
   const runFlipkart = async () => {
     if (!url.trim()) return;
-    // Kill leftovers first so Flipkart is not starved by a stuck Minutes scan.
-    await fetch('/api/flipkart-pincode-stock/stop', { method: 'POST' }).catch(() => undefined);
+    // Abort only this tab's prior request (beginRequest). Do NOT call global /stop —
+    // that pkills View locations / Telegram pin refresh too.
     const { signal, requestId } = beginRequest();
     switchedToMinutes.current = false;
     setTab('flipkart');
@@ -436,7 +436,6 @@ export default function FlipkartPincodeStockPanel() {
 
   const runDeepScan = async () => {
     if (!url.trim()) return;
-    await fetch('/api/flipkart-pincode-stock/stop', { method: 'POST' }).catch(() => undefined);
     const { signal, requestId } = beginRequest();
     switchedToMinutes.current = false;
     setTab('flipkart');
@@ -507,7 +506,6 @@ export default function FlipkartPincodeStockPanel() {
 
   const runBannerProbe = async () => {
     if (!url.trim()) return;
-    await fetch('/api/flipkart-pincode-stock/stop', { method: 'POST' }).catch(() => undefined);
     const { signal, requestId } = beginRequest();
     switchedToMinutes.current = false;
     setTab('flipkart');
@@ -570,7 +568,6 @@ export default function FlipkartPincodeStockPanel() {
 
   const runMinutes = async () => {
     if (!url.trim()) return;
-    await fetch('/api/flipkart-pincode-stock/stop', { method: 'POST' }).catch(() => undefined);
     const { signal, requestId } = beginRequest();
     switchedToMinutes.current = false;
     setTab('minutes');
@@ -876,6 +873,7 @@ export default function FlipkartPincodeStockPanel() {
       </header>
 
       {activeReport?.complete === false && !minutesLoading && tab === 'minutes' && <div className="pin-stock-status" role="status"><MapPin size={18}/><div><b>Partial Minutes scan</b><span>Stopped at the time budget so the UI stays responsive. Hits below are from the pins checked so far (metros first).</span></div></div>}
+      {activeReport?.complete === false && !flipkartLoading && tab === 'flipkart' && <div className="pin-stock-status" role="status"><MapPin size={18}/><div><b>Partial Flipkart check</b><span>Stopped at the time budget. Pins below are only the ones finished before the cutoff.</span></div></div>}
       {activeReport && places.length > 0 && <div className="pin-stock-places">{places.map(([place, count]) => <span key={place}>{place}<b>{count}</b></span>)}</div>}
       {activeReport && (activeReport.deliverableCount === 0 ? (!minutesLoading || tab !== 'minutes') && !(flipkartLoading && flipkartSweep && tab === 'flipkart') && <div className="pin-stock-status"><MapPin size={18}/><div><b>{bannerSellerOos ? 'Seller out of stock' : bannerProbe ? 'No SuperCoins banner' : `Not deliverable on ${tab === 'flipkart' ? 'Flipkart' : 'Minutes'}`}</b><span>{
         bannerSellerOos

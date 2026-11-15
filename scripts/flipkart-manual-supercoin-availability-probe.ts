@@ -42,9 +42,61 @@ function probeConcurrency(env: NodeJS.ProcessEnv = process.env) {
 }
 const CONCURRENCY = probeConcurrency();
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const PAGE_FETCH_URL = 'https://www.flipkart.com/api/4/page/fetch';
 
 const reportPath = path.join(process.cwd(), AVAILABILITY_PROBE_FILE);
 const pidPath = path.join(process.cwd(), AVAILABILITY_PROBE_PID);
+
+function pageUriFromProductUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    const uri = `${parsed.pathname}${parsed.search}`;
+    return uri.length > 1 ? uri : null;
+  } catch {
+    return null;
+  }
+}
+
+async function probePageFetch(url: string, cookie: string): Promise<string> {
+  const pageUri = pageUriFromProductUrl(url);
+  if (!pageUri) throw new Error('bad pageUri');
+  const response = await fetch(PAGE_FETCH_URL, {
+    method: 'POST',
+    headers: {
+      Accept: '*/*',
+      'Content-Type': 'application/json',
+      'User-Agent': USER_AGENT,
+      'X-User-Agent': `${USER_AGENT} FKUA/website/42/website/Desktop`,
+      Origin: 'https://www.flipkart.com',
+      Referer: url,
+      Cookie: cookie,
+    },
+    body: JSON.stringify({
+      pageUri,
+      pageContext: { trackingContext: { context: {} }, networkSpeed: 10000 },
+    }),
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const payload = await response.json() as unknown;
+  if (!payload || typeof payload !== 'object') throw new Error('empty page/fetch');
+  const raw = JSON.stringify(payload);
+  // Require buy-box CTAs — SuperCoins text alone is not enough (HTML fallback otherwise).
+  if (!raw.includes('productActionButtonType')) {
+    throw new Error('page/fetch missing buy-box signals');
+  }
+  return raw;
+}
+
+async function probeHtml(url: string, cookie: string): Promise<string> {
+  const response = await fetch(url, {
+    headers: { Accept: 'text/html', 'User-Agent': USER_AGENT, Cookie: cookie },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.text();
+}
 
 type ProbeWatch = ManualSupercoinWatch & {
   previouslyInStock: boolean;
@@ -64,16 +116,41 @@ async function save(report: AvailabilityProbeReport) {
   await writing;
 }
 
-async function probeOne(url: string, cookie: string): Promise<{ html: string; ms: number }> {
+/** Bound in-flight async work (fetch stays free while DB/Telegram drains). */
+function createSemaphore(permits: number) {
+  let available = Math.max(1, permits);
+  const waiters: Array<() => void> = [];
+  return {
+    async acquire() {
+      if (available > 0) {
+        available -= 1;
+        return;
+      }
+      await new Promise<void>(resolve => {
+        waiters.push(resolve);
+      });
+    },
+    release() {
+      const next = waiters.shift();
+      if (next) next();
+      else available += 1;
+    },
+  };
+}
+
+/** Prefer Flipkart page/fetch (~2–3× faster); fall back to full PDP HTML. */
+async function probeOne(
+  url: string,
+  cookie: string,
+): Promise<{ html: string; ms: number; source: 'page_fetch' | 'html' }> {
   const started = Date.now();
-  const response = await fetch(url, {
-    headers: { Accept: 'text/html', 'User-Agent': USER_AGENT, Cookie: cookie },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(25_000),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const html = await response.text();
-  return { html, ms: Date.now() - started };
+  try {
+    const html = await probePageFetch(url, cookie);
+    return { html, ms: Date.now() - started, source: 'page_fetch' };
+  } catch {
+    const html = await probeHtml(url, cookie);
+    return { html, ms: Date.now() - started, source: 'html' };
+  }
 }
 
 async function loadReport(): Promise<AvailabilityProbeReport> {
@@ -378,6 +455,16 @@ async function main() {
     );
 
     let cursor = 0;
+    // Post-fetch DB/Telegram runs in parallel with further fetches (bounded).
+    const postSem = createSemaphore(CONCURRENCY);
+    const pendingPosts: Promise<void>[] = [];
+    let reportChain: Promise<void> = Promise.resolve();
+    const withReport = (fn: () => Promise<void>) => {
+      const run = reportChain.then(fn, fn);
+      reportChain = run.then(() => undefined, () => undefined);
+      return run;
+    };
+
     async function worker() {
       while (cursor < watches.length) {
         const index = cursor;
@@ -401,11 +488,15 @@ async function main() {
           ms: null,
           error: null,
         };
-        report.current = watch.label;
+        await withReport(async () => {
+          report.current = watch.label;
+        });
         let html = '';
+        let probeSource: 'page_fetch' | 'html' | null = null;
         try {
           const probed = await probeOne(productUrl, cookie);
           html = probed.html;
+          probeSource = probed.source;
           const signals = readAvailabilitySignals(html);
           row.banner = signals.banner;
           row.bannerText = signals.bannerText;
@@ -419,49 +510,70 @@ async function main() {
           row.error = error instanceof Error ? error.message : 'probe failed';
         }
 
-        if (!row.error && html) {
+        // Reserve a post slot before releasing this fetch worker to the next product
+        // (bounds in-flight HTML + DB/Telegram work to ~2× CONCURRENCY).
+        await postSem.acquire();
+        const capturedHtml = html;
+        const capturedSource = probeSource;
+        const post = (async () => {
           try {
-            const notifyResult = await applyProbeStockAndMaybeNotify({
-              watch,
-              html,
-              inStock: row.availableSomewhere,
-              eligible: row.banner,
-              telegramEnabled,
-            });
-            if (
-              telegramEnabled
-              && !notifyResult.sent
-              && notifyResult.reason !== 'already_alerted'
-              && notifyResult.reason !== 'not_in_stock'
-              && notifyResult.reason !== 'not_eligible'
-            ) {
-              console.log(JSON.stringify({
-                event: 'availability_telegram_skipped',
-                pid: watch.productId,
-                reason: notifyResult.reason,
-              }));
+            if (!row.error && capturedHtml) {
+              try {
+                const notifyResult = await applyProbeStockAndMaybeNotify({
+                  watch,
+                  html: capturedHtml,
+                  inStock: row.availableSomewhere,
+                  eligible: row.banner,
+                  telegramEnabled,
+                });
+                if (
+                  telegramEnabled
+                  && !notifyResult.sent
+                  && notifyResult.reason !== 'already_alerted'
+                  && notifyResult.reason !== 'not_in_stock'
+                  && notifyResult.reason !== 'not_eligible'
+                ) {
+                  console.log(JSON.stringify({
+                    event: 'availability_telegram_skipped',
+                    pid: watch.productId,
+                    reason: notifyResult.reason,
+                  }));
+                }
+              } catch (notifyError) {
+                console.log(JSON.stringify({
+                  event: 'availability_stock_or_telegram_failed',
+                  pid: watch.productId,
+                  error: notifyError instanceof Error ? notifyError.message : String(notifyError),
+                }));
+              }
             }
-          } catch (notifyError) {
-            console.log(JSON.stringify({
-              event: 'availability_stock_or_telegram_failed',
-              pid: watch.productId,
-              error: notifyError instanceof Error ? notifyError.message : String(notifyError),
-            }));
-          }
-        }
 
-        const existing = report.rows.findIndex(item => item.productId === row.productId);
-        if (existing >= 0) report.rows[existing] = row;
-        else report.rows.push(row);
-        report.done += 1;
-        await save(report);
-        console.log(
-          `pass ${report.pass} ${report.done}/${report.total} ${watch.productId} banner=${row.banner} notify=${row.notify} change=${row.changeAddress}`,
-        );
+            await withReport(async () => {
+              const existing = report.rows.findIndex(item => item.productId === row.productId);
+              if (existing >= 0) report.rows[existing] = row;
+              else report.rows.push(row);
+              report.done += 1;
+              if (report.current === watch.label) report.current = null;
+              await save(report);
+              console.log(
+                `pass ${report.pass} ${report.done}/${report.total} ${watch.productId} banner=${row.banner} notify=${row.notify} change=${row.changeAddress} src=${capturedSource ?? 'err'} ms=${row.ms ?? '-'}`,
+              );
+            });
+          } finally {
+            postSem.release();
+          }
+        })();
+        pendingPosts.push(post);
       }
     }
 
-    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(watches.length, 1)) }, () => worker()));
+    const workers = Math.min(CONCURRENCY, Math.max(watches.length, 1));
+    await Promise.all(Array.from({ length: workers }, () => worker()));
+    await Promise.all(pendingPosts);
+    await withReport(async () => {
+      report.current = null;
+      await save(report);
+    });
     const somewhere = report.rows.filter(row => row.availableSomewhere).length;
     console.log(`pass ${report.pass} done somewhere=${somewhere}`);
   }

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { NextResponse } from 'next/server';
 import { normalizePincodeStockProductUrl } from '@/lib/flipkart-supercoins';
-import { killAllPincodeStockScripts, killChild } from '@/lib/flipkart-pincode-stock-process';
+import { killChild } from '@/lib/flipkart-pincode-stock-process';
 import { flipkartCookieHeader } from '@/lib/manual-supercoin-watches';
 
 export const runtime = 'nodejs';
@@ -52,11 +52,18 @@ function buildArgs(
   if (sellerName && (effectiveChannel === 'flipkart' || effectiveChannel === 'banner')) {
     args.push('--seller', sellerName);
   }
+  // City Flipkart check may page/fetch-fallback when product-sellers is an empty
+  // stub (nationwide buy-box listings) — needs more than the old ~15s sellers-only budget.
   const limitMs = (deep || bannerProbe) && (effectiveChannel === 'flipkart' || effectiveChannel === 'banner')
     ? 900_000
     : effectiveChannel === 'flipkart'
-      ? 20_000
+      ? 120_000
       : 360_000;
+  // Let Python stop cleanly and write partial report.json before the Node kill timer.
+  // City Flipkart, deep, and banner probe. Minutes already sets its own budget above.
+  if (effectiveChannel === 'flipkart' || effectiveChannel === 'banner') {
+    args.push('--max-seconds', String(Math.max(20, Math.floor((limitMs - 15_000) / 1000))));
+  }
   return { args, limitMs };
 }
 
@@ -95,8 +102,8 @@ function runCheck(
       reject(new Error('Scan cancelled.'));
       return;
     }
-    // Clear orphaned scanners so this run is not starved by leftovers.
-    killAllPincodeStockScripts();
+    // Do not pkill all flipkart-pincode-stock.py — that kills in-flight View locations.
+    // Orphans: use POST /api/flipkart-pincode-stock/stop. This run only tracks its own child.
     const { args, limitMs } = buildArgs(url, output, channel, deep, seller, bannerProbe);
     const child = spawn('python3', args, { cwd: process.cwd(), env: env ?? process.env });
     let stderr = '';
@@ -160,7 +167,7 @@ function streamCheck(
   seller?: string,
   bannerProbe = false,
 ) {
-  killAllPincodeStockScripts();
+  // Do not pkill all scanners — View locations / other tabs share the same script name.
   const { args, limitMs } = buildArgs(url, output, channel, deep, seller, bannerProbe);
   const encoder = new TextEncoder();
   let stderr = '';
@@ -168,7 +175,7 @@ function streamCheck(
   let child: ChildProcess | null = null;
 
   // Only kill THIS request's python child. Global pkill here would stop scans
-  // started from other browser tabs when this stream is cancelled/aborted.
+  // started from other browser tabs / Telegram View locations.
   const cleanup = () => {
     killChild(child);
   };
@@ -244,7 +251,20 @@ function streamCheck(
             if (code === 0) {
               const report = JSON.parse(await readFile(output, 'utf8')) as unknown;
               send({ type: 'done', report });
-            } else if (code === null) {
+              return;
+            }
+            // Node kill / soft cancel: still prefer a partial report if Python wrote one.
+            try {
+              const partial = JSON.parse(await readFile(output, 'utf8')) as Record<string, unknown>;
+              send({
+                type: 'done',
+                report: { ...partial, complete: false, pinsPartial: true },
+              });
+              return;
+            } catch {
+              // no report on disk
+            }
+            if (code === null) {
               send({ type: 'error', error: 'Scan cancelled.' });
             } else {
               const message = stderr.trim().split('\n').filter(Boolean).at(-1) ?? '';
@@ -336,6 +356,18 @@ export async function POST(request: Request) {
     const message = error instanceof Error ? error.message : 'Could not check pincodes.';
     if (message === 'Scan cancelled.' || request.signal.aborted) {
       return NextResponse.json({ error: 'Scan cancelled.' }, { status: 499 });
+    }
+    // Hard Node timeout: prefer a partial report Python may have written via --max-seconds.
+    if (message.includes('took too long')) {
+      try {
+        const partial = JSON.parse(await readFile(output, 'utf8')) as Record<string, unknown>;
+        return NextResponse.json(
+          { ...partial, complete: false, pinsPartial: true },
+          { headers: { 'Cache-Control': 'no-store' } },
+        );
+      } catch {
+        // fall through to error
+      }
     }
     const status = message.includes('pid') || message.includes('pincode') || message.includes('Paste') ? 400 : 502;
     return NextResponse.json({ error: message }, { status });
