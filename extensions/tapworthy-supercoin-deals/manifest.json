@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "Tapworthy SuperCoin Deals",
+  "version": "0.4.25",
+  "description": "Watch SuperCoin deals on your Flipkart wishlist and checkout when they’re ready to buy.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Tapworthy SuperCoin Deals",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://www.flipkart.com/*",
+    "https://rome.api.flipkart.com/*",
+    "https://*.rome.api.flipkart.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://www.flipkart.com/*"],
+      "css": ["content/toggle.css"],
+      "js": ["content/toggle.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/tapworthy-mark.svg", "icons/icon16.png", "icons/icon48.png", "icons/icon128.png"],
+      "matches": ["https://www.flipkart.com/*"]
+    }
+  ]
+}

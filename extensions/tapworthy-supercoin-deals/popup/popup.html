@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tapworthy SuperCoin Deals</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Manrope, system-ui, sans-serif;
+        background: #0b0d17;
+        color: #e8eadf;
+      }
+      body {
+        margin: 0;
+        width: 320px;
+        padding: 16px;
+        background:
+          radial-gradient(120% 80% at 0% 0%, rgba(198, 255, 0, 0.09), transparent 48%),
+          #0b0d17;
+        color: #e8eadf;
+        -webkit-font-smoothing: antialiased;
+      }
+      .hero {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+      .mark {
+        width: 34px;
+        height: 34px;
+        border-radius: 999px;
+        display: block;
+      }
+      h1 {
+        margin: 0;
+        font: 800 15px/1.2 Manrope, system-ui, sans-serif;
+        letter-spacing: -0.02em;
+        color: #e8eadf;
+      }
+      p {
+        margin: 0 0 14px;
+        font: 500 12px/1.45 Manrope, system-ui, sans-serif;
+        color: #8b9278;
+      }
+      label {
+        display: block;
+        margin-bottom: 10px;
+        font: 700 11px Manrope, system-ui, sans-serif;
+        color: #e8eadf;
+      }
+      input {
+        display: block;
+        width: 100%;
+        height: 36px;
+        margin-top: 5px;
+        padding: 0 11px;
+        border: 1px solid #243018;
+        border-radius: 10px;
+        background: #12151f;
+        color: #e8eadf;
+        font: 500 12px/1 Manrope, system-ui, sans-serif;
+        box-sizing: border-box;
+      }
+      input::placeholder {
+        color: #8b9278;
+      }
+      input:focus {
+        outline: 2px solid rgba(198, 255, 0, 0.35);
+        border-color: #2a3418;
+      }
+      button {
+        width: 100%;
+        height: 36px;
+        border: 0;
+        border-radius: 10px;
+        background: #c6ff00;
+        color: #0b0d17;
+        font: 700 12px Manrope, system-ui, sans-serif;
+        cursor: pointer;
+      }
+      button:hover {
+        filter: brightness(0.95);
+      }
+      button:focus-visible {
+        outline: 2px solid #c6ff00;
+        outline-offset: 2px;
+      }
+      #msg {
+        margin-top: 10px;
+        min-height: 16px;
+        font: 600 11px/1.4 Manrope, system-ui, sans-serif;
+        color: #c6ff00;
+      }
+      #msg.bad { color: #f0a0a0; }
+    </style>
+  </head>
+  <body>
+    <div class="hero">
+      <img class="mark" src="../icons/tapworthy-mark.svg" alt="" width="34" height="34" />
+      <h1>Tapworthy SuperCoin Deals</h1>
+    </div>
+    <p>Add SuperCoin deals to your Flipkart wishlist, then turn this on. When ready, buy one deal at a time.</p>
+    <label>
+      App link
+      <input id="apiBaseUrl" type="url" placeholder="http://127.0.0.1:3000" />
+    </label>
+    <label>
+      Access key <span style="font-weight:500;color:#8b9278">(optional)</span>
+      <input id="extensionToken" type="password" placeholder="Only if your host requires one" autocomplete="off" />
+    </label>
+    <button id="save" type="button">Save settings</button>
+    <div id="msg"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>
