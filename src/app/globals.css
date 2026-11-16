@@ -251,3 +251,5 @@
 .toast.toast-bad{background:#4a2a2a}.toast.toast-bad svg{color:#f0a0a0}
 .fk-watch-card footer{flex-wrap:wrap}
 .fk-watch-pager{display:flex;align-items:center;justify-content:center;gap:12px;padding:10px 4px;color:#6b7280;font-size:12px;font-weight:600}.fk-watch-pager .btn{min-width:96px}
+.avail-post{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid #c5d4f5;border-radius:99px;background:#f4f7ff;color:#2456c5;font:700 11px Manrope;cursor:pointer;white-space:nowrap}
+.avail-post:disabled{opacity:.55;cursor:default}

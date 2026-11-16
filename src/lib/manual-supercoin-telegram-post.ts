@@ -1,3 +1,4 @@
+import { db } from './db';
 import { ensureManualSupercoinAffiliate } from './manual-supercoin-affiliate';
 import {
   formatManualSupercoinStockTelegramMessage,
@@ -160,6 +161,84 @@ export async function postManualSupercoinTelegramAlert(
       error: error instanceof Error ? error.message : String(error),
       pins: refresh.pins.length,
       seller: refresh.seller,
+    };
+  }
+}
+
+/**
+ * Availability-probe UI: post the current catalogue alert immediately.
+ * Does not re-run city pins. last_stock_notified_at moves only after Telegram accepts.
+ */
+export async function postAvailabilityProbeTelegram(
+  productId: string,
+): Promise<ManualSupercoinTelegramPostResult> {
+  const watch = await getManualSupercoinWatch(productId);
+  if (!watch) {
+    return { posted: false, productId, reason: 'missing_watch' };
+  }
+  const seller = watch.seller?.trim() || null;
+  if (!seller) {
+    return { posted: false, productId, reason: 'no_seller' };
+  }
+
+  try {
+    const withAffiliate = await ensureManualSupercoinAffiliate(
+      productId,
+      manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl,
+      { convertEarnly: true },
+    );
+    const preferred = await getManualSupercoinAffiliateProvider();
+    const current = withAffiliate ?? watch;
+    const buyUrl = buyUrlForManualSupercoinWatch(current, preferred);
+    const locationCount = Math.max(1, Number(watch.stockDeliverableCount ?? 0) || 0);
+    const text = formatManualSupercoinStockTelegramMessage({
+      label: current.label,
+      title: current.title,
+      brand: current.brand,
+      productId,
+      price: current.price,
+      coinAmount: current.coinAmount,
+      supercoinPercentage: current.supercoinPercentage,
+      seller,
+      locationCount,
+      isRestock: false,
+      priceChange: null,
+    });
+    const result = await notifyManualSupercoinStockIfConfigured({
+      text,
+      buyUrl,
+      productId,
+      imageUrl: current.imageUrl,
+      previousMessageId: current.lastTelegramMessageId,
+    });
+    if (!result.sent) {
+      return {
+        posted: false,
+        productId,
+        reason: 'telegram_not_configured',
+        error: 'reason' in result ? result.reason : undefined,
+        seller,
+      };
+    }
+    await db.query(
+      `UPDATE flipkart_manual_supercoin_watches
+       SET last_stock_notified_at = now(),
+           previously_in_stock = true,
+           updated_at = now()
+       WHERE product_id = $1`,
+      [productId],
+    );
+    if (result.messageId != null) {
+      await setManualSupercoinTelegramMessageId(productId, result.messageId).catch(() => undefined);
+    }
+    return { posted: true, productId, pins: locationCount, seller };
+  } catch (error) {
+    return {
+      posted: false,
+      productId,
+      reason: 'telegram_failed',
+      error: error instanceof Error ? error.message : String(error),
+      seller,
     };
   }
 }

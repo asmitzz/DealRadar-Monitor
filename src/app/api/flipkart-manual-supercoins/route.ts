@@ -25,6 +25,7 @@ import {
 } from '@/lib/manual-supercoin-scan-queue';
 import { ensureManualSupercoinAffiliate } from '@/lib/manual-supercoin-affiliate';
 import {
+  postAvailabilityProbeTelegram,
   postManualSupercoinTelegramAlert,
   postManualSupercoinTelegramAlertFromUrl,
 } from '@/lib/manual-supercoin-telegram-post';
@@ -77,6 +78,10 @@ const scanNotifySchema = z.object({
 });
 const postTelegramSchema = z.object({
   action: z.literal('post-telegram'),
+  productId: z.string().trim().regex(/^[A-Z0-9]{16}$/),
+});
+const postProbeTelegramSchema = z.object({
+  action: z.literal('post-probe-telegram'),
   productId: z.string().trim().regex(/^[A-Z0-9]{16}$/),
 });
 const postTelegramUrlSchema = z.object({
@@ -311,6 +316,20 @@ export async function POST(request: Request) {
         productId: watch.productId,
         scanNotify: watch.scanNotify,
       }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'post-probe-telegram') {
+      const parsed = postProbeTelegramSchema.parse(body);
+      const result = await postAvailabilityProbeTelegram(parsed.productId);
+      if (!result.posted) {
+        const status = result.reason === 'no_seller'
+          ? 409
+          : result.reason === 'missing_watch'
+            ? 404
+            : 422;
+        return NextResponse.json(result, { status, headers: { 'Cache-Control': 'no-store' } });
+      }
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
     }
 
     if (action === 'post-telegram') {

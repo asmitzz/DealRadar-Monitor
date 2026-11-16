@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Bell, BellOff, CheckCircle2, XCircle } from 'lucide-react';
+import { Bell, BellOff, CheckCircle2, Send, XCircle } from 'lucide-react';
 import type { AvailabilityProbeReport, AvailabilityProbeRow } from '@/lib/manual-supercoin-availability-probe';
 
 function flag(value: boolean) {
@@ -28,6 +28,8 @@ export default function AvailabilityProbePanel({
   const [error, setError] = useState('');
   const [alertOverride, setAlertOverride] = useState<Record<string, boolean>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [postingId, setPostingId] = useState<string | null>(null);
+  const [postedId, setPostedId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const response = await fetch(endpoint, { cache: 'no-store' });
@@ -67,6 +69,35 @@ export default function AvailabilityProbePanel({
       setError(caught instanceof Error ? caught.message : 'Could not update scan alerts');
     } finally {
       setSavingId(null);
+    }
+  };
+
+  const postToTelegram = async (row: AvailabilityProbeRow) => {
+    setPostingId(row.productId);
+    setPostedId(null);
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'post-probe-telegram', productId: row.productId }),
+      });
+      const body = await response.json() as { posted?: boolean; reason?: string; error?: string };
+      if (!response.ok || !body.posted) {
+        const reason = body.reason === 'no_seller'
+          ? 'No seller on this product, so Telegram was not posted.'
+          : body.reason === 'telegram_not_configured'
+            ? 'Telegram is not configured on this machine.'
+            : body.reason === 'missing_watch'
+              ? 'This product is not in the catalogue.'
+              : body.error ?? 'Could not post to Telegram';
+        throw new Error(reason);
+      }
+      setPostedId(row.productId);
+      setError('');
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not post to Telegram');
+    } finally {
+      setPostingId(null);
     }
   };
 
@@ -125,6 +156,7 @@ export default function AvailabilityProbePanel({
               <th>Notify button</th>
               <th>Change address</th>
               <th>Scan alerts</th>
+              <th>Telegram</th>
             </tr>
           </thead>
           <tbody>
@@ -160,6 +192,18 @@ export default function AvailabilityProbePanel({
                 >
                   {alertsOn ? <Bell size={14}/> : <BellOff size={14}/>}
                   {alertsOn ? 'On' : 'Off'}
+                </button>
+              </td>
+              <td>
+                <button
+                  type="button"
+                  className="avail-post"
+                  disabled={postingId === row.productId}
+                  onClick={() => void postToTelegram(row)}
+                  title="Send this product to Telegram now and mark it notified."
+                >
+                  <Send size={14}/>
+                  {postingId === row.productId ? 'Posting…' : postedId === row.productId ? 'Posted' : 'Post'}
                 </button>
               </td>
             </tr>;
