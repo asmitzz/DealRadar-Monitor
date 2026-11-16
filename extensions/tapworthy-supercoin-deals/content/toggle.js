@@ -9,7 +9,7 @@
     }
   }
 
-  const VERSION = '0.4.25';
+  const VERSION = '0.4.26';
   const ENABLED_KEY = 'tapworthySupercoinEnabled';
   const LAST_STATUS_KEY = 'tapworthyProbeScanLastStatus';
   const LEGACY_STATUS_KEY = 'tapworthyWishlistLastStatus';

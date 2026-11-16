@@ -1,12 +1,14 @@
-const DEFAULT_API_BASE = 'http://127.0.0.1:3000';
+const DEFAULT_API_BASE = 'http://130.210.34.20:3000';
+const LEGACY_LOCAL_API = 'http://127.0.0.1:3000';
 
 async function getSettings() {
   const stored = await chrome.storage.sync.get({
     apiBaseUrl: DEFAULT_API_BASE,
     extensionToken: '',
   });
+  const saved = String(stored.apiBaseUrl || DEFAULT_API_BASE).replace(/\/$/, '');
   return {
-    apiBaseUrl: String(stored.apiBaseUrl || DEFAULT_API_BASE).replace(/\/$/, ''),
+    apiBaseUrl: saved === LEGACY_LOCAL_API ? DEFAULT_API_BASE : saved,
     extensionToken: String(stored.extensionToken || '').trim(),
   };
 }
@@ -16,7 +18,7 @@ async function fetchCatalogueWatches() {
   const headers = { Accept: 'application/json' };
   if (extensionToken) headers['x-dealradar-extension-token'] = extensionToken;
 
-  const response = await fetch(`${apiBaseUrl}/api/extension/watches`, {
+  const response = await fetch(`${apiBaseUrl}/catalogue`, {
     method: 'GET',
     headers,
     cache: 'no-store',
@@ -41,7 +43,7 @@ async function fetchProbeScan(productIds) {
   };
   if (extensionToken) headers['x-dealradar-extension-token'] = extensionToken;
 
-  const response = await fetch(`${apiBaseUrl}/api/extension/probe-scan`, {
+  const response = await fetch(`${apiBaseUrl}/catalogue`, {
     method: 'POST',
     headers,
     cache: 'no-store',

@@ -10,15 +10,17 @@ function setMessage(text, bad = false) {
 
 async function load() {
   const stored = await chrome.storage.sync.get({
-    apiBaseUrl: 'http://127.0.0.1:3000',
+    apiBaseUrl: 'http://130.210.34.20:3000',
     extensionToken: '',
   });
-  apiBaseUrlInput.value = stored.apiBaseUrl || 'http://127.0.0.1:3000';
+  apiBaseUrlInput.value = stored.apiBaseUrl === 'http://127.0.0.1:3000'
+    ? 'http://130.210.34.20:3000'
+    : (stored.apiBaseUrl || 'http://130.210.34.20:3000');
   extensionTokenInput.value = stored.extensionToken || '';
 }
 
 saveButton.addEventListener('click', async () => {
-  const apiBaseUrl = apiBaseUrlInput.value.trim().replace(/\/$/, '') || 'http://127.0.0.1:3000';
+  const apiBaseUrl = apiBaseUrlInput.value.trim().replace(/\/$/, '') || 'http://130.210.34.20:3000';
   const extensionToken = extensionTokenInput.value.trim();
   try {
     await chrome.storage.sync.set({ apiBaseUrl, extensionToken });
