@@ -392,8 +392,46 @@ SUPERCOIN_BANNER_RE = re.compile(
 
 
 def has_supercoin_banner(html: str) -> bool:
-    """True when loot or Plus SuperCoins cashback banner is present on the PDP."""
-    return bool(SUPERCOIN_BANNER_RE.search(html or ""))
+    """True when loot/Plus SuperCoins cashback is present AND cashback > 50% of price.
+
+    Presence alone is not enough — a 10 SuperCoins line on a ₹14k watch must not
+    lock the seller or mark stock.hasBanner for View locations.
+    """
+    text = html or ""
+    match = SUPERCOIN_BANNER_RE.search(text)
+    if not match:
+        return False
+    digits = re.search(r"(\d[\d,]*)", match.group(0))
+    if not digits:
+        return False
+    try:
+        coin_amount = int(digits.group(1).replace(",", ""))
+    except ValueError:
+        return False
+    price = None
+    price_m = re.search(r'"finalPrice"\s*:\s*\{[^{}]*"value"\s*:\s*(\d+)', text)
+    if price_m:
+        try:
+            price = int(price_m.group(1))
+        except ValueError:
+            price = None
+    if price is None:
+        price_m = re.search(r'"ppd"\s*:\s*\{[^}]{0,240}?"finalPrice"\s*:\s*(\d+)', text)
+        if price_m:
+            try:
+                price = int(price_m.group(1))
+            except ValueError:
+                price = None
+    if price is None:
+        price_m = re.search(r'"@type"\s*:\s*"Product"[\s\S]{0,8000}?"price"\s*:\s*"?(\d+(?:\.\d+)?)"?', text, re.I)
+        if price_m:
+            try:
+                price = int(float(price_m.group(1)))
+            except ValueError:
+                price = None
+    if not price or price <= 0:
+        return False
+    return (coin_amount / price) * 100 > 50
 
 
 def flipkart_cookie_header() -> str | None:

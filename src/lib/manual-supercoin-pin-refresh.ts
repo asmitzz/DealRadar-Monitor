@@ -239,7 +239,8 @@ export type ManualSupercoinPinRefreshResult =
  * View locations / Post pin refresh:
  * 1) Caller shows cached pins (or Fetching / OOS) immediately.
  * 2) This pass probes PDP via page/fetch (+ HTML confirm) same as availability probe.
- * 3) Notify Me → write stock_pins=[] (confident OOS). Missing banner alone → still try 144.
+ * 3) Notify Me OR ineligible banner (text present but SuperCoins ≤50%) → stock_pins=[]
+ *    (confident OOS). No banner text at all → still try 144 (thin PDP can miss widgets).
  * Never uses scan early-exit. Does not fire channel restock notifies.
  *
  * Concurrent callers share one in-flight promise.
@@ -277,6 +278,8 @@ async function probeViewLocationsAvailability(url: string, cookie: string) {
   return {
     availableSomewhere: isAvailableSomewhere(signals),
     hasBanner: signals.banner,
+    /** Raw loot/Plus cashback text — may be ≤50% (not eligible). */
+    bannerPresent: Boolean(matchSuperCoinBanner(html)),
     seller,
     notify: signals.notify,
     changeAddress: signals.changeAddress,
@@ -300,6 +303,7 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
       let hasBanner = watch.hasBanner;
       let bannerSeller = watch.seller;
       let availableSomewhere: boolean | null = null;
+      let bannerPresent = false;
 
       let notifyMe = false;
       try {
@@ -307,6 +311,7 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
         const probe = await probeViewLocationsAvailability(url, cookie);
         availableSomewhere = probe.availableSomewhere;
         hasBanner = probe.hasBanner;
+        bannerPresent = probe.bannerPresent;
         bannerSeller = probe.seller ?? watch.seller;
         notifyMe = probe.notify;
         console.log(JSON.stringify({
@@ -314,6 +319,7 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
           productId,
           availableSomewhere,
           hasBanner: probe.hasBanner,
+          bannerPresent: probe.bannerPresent,
           notify: probe.notify,
           changeAddress: probe.changeAddress,
           source: probe.source,
@@ -327,10 +333,9 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
         }));
       }
 
-      // Confident not-buyable only when Notify Me is showing. A thin PDP with no
-      // SuperCoins banner used to wipe pins and skip the 144 walk (false OOS while
-      // Flipkart still delivered to pins like 492001).
-      if (availableSomewhere === false && notifyMe) {
+      // Confident not-buyable: Notify Me, or cashback text present but ≤50% (Tommy-style).
+      // No banner text at all → still try 144 (thin PDP can omit widgets while Buy works).
+      if (availableSomewhere === false && (notifyMe || bannerPresent)) {
         await updateManualSupercoinStockPinsOnly({
           productId,
           pins: [],
@@ -348,11 +353,12 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
         };
       }
 
-      // Buyable (or probe failed): full 144-pin pass.
+      // Buyable (or probe failed / no banner text): full 144-pin pass.
       const stock = await checkStock(url);
       const allPins = stockPinsFromReport(stock);
+      // Prefer >50% probe; Python stock.hasBanner is also >50% after the same gate.
       const stockHasBanner = Boolean(stock.hasBanner);
-      const liveBanner = stockHasBanner || Boolean(hasBanner);
+      const liveBanner = Boolean(hasBanner) || (availableSomewhere !== false && stockHasBanner);
       const liveBannerSeller = (stockHasBanner && stock.pageSeller)
         ? stock.pageSeller
         : (bannerSeller ?? watch.seller ?? stock.pageSeller ?? null);

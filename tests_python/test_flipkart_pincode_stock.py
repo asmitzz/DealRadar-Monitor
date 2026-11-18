@@ -192,11 +192,26 @@ class FlipkartPincodeStockTests(unittest.TestCase):
         self.assertEqual(report["checked"], 2)
 
     def test_reads_fulfilled_by_seller_from_product_html(self):
-        html = '9102 SuperCoins cashback on this product Fulfilled by Wizrob Fashion</div>'
+        html = (
+            '9102 SuperCoins cashback on this product Fulfilled by Wizrob Fashion</div>'
+            '{"finalPrice":{"value":1999}}'
+        )
         self.assertEqual(checker.read_product_page_seller(html), "Wizrob Fashion")
         self.assertIsNone(checker.read_product_page_seller("Fulfilled by See other sellers"))
         self.assertTrue(checker.has_supercoin_banner(html))
         self.assertFalse(checker.has_supercoin_banner("Fulfilled by Wizrob Fashion"))
+        # Presence without a parseable price is not eligible (>50% gate).
+        self.assertFalse(
+            checker.has_supercoin_banner(
+                '9102 SuperCoins cashback on this product Fulfilled by Wizrob Fashion</div>'
+            )
+        )
+        # Weak cashback (Tommy-style) must not count as banner.
+        self.assertFalse(
+            checker.has_supercoin_banner(
+                '10 SuperCoins cashback with Plus {"finalPrice":{"value":13999}}'
+            )
+        )
 
     def test_interpret_banner_page_marks_supercoin_hits(self):
         hit = checker.interpret_banner_page(

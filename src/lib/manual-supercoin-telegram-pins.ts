@@ -712,8 +712,8 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
   }
 
   // Out of stock: popup alert only — never a locations DM with the OOS copy.
-  // Explicit [] or any empty pins while probe says not in stock.
-  if (!hasCachedPins && watch.inStock === false) {
+  // Probe in_stock=false wins even over stale non-empty stock_pins (≤50% banner leftovers).
+  if (watch.inStock === false) {
     try {
       if (userId == null) {
         await answerOnce({
