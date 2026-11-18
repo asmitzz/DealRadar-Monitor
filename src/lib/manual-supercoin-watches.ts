@@ -874,6 +874,34 @@ export async function markManualSupercoinStockNotified(productId: string) {
   );
 }
 
+/**
+ * Atomic Telegram notify claim — only one probe pass can win.
+ * Prevents duplicate channel posts when last_stock_notified_at was cleared or
+ * several passes still see a stale in-memory null.
+ */
+export async function claimManualSupercoinStockNotify(input: {
+  productId: string;
+  /** Reminder / price-change window; null last always claims. */
+  intervalMs?: number;
+}): Promise<{ lastTelegramMessageId: number | null } | null> {
+  const intervalMs = Math.max(0, Math.trunc(input.intervalMs ?? 0));
+  const result = await db.query<{ lastTelegramMessageId: number | null }>(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET last_stock_notified_at = now(), updated_at = now()
+     WHERE product_id = $1
+       AND (
+         last_stock_notified_at IS NULL
+         OR (
+           $2::bigint > 0
+           AND last_stock_notified_at <= (now() - ($2::text || ' milliseconds')::interval)
+         )
+       )
+     RETURNING last_telegram_message_id AS "lastTelegramMessageId"`,
+    [input.productId, intervalMs],
+  );
+  return result.rows[0] ?? null;
+}
+
 /** Roll back notify timestamp when Telegram send fails after an optimistic mark. */
 export async function clearManualSupercoinStockNotified(productId: string) {
   await db.query(
@@ -901,11 +929,17 @@ export async function updateManualSupercoinStock(input: {
   pinsPartial?: boolean;
   previouslyInStock?: boolean;
   markNotified?: boolean;
+  /**
+   * Clear last_stock_notified_at only on confident not-buyable (Notify Me).
+   * Missing banner / thin PDP must NOT reset cadence — that restock-spammed
+   * duplicate channel posts whose leftover buttons look dead.
+   */
+  clearNotified?: boolean;
   error?: string | null;
 }) {
   const lease = scanLeaseBind();
   const guard = lease.token
-    ? `AND ${manualSupercoinScanLeaseGuardSql('$11', '$12')}`
+    ? `AND ${manualSupercoinScanLeaseGuardSql('$12', '$13')}`
     : '';
   // Restock / first in-stock without a fresh pin list: clear stock_pins so View
   // locations treats it as a miss (Fetching) instead of serving a stale [].
@@ -957,9 +991,9 @@ export async function updateManualSupercoinStock(input: {
            ELSE last_stock_available_pins_seller
          END,
          previously_in_stock = COALESCE($8, previously_in_stock),
-         -- OOS / Notify Me: clear cadence anchor. markNotified: set now. Else keep.
+         -- Confident Notify Me OOS clears cadence. markNotified sets now. Else keep.
          last_stock_notified_at = CASE
-           WHEN $2 IS FALSE THEN NULL
+           WHEN $11 THEN NULL
            WHEN $9 THEN now()
            ELSE last_stock_notified_at
          END,
@@ -977,6 +1011,8 @@ export async function updateManualSupercoinStock(input: {
       input.previouslyInStock ?? null,
       Boolean(input.markNotified),
       input.pinsPartial ?? null,
+      // Probe passes clearNotified explicitly; scan/post keep legacy "any OOS clears".
+      Boolean(input.clearNotified ?? !input.inStock),
       ...(lease.token ? [lease.token, lease.workerId] : []),
     ],
   );

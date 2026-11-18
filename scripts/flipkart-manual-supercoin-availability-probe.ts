@@ -10,18 +10,24 @@ import {
   type AvailabilityProbeReport,
   type AvailabilityProbeRow,
 } from '../src/lib/manual-supercoin-availability-probe';
-import { readProductHtmlOffer, readProductPageSeller } from '../src/lib/flipkart-supercoins';
+import {
+  matchSuperCoinBanner,
+  readProductHtmlOffer,
+  readProductPageSeller,
+} from '../src/lib/flipkart-supercoins';
 import {
   decideManualSupercoinStockNotify,
   detectManualSupercoinPriceChange,
   formatManualSupercoinStockTelegramMessage,
   isBrillareManualSupercoinWatch,
+  manualSupercoinReminderIntervalMs,
   notifyManualSupercoinStockIfConfigured,
   previouslyInStockAfterProbe,
   type ManualSupercoinPriceChange,
 } from '../src/lib/manual-supercoin-notify';
 import {
   buyUrlForManualSupercoinWatch,
+  claimManualSupercoinStockNotify,
   clearManualSupercoinStockNotified,
   flipkartCookieHeader,
   getManualSupercoinAffiliateProvider,
@@ -138,14 +144,27 @@ function createSemaphore(permits: number) {
   };
 }
 
-/** Prefer Flipkart page/fetch (~2–3× faster); fall back to full PDP HTML. */
+/**
+ * Prefer Flipkart page/fetch (~2–3× faster); fall back to full PDP HTML.
+ * page/fetch sometimes returns a full buy-box but omits SuperCoins cashback widgets
+ * (~70KB thinner). That false "no banner" was clearing stock and restock-spamming.
+ * When cashback text is missing, confirm with HTML before treating as OOS.
+ */
 async function probeOne(
   url: string,
   cookie: string,
 ): Promise<{ html: string; ms: number; source: 'page_fetch' | 'html' }> {
   const started = Date.now();
   try {
-    const html = await probePageFetch(url, cookie);
+    let html = await probePageFetch(url, cookie);
+    if (!matchSuperCoinBanner(html)) {
+      try {
+        html = await probeHtml(url, cookie);
+        return { html, ms: Date.now() - started, source: 'html' };
+      } catch {
+        return { html, ms: Date.now() - started, source: 'page_fetch' };
+      }
+    }
     return { html, ms: Date.now() - started, source: 'page_fetch' };
   } catch {
     const html = await probeHtml(url, cookie);
@@ -239,9 +258,11 @@ async function applyProbeStockAndMaybeNotify(input: {
   inStock: boolean;
   /** Live SuperCoins banner on the page. */
   eligible: boolean;
+  /** Buy-box Notify Me — only this clears notify cadence on OOS. */
+  notifyMe: boolean;
   telegramEnabled: boolean;
 }) {
-  const { watch, html, inStock, eligible, telegramEnabled } = input;
+  const { watch, html, inStock, eligible, notifyMe, telegramEnabled } = input;
   const offer = readProductHtmlOffer(html);
   const seller = offer.seller || readProductPageSeller(html) || watch.seller?.trim() || null;
   const hasSeller = Boolean(seller);
@@ -273,12 +294,12 @@ async function applyProbeStockAndMaybeNotify(input: {
     priceChange,
     lastStockNotifiedAt: watch.lastStockNotifiedAt,
   });
-  const willNotify = canTelegram && decision.shouldNotify;
+  const wantNotify = canTelegram && decision.shouldNotify;
+  // Only Notify Me (confident not-buyable) resets cadence. Thin/no-banner OOS
+  // used to clear last_stock_notified_at and restock-spam duplicate posts.
+  const clearNotified = !inStock && notifyMe;
 
-  // DB first — always, so previously_in_stock / in_stock stay in sync with the probe.
-  // OOS clears last_stock_notified_at. Notify path marks last_stock_notified_at=now
-  // in the same write; failed Telegram rolls that back so the next pass can retry.
-  // Restock without a pin list clears stock_pins to null (Fetching, not stale []).
+  // DB first — stock fields always. Telegram claim is a separate atomic write.
   await updateManualSupercoinStock({
     productId: watch.productId,
     inStock,
@@ -287,17 +308,16 @@ async function applyProbeStockAndMaybeNotify(input: {
     checked: Math.max(1, Number(watch.stockChecked ?? 0) || 1),
     seller,
     previouslyInStock,
-    markNotified: willNotify,
+    markNotified: false,
+    clearNotified,
     error: null,
   });
   watch.previouslyInStock = previouslyInStock;
   watch.inStock = inStock;
   if (seller) watch.seller = seller;
   watch.stockDeliverableCount = deliverableCount;
-  if (!inStock) {
+  if (clearNotified) {
     watch.lastStockNotifiedAt = null;
-  } else if (willNotify) {
-    watch.lastStockNotifiedAt = new Date().toISOString();
   }
 
   if (!telegramEnabled) {
@@ -318,13 +338,25 @@ async function applyProbeStockAndMaybeNotify(input: {
   if (!seller) {
     return { sent: false as const, reason: 'no_seller' };
   }
-  if (!decision.shouldNotify || !decision.kind) {
+  if (!wantNotify || !decision.kind) {
     return { sent: false as const, reason: 'already_alerted' };
   }
 
   const kind = decision.kind;
-  // Optimistic last_stock_notified_at already written. Any soft-fail OR throw must
-  // clear it so the next pass can unsent-first retry.
+  // Atomic claim — only one pass posts. Soft-fail / throw rolls back for retry.
+  const claimed = await claimManualSupercoinStockNotify({
+    productId: watch.productId,
+    intervalMs: decision.shouldNotifyReminder || decision.shouldNotifyPriceChange
+      ? manualSupercoinReminderIntervalMs()
+      : 0,
+  });
+  if (!claimed) {
+    return { sent: false as const, reason: 'already_alerted' };
+  }
+  watch.lastStockNotifiedAt = new Date().toISOString();
+  if (claimed.lastTelegramMessageId != null) {
+    watch.lastTelegramMessageId = claimed.lastTelegramMessageId;
+  }
   const rollbackNotified = async () => {
     await clearManualSupercoinStockNotified(watch.productId).catch(() => undefined);
     watch.lastStockNotifiedAt = null;
@@ -524,6 +556,7 @@ async function main() {
                   html: capturedHtml,
                   inStock: row.availableSomewhere,
                   eligible: row.banner,
+                  notifyMe: row.notify,
                   telegramEnabled,
                 });
                 if (
