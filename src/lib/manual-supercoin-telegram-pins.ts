@@ -569,22 +569,48 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
   const parsed = parseManualSupercoinPinsCallback(query.data);
   if (!parsed) return { handled: false as const };
 
-  const watch = await getManualSupercoinWatch(parsed.productId);
-  if (!watch) {
+  // Answer immediately so channel buttons never spin while DB/DM work runs.
+  // (Deleted/ghost posts never reach here — Telegram sends no callback for them.)
+  let answeredEarly = false;
+  try {
     await answerTelegramCallbackQuery({
       callbackQueryId: query.id,
-      text: 'Watch not found.',
-      showAlert: true,
+      text: 'Opening locations…',
     });
+    answeredEarly = true;
+  } catch {
+    // Query already expired / answered — still try to deliver the DM.
+  }
+
+  const watch = await getManualSupercoinWatch(parsed.productId);
+  if (!watch) {
+    if (!answeredEarly) {
+      await answerTelegramCallbackQuery({
+        callbackQueryId: query.id,
+        text: 'Watch not found.',
+        showAlert: true,
+      }).catch(() => undefined);
+    }
     return { handled: true as const, ok: false as const, reason: 'missing_watch' };
   }
 
   if (!watch.eligible) {
-    await answerTelegramCallbackQuery({
-      callbackQueryId: query.id,
-      text: 'SuperCoins offer is no longer eligible on this product.',
-      showAlert: true,
-    });
+    if (!answeredEarly) {
+      await answerTelegramCallbackQuery({
+        callbackQueryId: query.id,
+        text: 'SuperCoins offer is no longer eligible on this product.',
+        showAlert: true,
+      }).catch(() => undefined);
+    } else {
+      // Already toasted Opening… — follow up in DM when possible.
+      const uid = query.from?.id;
+      if (uid != null) {
+        await sendTelegramMessage({
+          chatId: uid,
+          text: 'SuperCoins offer is no longer eligible on this product.',
+        }).catch(() => undefined);
+      }
+    }
     return { handled: true as const, ok: false as const, reason: 'not_eligible' };
   }
 
@@ -628,9 +654,18 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     isLocationsDm,
   };
 
-  let answered = false;
+  let answered = answeredEarly;
   const answerOnce = async (input: { text?: string; showAlert?: boolean; url?: string } = {}) => {
-    if (answered) return;
+    if (answered) {
+      // Callback already answered — surface important alerts via DM instead.
+      if (input.showAlert && input.text && query.from?.id != null) {
+        await sendTelegramMessage({
+          chatId: query.from.id,
+          text: input.text,
+        }).catch(() => undefined);
+      }
+      return;
+    }
     try {
       await answerTelegramCallbackQuery({
         callbackQueryId: query.id,
