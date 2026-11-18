@@ -7,6 +7,7 @@ import {
   handleManualSupercoinPinsCallback,
   type TelegramUpdate,
 } from '../src/lib/manual-supercoin-telegram-pins';
+import { answerTelegramCallbackQuery } from '../src/lib/telegram';
 import { TELEGRAM_POLL_PID_FILE } from '../src/lib/telegram-poll-process';
 import { db } from '../src/lib/db';
 import { execFileSync } from 'node:child_process';
@@ -100,17 +101,40 @@ async function main() {
       // ~60s and would leave every other user stuck on "Fetching…" in the queue.
       for (const update of updates ?? []) {
         if (typeof update.update_id === 'number') offset = update.update_id + 1;
+        const callbackQueryId = update.callback_query?.id;
         void handleManualSupercoinPinsCallback(update)
-          .then(result => {
+          .then(async result => {
             if (result.handled) {
               console.log(JSON.stringify({ event: 'telegram_callback_handled', ...result }));
+              return;
+            }
+            // Unparsed / foreign buttons used to leave the client spinning with no toast.
+            if (callbackQueryId) {
+              console.log(JSON.stringify({
+                event: 'telegram_callback_unhandled',
+                data: update.callback_query?.data ?? null,
+                sourceMessageId: update.callback_query?.message?.message_id ?? null,
+              }));
+              await answerTelegramCallbackQuery({
+                callbackQueryId,
+                text: 'Could not open locations. Try the latest post for this watch.',
+                showAlert: true,
+              }).catch(() => undefined);
             }
           })
-          .catch(error => {
+          .catch(async error => {
             console.error(JSON.stringify({
               event: 'telegram_callback_failed',
               error: error instanceof Error ? error.message : String(error),
+              sourceMessageId: update.callback_query?.message?.message_id ?? null,
             }));
+            if (callbackQueryId) {
+              await answerTelegramCallbackQuery({
+                callbackQueryId,
+                text: 'Could not open locations. Try again.',
+                showAlert: true,
+              }).catch(() => undefined);
+            }
           });
       }
     } catch (error) {
