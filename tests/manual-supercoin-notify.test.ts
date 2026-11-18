@@ -58,6 +58,17 @@ test('probe/scan notify cadence matches expected buy + OOS rules', () => {
   assert.equal(first.shouldNotifyNewStock, true);
   assert.equal(first.kind, 'first_stock');
 
+  // previously false again after thin OOS left last_stock_notified_at set → restock
+  // (claim must allowRestock; cadence is not cleared without Notify Me)
+  const restock = decideManualSupercoinStockNotify({
+    ...base,
+    wasInStock: false,
+    lastStockNotifiedAt: new Date(now - 60_000).toISOString(),
+  });
+  assert.equal(restock.shouldNotifyNewStock, true);
+  assert.equal(restock.shouldNotify, true);
+  assert.equal(restock.kind, 'restock');
+
   // previously true, <4h → silent
   const quiet = decideManualSupercoinStockNotify({
     ...base,

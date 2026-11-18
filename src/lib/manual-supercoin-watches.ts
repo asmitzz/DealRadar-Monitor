@@ -878,13 +878,20 @@ export async function markManualSupercoinStockNotified(productId: string) {
  * Atomic Telegram notify claim — only one probe pass can win.
  * Prevents duplicate channel posts when last_stock_notified_at was cleared or
  * several passes still see a stale in-memory null.
+ *
+ * allowRestock: previously_in_stock flipped false (thin/no-banner OOS does not
+ * clear last_stock_notified_at) then buyable again — must claim even with a
+ * recent last stamp. 5s debounce stops same-wave double posts.
  */
 export async function claimManualSupercoinStockNotify(input: {
   productId: string;
   /** Reminder / price-change window; null last always claims. */
   intervalMs?: number;
+  /** True when wasInStock=false and now in stock (restock / first after OOS). */
+  allowRestock?: boolean;
 }): Promise<{ lastTelegramMessageId: number | null } | null> {
   const intervalMs = Math.max(0, Math.trunc(input.intervalMs ?? 0));
+  const allowRestock = input.allowRestock === true;
   const result = await db.query<{ lastTelegramMessageId: number | null }>(
     `UPDATE flipkart_manual_supercoin_watches
      SET last_stock_notified_at = now(), updated_at = now()
@@ -895,9 +902,13 @@ export async function claimManualSupercoinStockNotify(input: {
            $2::bigint > 0
            AND last_stock_notified_at <= (now() - ($2::text || ' milliseconds')::interval)
          )
+         OR (
+           $3::boolean IS TRUE
+           AND last_stock_notified_at <= (now() - interval '5 seconds')
+         )
        )
      RETURNING last_telegram_message_id AS "lastTelegramMessageId"`,
-    [input.productId, intervalMs],
+    [input.productId, intervalMs, allowRestock],
   );
   return result.rows[0] ?? null;
 }

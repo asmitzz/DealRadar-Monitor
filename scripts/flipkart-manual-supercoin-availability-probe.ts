@@ -344,11 +344,15 @@ async function applyProbeStockAndMaybeNotify(input: {
 
   const kind = decision.kind;
   // Atomic claim — only one pass posts. Soft-fail / throw rolls back for retry.
+  // Restock (wasInStock false → in stock) must beat a stale last_stock_notified_at:
+  // thin/no-banner OOS no longer clears cadence, so intervalMs=0 alone would miss
+  // the next buyable wave (Casio 3:32-style regression).
   const claimed = await claimManualSupercoinStockNotify({
     productId: watch.productId,
     intervalMs: decision.shouldNotifyReminder || decision.shouldNotifyPriceChange
       ? manualSupercoinReminderIntervalMs()
       : 0,
+    allowRestock: decision.shouldNotifyNewStock,
   });
   if (!claimed) {
     return { sent: false as const, reason: 'already_alerted' };
