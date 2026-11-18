@@ -6,6 +6,7 @@ import {
   getTelegramBotUsername,
   sendTelegramDocument,
   sendTelegramMessage,
+  tryDeleteTelegramMessage,
   type TelegramInlineKeyboardButton,
 } from './telegram';
 import {
@@ -478,8 +479,16 @@ async function pushRefreshedPinsToUser(
       await editPlaceholderPinsMessage(target, 'Could not refresh locations right now. Try again in a moment.');
       return;
     }
+    // Confident OOS: drop the Fetching DM — OOS is shown as a channel alert popup,
+    // not as this copy in the bot chat.
     if (target.chatId == null || target.messageId == null) return;
-    await editPlaceholderPinsMessage(target, MANUAL_SUPERCOIN_NO_DELIVERY_LOCATIONS_MSG);
+    if (target.priorPins.length === 0) {
+      await tryDeleteTelegramMessage({
+        chatId: target.chatId,
+        messageId: target.messageId,
+      });
+      return;
+    }
     return;
   }
 
@@ -569,48 +578,22 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
   const parsed = parseManualSupercoinPinsCallback(query.data);
   if (!parsed) return { handled: false as const };
 
-  // Answer immediately so channel buttons never spin while DB/DM work runs.
-  // (Deleted/ghost posts never reach here — Telegram sends no callback for them.)
-  let answeredEarly = false;
-  try {
-    await answerTelegramCallbackQuery({
-      callbackQueryId: query.id,
-      text: 'Opening locations…',
-    });
-    answeredEarly = true;
-  } catch {
-    // Query already expired / answered — still try to deliver the DM.
-  }
-
   const watch = await getManualSupercoinWatch(parsed.productId);
   if (!watch) {
-    if (!answeredEarly) {
-      await answerTelegramCallbackQuery({
-        callbackQueryId: query.id,
-        text: 'Watch not found.',
-        showAlert: true,
-      }).catch(() => undefined);
-    }
+    await answerTelegramCallbackQuery({
+      callbackQueryId: query.id,
+      text: 'Watch not found.',
+      showAlert: true,
+    });
     return { handled: true as const, ok: false as const, reason: 'missing_watch' };
   }
 
   if (!watch.eligible) {
-    if (!answeredEarly) {
-      await answerTelegramCallbackQuery({
-        callbackQueryId: query.id,
-        text: 'SuperCoins offer is no longer eligible on this product.',
-        showAlert: true,
-      }).catch(() => undefined);
-    } else {
-      // Already toasted Opening… — follow up in DM when possible.
-      const uid = query.from?.id;
-      if (uid != null) {
-        await sendTelegramMessage({
-          chatId: uid,
-          text: 'SuperCoins offer is no longer eligible on this product.',
-        }).catch(() => undefined);
-      }
-    }
+    await answerTelegramCallbackQuery({
+      callbackQueryId: query.id,
+      text: 'SuperCoins offer is no longer eligible on this product.',
+      showAlert: true,
+    });
     return { handled: true as const, ok: false as const, reason: 'not_eligible' };
   }
 
@@ -654,18 +637,9 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     isLocationsDm,
   };
 
-  let answered = answeredEarly;
+  let answered = false;
   const answerOnce = async (input: { text?: string; showAlert?: boolean; url?: string } = {}) => {
-    if (answered) {
-      // Callback already answered — surface important alerts via DM instead.
-      if (input.showAlert && input.text && query.from?.id != null) {
-        await sendTelegramMessage({
-          chatId: query.from.id,
-          text: input.text,
-        }).catch(() => undefined);
-      }
-      return;
-    }
+    if (answered) return;
     try {
       await answerTelegramCallbackQuery({
         callbackQueryId: query.id,
@@ -737,10 +711,9 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     return { handled: true as const, ok: true as const, mode: 'edit' as const, ...callbackMeta };
   }
 
-  // Confident empty cache: OOS alert only when availability probe also says not in stock.
-  // Empty pins + in_stock (stale false-OOS wipe) must NOT popup OOS — fall through to
-  // Fetching DM so the user actually sees the pin list after refresh.
-  if (cachedNoLocations && !watch.inStock) {
+  // Out of stock: popup alert only — never a locations DM with the OOS copy.
+  // Explicit [] or any empty pins while probe says not in stock.
+  if (!hasCachedPins && watch.inStock === false) {
     try {
       if (userId == null) {
         await answerOnce({
@@ -876,8 +849,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
         return { handled: true as const, ok: false as const, reason: 'no_user' };
       }
 
-      // Answer first so old/new channel posts both stop spinning even if DM is slow.
-      await answerOnce({ text: 'Locations sent to your DM.' });
+      await answerOnce({ text: 'Locations sent to DM' });
       // Each click (any channel post for this pid) sends a fresh locations DM.
       const dm = await sendFreshLocationsDm(
         parsed.productId,
@@ -1019,8 +991,7 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
   }
 
   try {
-    // Answer before DM so every channel post (old or new) gives instant feedback.
-    await answerOnce({ text: 'Locations sent to your DM.' });
+    await answerOnce({ text: 'Locations sent to DM' });
     const dm = await sendFreshLocationsDm(
       parsed.productId,
       userId,
