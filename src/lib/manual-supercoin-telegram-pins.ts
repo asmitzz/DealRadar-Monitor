@@ -670,8 +670,10 @@ export async function handleManualSupercoinPinsCallback(update: TelegramUpdate) 
     return { handled: true as const, ok: true as const, mode: 'edit' as const };
   }
 
-  // Confident empty cache: OOS alert only (no DM spam). BG refresh updates DB silently.
-  if (cachedNoLocations) {
+  // Confident empty cache: OOS alert only when availability probe also says not in stock.
+  // Empty pins + in_stock (stale false-OOS wipe) must NOT popup OOS — fall through to
+  // Fetching DM so the user actually sees the pin list after refresh.
+  if (cachedNoLocations && !watch.inStock) {
     try {
       if (userId == null) {
         await answerOnce({
