@@ -6,7 +6,11 @@ import {
   isAvailableSomewhere,
   readAvailabilitySignals,
 } from './manual-supercoin-availability-probe';
-import { readProductHtmlOffer, readProductPageSeller } from './flipkart-supercoins';
+import {
+  matchSuperCoinBanner,
+  readProductHtmlOffer,
+  readProductPageSeller,
+} from './flipkart-supercoins';
 import {
   decideManualSupercoinViewPins,
   resolveManualSupercoinSeller,
@@ -20,6 +24,58 @@ import {
 } from './manual-supercoin-watches';
 
 const PDP_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const PAGE_FETCH_URL = 'https://www.flipkart.com/api/4/page/fetch';
+
+function pageUriFromProductUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    const uri = `${parsed.pathname}${parsed.search}`;
+    return uri.length > 1 ? uri : null;
+  } catch {
+    return null;
+  }
+}
+
+async function probePageFetch(url: string, cookie: string): Promise<string> {
+  const pageUri = pageUriFromProductUrl(url);
+  if (!pageUri) throw new Error('bad pageUri');
+  const response = await fetch(PAGE_FETCH_URL, {
+    method: 'POST',
+    headers: {
+      Accept: '*/*',
+      'Content-Type': 'application/json',
+      'User-Agent': PDP_USER_AGENT,
+      'X-User-Agent': `${PDP_USER_AGENT} FKUA/website/42/website/Desktop`,
+      Origin: 'https://www.flipkart.com',
+      Referer: url,
+      Cookie: cookie,
+    },
+    body: JSON.stringify({
+      pageUri,
+      pageContext: { trackingContext: { context: {} }, networkSpeed: 10000 },
+    }),
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const payload = await response.json() as unknown;
+  if (!payload || typeof payload !== 'object') throw new Error('empty page/fetch');
+  const raw = JSON.stringify(payload);
+  // Require buy-box CTAs — SuperCoins text alone is not enough (HTML fallback otherwise).
+  if (!raw.includes('productActionButtonType')) {
+    throw new Error('page/fetch missing buy-box signals');
+  }
+  return raw;
+}
+
+async function probeHtml(url: string, cookie: string): Promise<string> {
+  const response = await fetch(url, {
+    headers: { Accept: 'text/html', 'User-Agent': PDP_USER_AGENT, Cookie: cookie },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.text();
+}
 
 const SCRIPT = path.join(process.cwd(), 'scripts', 'flipkart-pincode-stock.py');
 /** City-pin stock pass budget (was 25s — too tight under Flipkart lag). */
@@ -182,8 +238,8 @@ export type ManualSupercoinPinRefreshResult =
 /**
  * View locations / Post pin refresh:
  * 1) Caller shows cached pins (or Fetching / OOS) immediately.
- * 2) This pass probes PDP: banner + Buy (not Notify Me / Change) → 144-pin walk.
- * 3) Not buyable → write stock_pins=[] (confident OOS). Probe failure → still try 144.
+ * 2) This pass probes PDP via page/fetch (+ HTML confirm) same as availability probe.
+ * 3) Notify Me → write stock_pins=[] (confident OOS). Missing banner alone → still try 144.
  * Never uses scan early-exit. Does not fire channel restock notifies.
  *
  * Concurrent callers share one in-flight promise.
@@ -192,15 +248,28 @@ export async function refreshManualSupercoinPins(productId: string): Promise<Man
   return manualSupercoinPinRefreshPromise(productId);
 }
 
-/** PDP probe for View locations — same banner gate as availability probe (>50% SuperCoins). */
+/**
+ * Prefer Flipkart page/fetch (same as availability probe); HTML can miss SuperCoins
+ * widgets and falsely look OOS while Buy still works for a pin (e.g. 492001).
+ * When page/fetch omits cashback text, confirm with HTML before deciding.
+ */
 async function probeViewLocationsAvailability(url: string, cookie: string) {
-  const response = await fetch(url, {
-    headers: { Accept: 'text/html', 'User-Agent': PDP_USER_AGENT, Cookie: cookie },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(25_000),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const html = await response.text();
+  let html = '';
+  let source: 'page_fetch' | 'html' = 'page_fetch';
+  try {
+    html = await probePageFetch(url, cookie);
+    if (!matchSuperCoinBanner(html)) {
+      try {
+        html = await probeHtml(url, cookie);
+        source = 'html';
+      } catch {
+        source = 'page_fetch';
+      }
+    }
+  } catch {
+    html = await probeHtml(url, cookie);
+    source = 'html';
+  }
   // hasBanner / availableSomewhere come from readAvailabilitySignals (loot|Plus AND % > 50).
   const signals = readAvailabilitySignals(html);
   const offer = readProductHtmlOffer(html);
@@ -211,6 +280,7 @@ async function probeViewLocationsAvailability(url: string, cookie: string) {
     seller,
     notify: signals.notify,
     changeAddress: signals.changeAddress,
+    source,
   };
 }
 
@@ -231,12 +301,14 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
       let bannerSeller = watch.seller;
       let availableSomewhere: boolean | null = null;
 
+      let notifyMe = false;
       try {
         const cookie = await flipkartCookieHeader();
         const probe = await probeViewLocationsAvailability(url, cookie);
         availableSomewhere = probe.availableSomewhere;
         hasBanner = probe.hasBanner;
         bannerSeller = probe.seller ?? watch.seller;
+        notifyMe = probe.notify;
         console.log(JSON.stringify({
           event: 'manual_supercoin_pin_refresh_probe',
           productId,
@@ -244,6 +316,7 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
           hasBanner: probe.hasBanner,
           notify: probe.notify,
           changeAddress: probe.changeAddress,
+          source: probe.source,
         }));
       } catch (probeError) {
         // Keep stored banner/seller; still attempt the pin walk.
@@ -254,8 +327,10 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
         }));
       }
 
-      // Not buyable (no banner / Notify Me / Change) → empty pins, skip 144 walk.
-      if (availableSomewhere === false) {
+      // Confident not-buyable only when Notify Me is showing. A thin PDP with no
+      // SuperCoins banner used to wipe pins and skip the 144 walk (false OOS while
+      // Flipkart still delivered to pins like 492001).
+      if (availableSomewhere === false && notifyMe) {
         await updateManualSupercoinStockPinsOnly({
           productId,
           pins: [],
