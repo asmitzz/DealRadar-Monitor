@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, BellOff, CheckCircle2, Send, Timer, XCircle } from 'lucide-react';
 import type { AvailabilityProbeReport, AvailabilityProbeRow } from '@/lib/manual-supercoin-availability-probe';
 
@@ -9,6 +9,8 @@ function flag(value: boolean) {
     ? <em className="avail-yes"><CheckCircle2 size={14}/>Yes</em>
     : <em className="avail-no"><XCircle size={14}/>No</em>;
 }
+
+type ProbeFilter = 'all' | 'in-stock' | 'out-of-stock' | 'scan-alerts-off' | 'debounce-on';
 
 type AvailabilityProbePanelProps = {
   host: 'VM' | 'Mac';
@@ -26,11 +28,14 @@ export default function AvailabilityProbePanel({
 }: AvailabilityProbePanelProps) {
   const [report, setReport] = useState<AvailabilityProbeReport | null>(null);
   const [error, setError] = useState('');
+  const [filter, setFilter] = useState<ProbeFilter>('all');
   const [alertOverride, setAlertOverride] = useState<Record<string, boolean>>({});
   const [debounceOverride, setDebounceOverride] = useState<Record<string, boolean>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [postingId, setPostingId] = useState<string | null>(null);
   const [postedId, setPostedId] = useState<string | null>(null);
+  /** First-seen order — keeps rows from jumping when availableSomewhere flips. */
+  const rowOrderRef = useRef<string[]>([]);
 
   const load = useCallback(async () => {
     const response = await fetch(endpoint, { cache: 'no-store' });
@@ -39,6 +44,14 @@ export default function AvailabilityProbePanel({
       throw new Error(body.error ?? `Could not load ${host} probe`);
     }
     const next = await response.json() as AvailabilityProbeReport;
+    const seen = new Set(rowOrderRef.current);
+    for (const row of next.rows) {
+      if (seen.has(row.productId)) continue;
+      rowOrderRef.current.push(row.productId);
+      seen.add(row.productId);
+    }
+    const present = new Set(next.rows.map(row => row.productId));
+    rowOrderRef.current = rowOrderRef.current.filter(id => present.has(id));
     setReport(next);
     setAlertOverride(current => {
       const kept: Record<string, boolean> = {};
@@ -149,8 +162,46 @@ export default function AvailabilityProbePanel({
     return () => window.clearInterval(timer);
   }, [load, pollMs]);
 
-  const rows = [...(report?.rows ?? [])].sort((a, b) => Number(b.availableSomewhere) - Number(a.availableSomewhere) || a.label.localeCompare(b.label));
-  const somewhere = rows.filter(row => row.availableSomewhere).length;
+  const stableRows = useMemo(() => {
+    const incoming = report?.rows ?? [];
+    const byId = new Map(incoming.map(row => [row.productId, row]));
+    return rowOrderRef.current
+      .map(id => byId.get(id))
+      .filter((row): row is AvailabilityProbeRow => Boolean(row));
+  }, [report]);
+
+  const alertsOnFor = useCallback((row: AvailabilityProbeRow) => (
+    alertOverride[row.productId] ?? row.scanNotify !== false
+  ), [alertOverride]);
+
+  const debounceOnFor = useCallback((row: AvailabilityProbeRow) => (
+    debounceOverride[row.productId] ?? row.notifyDebounce === true
+  ), [debounceOverride]);
+
+  const counts = useMemo(() => ({
+    all: stableRows.length,
+    inStock: stableRows.filter(row => row.availableSomewhere).length,
+    outOfStock: stableRows.filter(row => !row.availableSomewhere).length,
+    scanAlertsOff: stableRows.filter(row => !alertsOnFor(row)).length,
+    debounceOn: stableRows.filter(row => debounceOnFor(row)).length,
+  }), [stableRows, alertsOnFor, debounceOnFor]);
+
+  const rows = useMemo(() => {
+    switch (filter) {
+      case 'in-stock':
+        return stableRows.filter(row => row.availableSomewhere);
+      case 'out-of-stock':
+        return stableRows.filter(row => !row.availableSomewhere);
+      case 'scan-alerts-off':
+        return stableRows.filter(row => !alertsOnFor(row));
+      case 'debounce-on':
+        return stableRows.filter(row => debounceOnFor(row));
+      default:
+        return stableRows;
+    }
+  }, [filter, stableRows, alertsOnFor, debounceOnFor]);
+
+  const somewhere = counts.inStock;
   const running = report?.status === 'running';
   const done = report?.done ?? 0;
   const total = report?.total ?? 0;
@@ -171,13 +222,34 @@ export default function AvailabilityProbePanel({
     {error && <div className="gold-alert"><span>{error}</span></div>}
     <div className="fk-watch-summary">
       <div><small>Checked</small><strong>{report?.done ?? 0}</strong></div>
-      <div><small>Banner</small><strong>{rows.filter(row => row.banner).length}</strong></div>
-      <div><small>Notify</small><strong>{rows.filter(row => row.notify).length}</strong></div>
+      <div><small>Banner</small><strong>{stableRows.filter(row => row.banner).length}</strong></div>
+      <div><small>Notify</small><strong>{stableRows.filter(row => row.notify).length}</strong></div>
       <div><small>Buyable somewhere</small><strong>{somewhere}</strong></div>
     </div>
-    {!rows.length && !running
+    {stableRows.length > 0 && (
+      <div className="tabs" role="tablist" aria-label={`${host} probe filters`}>
+        <button type="button" className={filter === 'all' ? 'tab active' : 'tab'} onClick={() => setFilter('all')}>
+          All · {counts.all}
+        </button>
+        <button type="button" className={filter === 'in-stock' ? 'tab active' : 'tab'} onClick={() => setFilter('in-stock')}>
+          In stock · {counts.inStock}
+        </button>
+        <button type="button" className={filter === 'out-of-stock' ? 'tab active' : 'tab'} onClick={() => setFilter('out-of-stock')}>
+          Out of stock · {counts.outOfStock}
+        </button>
+        <button type="button" className={filter === 'scan-alerts-off' ? 'tab active' : 'tab'} onClick={() => setFilter('scan-alerts-off')}>
+          Scan alerts off · {counts.scanAlertsOff}
+        </button>
+        <button type="button" className={filter === 'debounce-on' ? 'tab active' : 'tab'} onClick={() => setFilter('debounce-on')}>
+          Debounce on · {counts.debounceOn}
+        </button>
+      </div>
+    )}
+    {!stableRows.length && !running
       ? <div className="fk-watch-empty"><b>{host === 'VM' ? 'Waiting for VM probe' : 'Mac probe idle'}</b><p>{host === 'VM' ? 'SSH-ing the live report from the VM loop.' : 'Local loop is off — status only, does not start a Mac probe.'}</p></div>
-      : <div className="avail-table-wrap">
+      : !rows.length
+        ? <div className="fk-watch-empty"><b>No matches</b><p>Nothing in this filter right now.</p></div>
+        : <div className="avail-table-wrap">
         <table>
           <thead>
             <tr>
@@ -193,8 +265,8 @@ export default function AvailabilityProbePanel({
           </thead>
           <tbody>
             {rows.map(row => {
-              const alertsOn = alertOverride[row.productId] ?? row.scanNotify !== false;
-              const debounceOn = debounceOverride[row.productId] ?? row.notifyDebounce === true;
+              const alertsOn = alertsOnFor(row);
+              const debounceOn = debounceOnFor(row);
               return <tr key={row.productId} className={row.availableSomewhere ? 'avail-hit' : undefined}>
               <td>
                 <div className="avail-product">
