@@ -18,7 +18,7 @@ import {
 
 const STORES_URL = 'https://www.extrape.com/handler/getStores?start=0&nPartner=EXTRAPE';
 const DEFAULT_SLUG = 'flipkartearn';
-const DEFAULT_INTERVAL_MS = 10 * 60 * 1000;
+const DEFAULT_INTERVAL_MS = 60 * 1000;
 
 type ExtrapeStore = {
   slug?: string | null;
