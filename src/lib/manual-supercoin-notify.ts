@@ -374,6 +374,68 @@ export function previouslyInStockAfterProbe(input: {
   return Boolean(input.hasSeller || input.wasInStock);
 }
 
+/** Consecutive-pass counters for watches with `notify_debounce=true`. */
+export type ManualSupercoinNotifyDebounceStreak = {
+  buyable: number;
+  notifyMeClear: number;
+};
+
+export const MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES = 2;
+
+/**
+ * Advance in-memory debounce streaks for one probe pass.
+ * Buyable and Notify-Me clear each need N consecutive matching passes.
+ * Thin/no-banner OOS (neither buyable nor Notify Me) resets both.
+ */
+export function nextManualSupercoinNotifyDebounceStreak(
+  previous: ManualSupercoinNotifyDebounceStreak | null | undefined,
+  input: { inStock: boolean; notifyMe: boolean },
+): ManualSupercoinNotifyDebounceStreak {
+  if (input.inStock) {
+    return { buyable: (previous?.buyable ?? 0) + 1, notifyMeClear: 0 };
+  }
+  if (input.notifyMe) {
+    return { buyable: 0, notifyMeClear: (previous?.notifyMeClear ?? 0) + 1 };
+  }
+  return { buyable: 0, notifyMeClear: 0 };
+}
+
+/**
+ * Gate Telegram notify + Notify-Me cadence clear when debounce is on.
+ * Probe/DB stock fields still use the raw pass signal.
+ */
+export function applyManualSupercoinNotifyDebounce(input: {
+  notifyDebounce: boolean;
+  inStock: boolean;
+  notifyMe: boolean;
+  streak: ManualSupercoinNotifyDebounceStreak | null | undefined;
+  requiredPasses?: number;
+}): {
+  streak: ManualSupercoinNotifyDebounceStreak;
+  /** Use for Telegram claim/send only. */
+  notifyInStock: boolean;
+  /** Use for clearing last_stock_notified_at. */
+  clearNotified: boolean;
+} {
+  const required = Math.max(1, input.requiredPasses ?? MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES);
+  if (!input.notifyDebounce) {
+    return {
+      streak: { buyable: input.inStock ? 1 : 0, notifyMeClear: !input.inStock && input.notifyMe ? 1 : 0 },
+      notifyInStock: input.inStock,
+      clearNotified: !input.inStock && input.notifyMe,
+    };
+  }
+  const streak = nextManualSupercoinNotifyDebounceStreak(input.streak, {
+    inStock: input.inStock,
+    notifyMe: input.notifyMe,
+  });
+  return {
+    streak,
+    notifyInStock: input.inStock && streak.buyable >= required,
+    clearNotified: !input.inStock && input.notifyMe && streak.notifyMeClear >= required,
+  };
+}
+
 export function manualSupercoinStockInlineKeyboard(buyUrl: string, productId: string): TelegramInlineKeyboardButton[][] {
   return [
     [

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, Bell, BellOff, CheckCircle2, Coins, Copy, Laptop, MessageCircle, Plus, RefreshCw, RotateCcw, Send, Server, ShieldCheck, Trash2, Watch, XCircle } from 'lucide-react';
+import { ArrowUpRight, Bell, BellOff, CheckCircle2, Coins, Copy, Laptop, MessageCircle, Plus, RefreshCw, RotateCcw, Send, Server, ShieldCheck, Timer, Trash2, Watch, XCircle } from 'lucide-react';
 
 type StockFilter = 'in-stock' | 'out-of-stock' | 'all';
 
@@ -27,6 +27,8 @@ type Deal = {
   lastCheckedAt: string | null;
   /** When false, product is skipped in the scan loop (no eligibility/stock) and scanner Telegram is muted. Manual Post still works. Default true. */
   scanNotify?: boolean;
+  /** When true, probe waits for 2 consecutive buyable passes before Telegram. Default false. */
+  notifyDebounce?: boolean;
   affiliateUrl?: string | null;
   affiliateStatus?: 'pending' | 'ready' | 'failed' | null;
   earnlyAffiliateUrl?: string | null;
@@ -555,6 +557,29 @@ export default function ManualSupercoinsPanel() {
     }
   };
 
+  const toggleNotifyDebounce = async (deal: Deal) => {
+    const next = deal.notifyDebounce !== true;
+    setAdding(true);
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set-notify-debounce', productId: deal.productId, notifyDebounce: next }),
+      });
+      const body = await response.json() as { error?: string; notifyDebounce?: boolean };
+      if (!response.ok) throw new Error(body.error ?? 'Could not update notify debounce');
+      setNote(next
+        ? `Debounce on for ${deal.label || deal.productId} — Telegram after 2 consecutive buyable passes.`
+        : `Debounce off for ${deal.label || deal.productId} — Telegram on first buyable pass.`);
+      setError('');
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not update notify debounce');
+    } finally {
+      setAdding(false);
+    }
+  };
+
   const copyBuyLink = async (deal: Deal) => {
     const link = preferredBuyLink(deal, data.affiliateProvider ?? 'earnly');
     if (!link) {
@@ -825,6 +850,18 @@ export default function ManualSupercoinsPanel() {
             >
               {deal.scanNotify === false ? <BellOff size={15}/> : <Bell size={15}/>}
               {deal.scanNotify === false ? 'Scan alerts off' : 'Scan alerts on'}
+            </button>
+            <button
+              type="button"
+              className="fk-watch-availability"
+              onClick={() => void toggleNotifyDebounce(deal)}
+              disabled={busy || adding || Boolean(postingProductId)}
+              title={deal.notifyDebounce
+                ? 'Debounce on — Telegram after 2 consecutive buyable passes. Click to turn off.'
+                : 'Debounce off — Telegram on first buyable pass. Click to require 2 consecutive passes.'}
+            >
+              <Timer size={15}/>
+              {deal.notifyDebounce ? 'Debounce on' : 'Debounce off'}
             </button>
             <button
               type="button"

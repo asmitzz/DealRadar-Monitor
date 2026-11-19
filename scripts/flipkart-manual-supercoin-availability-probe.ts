@@ -16,6 +16,7 @@ import {
   readProductPageSeller,
 } from '../src/lib/flipkart-supercoins';
 import {
+  applyManualSupercoinNotifyDebounce,
   decideManualSupercoinStockNotify,
   detectManualSupercoinPriceChange,
   formatManualSupercoinStockTelegramMessage,
@@ -23,6 +24,7 @@ import {
   manualSupercoinReminderIntervalMs,
   notifyManualSupercoinStockIfConfigured,
   previouslyInStockAfterProbe,
+  type ManualSupercoinNotifyDebounceStreak,
   type ManualSupercoinPriceChange,
 } from '../src/lib/manual-supercoin-notify';
 import {
@@ -52,6 +54,9 @@ const PAGE_FETCH_URL = 'https://www.flipkart.com/api/4/page/fetch';
 
 const reportPath = path.join(process.cwd(), AVAILABILITY_PROBE_FILE);
 const pidPath = path.join(process.cwd(), AVAILABILITY_PROBE_PID);
+
+/** In-memory 2-pass streaks for notify_debounce watches (lost on restart — OK). */
+const notifyDebounceStreaks = new Map<string, ManualSupercoinNotifyDebounceStreak>();
 
 function pageUriFromProductUrl(url: string): string | null {
   try {
@@ -278,28 +283,38 @@ async function applyProbeStockAndMaybeNotify(input: {
     ? Math.max(1, Number(watch.stockDeliverableCount ?? 0) || 1)
     : 0;
 
+  const debounced = applyManualSupercoinNotifyDebounce({
+    notifyDebounce: watch.notifyDebounce === true,
+    inStock,
+    notifyMe,
+    streak: notifyDebounceStreaks.get(watch.productId),
+  });
+  notifyDebounceStreaks.set(watch.productId, debounced.streak);
+  // Only Notify Me (confident not-buyable) resets cadence. Thin/no-banner OOS
+  // used to clear last_stock_notified_at and restock-spam duplicate posts.
+  // Debounced watches need 2 consecutive Notify Me passes before clear.
+  const clearNotified = debounced.clearNotified;
+  const notifyInStock = debounced.notifyInStock;
+
   const canTelegram = Boolean(
     telegramEnabled
     && shouldSendManualScanTelegram(watch)
     && !isBrillareManualSupercoinWatch(watch)
     && eligible
-    && inStock
+    && notifyInStock
     && hasSeller,
   );
   const decision = decideManualSupercoinStockNotify({
     eligible,
-    inStock,
+    inStock: notifyInStock,
     wasInStock,
     hasSeller,
     priceChange,
     lastStockNotifiedAt: watch.lastStockNotifiedAt,
   });
   const wantNotify = canTelegram && decision.shouldNotify;
-  // Only Notify Me (confident not-buyable) resets cadence. Thin/no-banner OOS
-  // used to clear last_stock_notified_at and restock-spam duplicate posts.
-  const clearNotified = !inStock && notifyMe;
 
-  // DB first — stock fields always. Telegram claim is a separate atomic write.
+  // DB first — stock fields always (raw inStock). Telegram claim is separate.
   await updateManualSupercoinStock({
     productId: watch.productId,
     inStock,
@@ -334,6 +349,9 @@ async function applyProbeStockAndMaybeNotify(input: {
   }
   if (!inStock) {
     return { sent: false as const, reason: 'not_in_stock' };
+  }
+  if (watch.notifyDebounce === true && !notifyInStock) {
+    return { sent: false as const, reason: 'notify_debounced' };
   }
   if (!seller) {
     return { sent: false as const, reason: 'no_seller' };
@@ -569,6 +587,7 @@ async function main() {
                   && notifyResult.reason !== 'already_alerted'
                   && notifyResult.reason !== 'not_in_stock'
                   && notifyResult.reason !== 'not_eligible'
+                  && notifyResult.reason !== 'notify_debounced'
                 ) {
                   console.log(JSON.stringify({
                     event: 'availability_telegram_skipped',

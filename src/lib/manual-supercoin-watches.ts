@@ -82,6 +82,8 @@ export type ManualSupercoinWatch = {
   active: boolean;
   /** When false, scanner skips Telegram alerts. Manual Post to Telegram ignores this. */
   scanNotify: boolean;
+  /** When true, probe needs 2 consecutive matching passes before Telegram notify / Notify-Me clear. */
+  notifyDebounce: boolean;
 };
 
 export type ManualSupercoinCheck = {
@@ -148,7 +150,8 @@ const columns = `product_id AS "productId",
   first_added_at AS "firstAddedAt",
   updated_at AS "updatedAt",
   active,
-  scan_notify AS "scanNotify"`;
+  scan_notify AS "scanNotify",
+  notify_debounce AS "notifyDebounce"`;
 
 /** Slim panel SELECT — pin *count* only; no stock_pins / notify / affiliate error blobs. */
 const panelColumns = `product_id AS "productId",
@@ -174,7 +177,8 @@ const panelColumns = `product_id AS "productId",
   affiliate_status AS "affiliateStatus",
   earnly_affiliate_url AS "earnlyAffiliateUrl",
   earnly_affiliate_status AS "earnlyAffiliateStatus",
-  scan_notify AS "scanNotify"`;
+  scan_notify AS "scanNotify",
+  notify_debounce AS "notifyDebounce"`;
 
 export const MANUAL_SUPERCOIN_PANEL_PAGE_SIZE = 50;
 
@@ -1142,12 +1146,14 @@ export async function listAvailabilityProbeCatalog() {
     productId: string;
     imageUrl: string | null;
     scanNotify: boolean;
+    notifyDebounce: boolean;
     title: string | null;
     seller: string | null;
   }>(
     `SELECT product_id AS "productId",
             image_url AS "imageUrl",
             COALESCE(scan_notify, true) AS "scanNotify",
+            COALESCE(notify_debounce, false) AS "notifyDebounce",
             title,
             seller
      FROM flipkart_manual_supercoin_watches
@@ -1163,6 +1169,17 @@ export async function setManualSupercoinScanNotify(productId: string, scanNotify
      WHERE product_id = $1
      RETURNING ${columns}`,
     [productId, scanNotify],
+  );
+  return result.rows[0] ?? null;
+}
+
+export async function setManualSupercoinNotifyDebounce(productId: string, notifyDebounce: boolean) {
+  const result = await db.query<ManualSupercoinWatch>(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET notify_debounce = $2, updated_at = now()
+     WHERE product_id = $1
+     RETURNING ${columns}`,
+    [productId, notifyDebounce],
   );
   return result.rows[0] ?? null;
 }

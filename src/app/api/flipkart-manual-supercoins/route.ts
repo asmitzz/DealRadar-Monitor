@@ -44,6 +44,7 @@ import {
   manualSupercoinNextRunAt,
   resetManualSupercoinNotifyState,
   setManualSupercoinAffiliateProvider,
+  setManualSupercoinNotifyDebounce,
   setManualSupercoinScanNotify,
   startManualSupercoinScanRun,
   upsertManualSupercoinWatch,
@@ -75,6 +76,11 @@ const scanNotifySchema = z.object({
   action: z.literal('set-scan-notify'),
   productId: z.string().trim().regex(/^[A-Z0-9]{16}$/),
   scanNotify: z.boolean(),
+});
+const notifyDebounceSchema = z.object({
+  action: z.literal('set-notify-debounce'),
+  productId: z.string().trim().regex(/^[A-Z0-9]{16}$/),
+  notifyDebounce: z.boolean(),
 });
 const postTelegramSchema = z.object({
   action: z.literal('post-telegram'),
@@ -315,6 +321,19 @@ export async function POST(request: Request) {
         ok: true,
         productId: watch.productId,
         scanNotify: watch.scanNotify,
+      }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'set-notify-debounce') {
+      const parsed = notifyDebounceSchema.parse(body);
+      const watch = await setManualSupercoinNotifyDebounce(parsed.productId, parsed.notifyDebounce);
+      if (!watch) {
+        return NextResponse.json({ error: 'Watch not found.' }, { status: 404 });
+      }
+      return NextResponse.json({
+        ok: true,
+        productId: watch.productId,
+        notifyDebounce: watch.notifyDebounce,
       }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
