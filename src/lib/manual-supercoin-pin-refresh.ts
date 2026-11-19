@@ -381,26 +381,53 @@ async function runManualSupercoinPinRefresh(productId: string): Promise<ManualSu
       });
       const checked = Number(stock.checked ?? 0);
 
+      // PDP buyable (banner >50%, no Notify Me) but sellers/144 returned 0 pins —
+      // never treat as confident OOS. That deleted the "Fetching…" DM while Buy still
+      // worked (Fossil Fenmore RetailNet: availableSomewhere=true, pins=0).
+      let pins = decision.pins;
+      let inStock = decision.inStock;
+      let persist = decision.persist;
+      let confidentOutOfStock = decision.confidentOutOfStock;
+      let decisionSeller = decision.seller;
+      if (availableSomewhere === true && pins.length === 0) {
+        confidentOutOfStock = false;
+        persist = false;
+        if (previousPins.length > 0) {
+          pins = previousPins;
+          inStock = true;
+          decisionSeller = watch.seller ?? decision.seller;
+        } else {
+          inStock = false;
+        }
+        console.log(JSON.stringify({
+          event: 'manual_supercoin_pin_refresh_buyable_empty_pins',
+          productId,
+          allPins: allPins.length,
+          checked,
+          seller: decisionSeller,
+        }));
+      }
+
       // View locations: persist ONLY when decideManualSupercoinViewPins says so.
       // keepPrevious (persist:false) must not re-save — that would bump
       // last_stock_available_pins_at even when the list did not change.
-      if (decision.persist) {
+      if (persist) {
         await updateManualSupercoinStockPinsOnly({
           productId,
-          pins: decision.pins,
+          pins,
           pinsPartial: stock.complete === false || stock.pinsPartial === true,
-          seller: decision.seller,
+          seller: decisionSeller,
         });
       }
 
       return {
         ok: true,
         productId,
-        inStock: decision.inStock,
-        pins: decision.pins,
-        seller: decision.seller,
+        inStock,
+        pins,
+        seller: decisionSeller,
         checked,
-        confidentOutOfStock: decision.confidentOutOfStock,
+        confidentOutOfStock,
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
