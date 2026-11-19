@@ -306,8 +306,8 @@ export default function AvailabilityProbePanel({
                   disabled={savingId === `debounce:${row.productId}`}
                   onClick={() => void toggleNotifyDebounce(row)}
                   title={debounceOn
-                    ? 'Debounce on — Telegram after 2 consecutive buyable passes. Click to turn off.'
-                    : 'Debounce off — Telegram on first buyable pass. Click to require 2 consecutive passes.'}
+                    ? 'Debounce on — Telegram after 3 consecutive buyable passes. Click to turn off.'
+                    : 'Debounce off — Telegram on first buyable pass. Click to require 3 consecutive passes.'}
                 >
                   <Timer size={14}/>
                   {debounceOn ? 'On' : 'Off'}

@@ -142,7 +142,7 @@ test('shouldRunManualSupercoinProductScan skips alerts-off and Brillare', () => 
   assert.equal(shouldRunManualSupercoinProductScan({ scanNotify: true, label: 'Brillare pack' }), false);
 });
 
-test('notify debounce needs 2 consecutive buyable / Notify Me passes', () => {
+test('notify debounce needs 3 consecutive buyable / Notify Me passes', () => {
   const off = applyManualSupercoinNotifyDebounce({
     notifyDebounce: false,
     inStock: true,
@@ -167,27 +167,45 @@ test('notify debounce needs 2 consecutive buyable / Notify Me passes', () => {
     notifyMe: false,
     streak: firstBuyable.streak,
   });
-  assert.equal(secondBuyable.notifyInStock, true);
+  assert.equal(secondBuyable.notifyInStock, false);
   assert.equal(secondBuyable.streak.buyable, 2);
+
+  const thirdBuyable = applyManualSupercoinNotifyDebounce({
+    notifyDebounce: true,
+    inStock: true,
+    notifyMe: false,
+    streak: secondBuyable.streak,
+  });
+  assert.equal(thirdBuyable.notifyInStock, true);
+  assert.equal(thirdBuyable.streak.buyable, 3);
 
   const flickerOos = applyManualSupercoinNotifyDebounce({
     notifyDebounce: true,
     inStock: false,
     notifyMe: true,
-    streak: secondBuyable.streak,
+    streak: thirdBuyable.streak,
   });
   assert.equal(flickerOos.clearNotified, false);
   assert.equal(flickerOos.streak.notifyMeClear, 1);
   assert.equal(flickerOos.streak.buyable, 0);
 
-  const confirmedOos = applyManualSupercoinNotifyDebounce({
+  const secondOos = applyManualSupercoinNotifyDebounce({
     notifyDebounce: true,
     inStock: false,
     notifyMe: true,
     streak: flickerOos.streak,
   });
+  assert.equal(secondOos.clearNotified, false);
+  assert.equal(secondOos.streak.notifyMeClear, 2);
+
+  const confirmedOos = applyManualSupercoinNotifyDebounce({
+    notifyDebounce: true,
+    inStock: false,
+    notifyMe: true,
+    streak: secondOos.streak,
+  });
   assert.equal(confirmedOos.clearNotified, true);
-  assert.equal(confirmedOos.streak.notifyMeClear, 2);
+  assert.equal(confirmedOos.streak.notifyMeClear, 3);
 });
 
 test('formats Brillare digest without reminder footer or images', () => {

@@ -82,7 +82,7 @@ export type ManualSupercoinWatch = {
   active: boolean;
   /** When false, scanner skips Telegram alerts. Manual Post to Telegram ignores this. */
   scanNotify: boolean;
-  /** When true, probe needs 2 consecutive matching passes before Telegram notify / Notify-Me clear. */
+  /** When true, probe needs 3 consecutive matching passes before Telegram notify / Notify-Me clear. */
   notifyDebounce: boolean;
 };
 

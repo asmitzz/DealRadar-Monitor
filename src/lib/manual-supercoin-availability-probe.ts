@@ -57,7 +57,7 @@ export type AvailabilityProbeRow = {
   imageUrl?: string | null;
   /** False when catalogue scan alerts are muted for this product. */
   scanNotify?: boolean;
-  /** True when Telegram needs 2 consecutive buyable passes. */
+  /** True when Telegram needs 3 consecutive buyable passes. */
   notifyDebounce?: boolean;
   /** Shown when alerts are off, so the row stays even if the live probe skipped it. */
   alertsPaused?: boolean;

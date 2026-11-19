@@ -27,7 +27,7 @@ type Deal = {
   lastCheckedAt: string | null;
   /** When false, product is skipped in the scan loop (no eligibility/stock) and scanner Telegram is muted. Manual Post still works. Default true. */
   scanNotify?: boolean;
-  /** When true, probe waits for 2 consecutive buyable passes before Telegram. Default false. */
+  /** When true, probe waits for 3 consecutive buyable passes before Telegram. Default false. */
   notifyDebounce?: boolean;
   affiliateUrl?: string | null;
   affiliateStatus?: 'pending' | 'ready' | 'failed' | null;
@@ -569,7 +569,7 @@ export default function ManualSupercoinsPanel() {
       const body = await response.json() as { error?: string; notifyDebounce?: boolean };
       if (!response.ok) throw new Error(body.error ?? 'Could not update notify debounce');
       setNote(next
-        ? `Debounce on for ${deal.label || deal.productId} — Telegram after 2 consecutive buyable passes.`
+        ? `Debounce on for ${deal.label || deal.productId} — Telegram after 3 consecutive buyable passes.`
         : `Debounce off for ${deal.label || deal.productId} — Telegram on first buyable pass.`);
       setError('');
       await load();
@@ -857,8 +857,8 @@ export default function ManualSupercoinsPanel() {
               onClick={() => void toggleNotifyDebounce(deal)}
               disabled={busy || adding || Boolean(postingProductId)}
               title={deal.notifyDebounce
-                ? 'Debounce on — Telegram after 2 consecutive buyable passes. Click to turn off.'
-                : 'Debounce off — Telegram on first buyable pass. Click to require 2 consecutive passes.'}
+                ? 'Debounce on — Telegram after 3 consecutive buyable passes. Click to turn off.'
+                : 'Debounce off — Telegram on first buyable pass. Click to require 3 consecutive passes.'}
             >
               <Timer size={15}/>
               {deal.notifyDebounce ? 'Debounce on' : 'Debounce off'}

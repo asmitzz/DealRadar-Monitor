@@ -380,7 +380,7 @@ export type ManualSupercoinNotifyDebounceStreak = {
   notifyMeClear: number;
 };
 
-export const MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES = 2;
+export const MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES = 3;
 
 /**
  * Advance in-memory debounce streaks for one probe pass.

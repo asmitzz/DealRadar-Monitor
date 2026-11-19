@@ -55,7 +55,7 @@ const PAGE_FETCH_URL = 'https://www.flipkart.com/api/4/page/fetch';
 const reportPath = path.join(process.cwd(), AVAILABILITY_PROBE_FILE);
 const pidPath = path.join(process.cwd(), AVAILABILITY_PROBE_PID);
 
-/** In-memory 2-pass streaks for notify_debounce watches (lost on restart — OK). */
+/** In-memory 3-pass streaks for notify_debounce watches (lost on restart — OK). */
 const notifyDebounceStreaks = new Map<string, ManualSupercoinNotifyDebounceStreak>();
 
 function pageUriFromProductUrl(url: string): string | null {
@@ -292,7 +292,7 @@ async function applyProbeStockAndMaybeNotify(input: {
   notifyDebounceStreaks.set(watch.productId, debounced.streak);
   // Only Notify Me (confident not-buyable) resets cadence. Thin/no-banner OOS
   // used to clear last_stock_notified_at and restock-spam duplicate posts.
-  // Debounced watches need 2 consecutive Notify Me passes before clear.
+  // Debounced watches need 3 consecutive Notify Me passes before clear.
   const clearNotified = debounced.clearNotified;
   const notifyInStock = debounced.notifyInStock;
 
