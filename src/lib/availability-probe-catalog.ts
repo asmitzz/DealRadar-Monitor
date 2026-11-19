@@ -11,6 +11,7 @@ export async function decorateAvailabilityProbeRows(rows: AvailabilityProbeRow[]
       ...row,
       imageUrl: meta?.imageUrl ?? row.imageUrl ?? null,
       scanNotify: meta ? meta.scanNotify !== false : row.scanNotify !== false,
+      notifyDebounce: meta ? meta.notifyDebounce === true : row.notifyDebounce === true,
       alertsPaused: false,
     };
   });
@@ -35,6 +36,7 @@ export async function decorateAvailabilityProbeRows(rows: AvailabilityProbeRow[]
       error: null,
       imageUrl: item.imageUrl,
       scanNotify: false,
+      notifyDebounce: item.notifyDebounce === true,
       alertsPaused: true,
     });
   }

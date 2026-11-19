@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Bell, BellOff, CheckCircle2, Send, XCircle } from 'lucide-react';
+import { Bell, BellOff, CheckCircle2, Send, Timer, XCircle } from 'lucide-react';
 import type { AvailabilityProbeReport, AvailabilityProbeRow } from '@/lib/manual-supercoin-availability-probe';
 
 function flag(value: boolean) {
@@ -27,6 +27,7 @@ export default function AvailabilityProbePanel({
   const [report, setReport] = useState<AvailabilityProbeReport | null>(null);
   const [error, setError] = useState('');
   const [alertOverride, setAlertOverride] = useState<Record<string, boolean>>({});
+  const [debounceOverride, setDebounceOverride] = useState<Record<string, boolean>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [postingId, setPostingId] = useState<string | null>(null);
   const [postedId, setPostedId] = useState<string | null>(null);
@@ -44,6 +45,14 @@ export default function AvailabilityProbePanel({
       for (const [productId, value] of Object.entries(current)) {
         const row = next.rows.find(item => item.productId === productId);
         if (row && (row.scanNotify !== false) !== value) kept[productId] = value;
+      }
+      return kept;
+    });
+    setDebounceOverride(current => {
+      const kept: Record<string, boolean> = {};
+      for (const [productId, value] of Object.entries(current)) {
+        const row = next.rows.find(item => item.productId === productId);
+        if (row && (row.notifyDebounce === true) !== value) kept[productId] = value;
       }
       return kept;
     });
@@ -67,6 +76,28 @@ export default function AvailabilityProbePanel({
     } catch (caught) {
       setAlertOverride(prev => ({ ...prev, [row.productId]: current }));
       setError(caught instanceof Error ? caught.message : 'Could not update scan alerts');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const toggleNotifyDebounce = async (row: AvailabilityProbeRow) => {
+    const current = debounceOverride[row.productId] ?? row.notifyDebounce === true;
+    const next = !current;
+    setSavingId(`debounce:${row.productId}`);
+    setDebounceOverride(prev => ({ ...prev, [row.productId]: next }));
+    try {
+      const response = await fetch('/api/flipkart-manual-supercoins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set-notify-debounce', productId: row.productId, notifyDebounce: next }),
+      });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? 'Could not update debounce');
+      setError('');
+    } catch (caught) {
+      setDebounceOverride(prev => ({ ...prev, [row.productId]: current }));
+      setError(caught instanceof Error ? caught.message : 'Could not update debounce');
     } finally {
       setSavingId(null);
     }
@@ -156,12 +187,14 @@ export default function AvailabilityProbePanel({
               <th>Notify button</th>
               <th>Change address</th>
               <th>Scan alerts</th>
+              <th>Debounce</th>
               <th>Telegram</th>
             </tr>
           </thead>
           <tbody>
             {rows.map(row => {
               const alertsOn = alertOverride[row.productId] ?? row.scanNotify !== false;
+              const debounceOn = debounceOverride[row.productId] ?? row.notifyDebounce === true;
               return <tr key={row.productId} className={row.availableSomewhere ? 'avail-hit' : undefined}>
               <td>
                 <div className="avail-product">
@@ -192,6 +225,20 @@ export default function AvailabilityProbePanel({
                 >
                   {alertsOn ? <Bell size={14}/> : <BellOff size={14}/>}
                   {alertsOn ? 'On' : 'Off'}
+                </button>
+              </td>
+              <td>
+                <button
+                  type="button"
+                  className={debounceOn ? 'avail-alert on' : 'avail-alert off'}
+                  disabled={savingId === `debounce:${row.productId}`}
+                  onClick={() => void toggleNotifyDebounce(row)}
+                  title={debounceOn
+                    ? 'Debounce on — Telegram after 2 consecutive buyable passes. Click to turn off.'
+                    : 'Debounce off — Telegram on first buyable pass. Click to require 2 consecutive passes.'}
+                >
+                  <Timer size={14}/>
+                  {debounceOn ? 'On' : 'Off'}
                 </button>
               </td>
               <td>
