@@ -1,0 +1,18 @@
+---
+description: Use the Blinkdeal test checklist before calling Myntra extension work tested
+globs: extensions/tapworthy-myntra-blink/**,tests/myntra-blink-pack.test.ts
+alwaysApply: false
+---
+
+# Blinkdeal testing
+
+When testing or changing `extensions/tapworthy-myntra-blink`, follow `extensions/tapworthy-myntra-blink/TEST-CHECKLIST.md` before saying the feature was tested.
+
+**Buy now (canonical):**
+Live → active Blinkdeal coupon → ExtraPe → PhonePe  
+Off → listing pe jo coupon hai woh → ExtraPe → PhonePe  
+Koi coupon nahi → skip → ExtraPe → PhonePe  
+
+Run the boxes that the change can affect, plus every box under Bag safety and Result. Run `node --test tests/myntra-blink-pack.test.ts` when rank, combination, delivery, or coupon selection changed.
+
+Do not press Place order, enter a UPI PIN, or pay. Do not edit `extensions/tapworthy-supercoin-deals`.

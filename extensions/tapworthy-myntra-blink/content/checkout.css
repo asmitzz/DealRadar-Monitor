@@ -1,0 +1,26 @@
+#tapworthy-blink-bar {
+  position: fixed;
+  z-index: 2147483646;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #0b0d17;
+  color: #e8eadf;
+  font: 600 13px/1.35 Manrope, system-ui, sans-serif;
+  box-shadow: none;
+}
+
+#tapworthy-blink-bar strong {
+  color: #c6ff00;
+  font-weight: 800;
+}
+
+#tapworthy-blink-bar.stop strong {
+  color: #c6ff00;
+}

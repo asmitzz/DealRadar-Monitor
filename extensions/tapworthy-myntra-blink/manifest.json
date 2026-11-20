@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "Tapworthy Blinkdeal",
+  "version": "0.1.24",
+  "description": "Buy now on Myntra gold — Blinkdeal coupon when live, else listing coupon, ExtraPe to PhonePe.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Tapworthy Blinkdeal",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": ["storage", "cookies", "tabs", "debugger"],
+  "host_permissions": [
+    "https://www.myntra.com/*",
+    "https://*.myntra.com/*",
+    "https://api.tapworthy.in/*",
+    "http://130.210.34.20/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://www.myntra.com/*"],
+      "js": ["content/panel.js", "content/checkout.js"],
+      "css": ["content/checkout.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/tapworthy-mark.svg", "content/panel.css"],
+      "matches": ["https://www.myntra.com/*"]
+    }
+  ]
+}

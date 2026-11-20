@@ -10,6 +10,7 @@ coverage/
 .DS_Store
 *.tsbuildinfo
 .playwright/
+.tmp/
 .venv/
 .scrapling/
 .dealradar/

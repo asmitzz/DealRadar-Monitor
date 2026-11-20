@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tapworthy Blinkdeal</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="hero">
+      <img class="mark" src="../icons/tapworthy-mark.svg" alt="" width="32" height="32" />
+      <div>
+        <h1>Tapworthy Blinkdeal</h1>
+        <p class="lede">Myntra gold, from this browser.</p>
+      </div>
+    </header>
+
+    <div class="signals" aria-live="polite">
+      <div id="dealSignal" class="signal" data-state="unknown">
+        <span class="dot" aria-hidden="true"></span>
+        <div>
+          <strong id="dealTitle">Deal status</strong>
+          <p id="dealMeta">Not checked yet</p>
+        </div>
+      </div>
+      <div id="watchSignal" class="signal" data-state="off">
+        <span class="dot" aria-hidden="true"></span>
+        <div>
+          <strong id="watchTitle">Background check</strong>
+          <p id="watchMeta">Off</p>
+        </div>
+      </div>
+    </div>
+
+    <label>
+      Grams
+      <span class="gram-field">
+        <input id="gramCap" type="number" min="0.5" step="0.5" placeholder="5" inputmode="decimal" aria-label="Grams to buy" />
+        <span class="unit">g</span>
+      </span>
+    </label>
+    <div class="row">
+      <span>Keep checking</span>
+      <button id="arm" class="switch" type="button" role="switch" aria-checked="false" aria-label="Keep checking"><i></i></button>
+    </div>
+    <button id="buy" type="button">Buy now</button>
+    <p class="hint">Finds gold for your grams, applies the best available coupon, and opens payment. You enter the PIN yourself.</p>
+    <details class="api">
+      <summary>DealRadar API</summary>
+      <label>
+        API base URL
+        <input id="apiBaseUrl" type="url" placeholder="https://api.tapworthy.in" autocomplete="off" />
+      </label>
+      <label>
+        Extension token
+        <input id="extensionToken" type="password" placeholder="Optional · required in production" autocomplete="off" />
+      </label>
+      <button id="saveApi" type="button">Save API settings</button>
+    </details>
+    <p id="status"></p>
+    <p id="detail"></p>
+    <script src="popup.js"></script>
+  </body>
+</html>

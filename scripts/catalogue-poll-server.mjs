@@ -137,6 +137,120 @@ function readBody(request) {
   });
 }
 
+const urlPattern = /https?:\/\/[^\s"'<>]+/g;
+
+function collectUrls(value, found = []) {
+  if (typeof value === 'string') {
+    const variants = [value];
+    try {
+      const decoded = decodeURIComponent(value);
+      if (decoded !== value) variants.push(decoded);
+    } catch {
+      // not URI encoded
+    }
+    for (const variant of variants) {
+      for (const candidate of variant.match(urlPattern) ?? []) {
+        try {
+          found.push(new URL(candidate.replace(/[),.;]+$/, '')).toString());
+        } catch {
+          // ignore malformed
+        }
+      }
+    }
+  } else if (Array.isArray(value)) {
+    for (const item of value) collectUrls(item, found);
+  } else if (value && typeof value === 'object') {
+    for (const item of Object.values(value)) collectUrls(item, found);
+  }
+  return found;
+}
+
+function parseExtraPeResponse(payload, originalUrl) {
+  if (payload && typeof payload === 'object' && typeof payload.errorMessage === 'string' && payload.errorMessage) {
+    throw new Error(`ExtraPe: ${payload.errorMessage}`);
+  }
+  const original = new URL(originalUrl).toString();
+  const urls = [...new Set(collectUrls(payload))];
+  const converted = urls.find((candidate) => {
+    const host = new URL(candidate).hostname.toLowerCase();
+    return candidate !== original && (host.includes('extrape') || host.includes('bit.ly') || host.includes('fkrt.co'));
+  }) ?? urls.find((candidate) => candidate !== original);
+  if (!converted) {
+    throw new Error('ExtraPe did not return a converted link');
+  }
+  return converted;
+}
+
+function looksLikeExtraPe(url, productUrl) {
+  if (url === productUrl) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host.includes('extrape') || host.includes('bit.ly') || host.includes('fkrt.co');
+  } catch {
+    return false;
+  }
+}
+
+async function convertWithExtraPe(originalUrl) {
+  const input = new URL(originalUrl);
+  if (!['http:', 'https:'].includes(input.protocol)) {
+    throw new Error('Only HTTP product links can be converted');
+  }
+  const accessToken = String(process.env.EXTRAPE_ACCESS_TOKEN || '').trim();
+  if (!accessToken) {
+    throw new Error('ExtraPe is not configured on the catalogue server');
+  }
+  const remember = String(process.env.EXTRAPE_REMEMBER_ME_TOKEN || '').trim();
+  const convertUrl = String(process.env.EXTRAPE_CONVERT_URL || 'https://www.extrape.com/handler/convertText').trim();
+  const cookie = String(process.env.EXTRAPE_COOKIE || '').trim() || [
+    `accessToken=${accessToken}`,
+    remember ? `rm=${remember}` : '',
+  ].filter(Boolean).join('; ');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const response = await fetch(convertUrl, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json, text/plain, */*',
+        'content-type': 'application/json',
+        accesstoken: accessToken,
+        ...(remember ? { remembermetoken: remember } : {}),
+        ...(cookie ? { cookie } : {}),
+        origin: 'https://www.extrape.com',
+        referer: 'https://www.extrape.com/link-converter',
+      },
+      body: JSON.stringify({
+        inputText: encodeURIComponent(input.toString()),
+        bitlyConvert: false,
+        advanceMode: false,
+      }),
+      signal: controller.signal,
+    });
+    if (response.status === 401 || response.status === 403) {
+      throw new Error('ExtraPe authentication expired');
+    }
+    if (!response.ok) {
+      throw new Error(`ExtraPe conversion failed (${response.status})`);
+    }
+    const text = await response.text();
+    let payload = text;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      // plain text
+    }
+    return parseExtraPeResponse(payload, input.toString());
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('ExtraPe conversion timed out');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const server = http.createServer(async (request, response) => {
   const url = new URL(request.url || '/', 'http://127.0.0.1');
   if (request.method === 'OPTIONS') {
@@ -145,6 +259,83 @@ const server = http.createServer(async (request, response) => {
   }
   if (request.method === 'GET' && url.pathname === '/health') {
     send(response, 200, { ok: true });
+    return;
+  }
+  if (request.method === 'GET' && (url.pathname === '/blinkdeal-status' || url.pathname === '/api/extension/blinkdeal-status')) {
+    if (!allowed(request)) {
+      send(response, 401, { error: 'Unauthorized' });
+      return;
+    }
+    try {
+      const result = await pool.query(
+        `SELECT value, updated_at
+         FROM app_settings
+         WHERE key = 'blinkdeal_status'
+         LIMIT 1`,
+      );
+      const raw = result.rows[0]?.value;
+      let parsed = {};
+      try {
+        parsed = raw ? JSON.parse(raw) : {};
+      } catch {
+        parsed = raw === 'active' || raw === 'inactive' ? { status: raw } : {};
+      }
+      const status = parsed.status === 'active' ? 'active' : 'inactive';
+      const couponCodes = Array.isArray(parsed.coupon_codes)
+        ? parsed.coupon_codes.filter((code) => typeof code === 'string').map((code) => code.trim().toUpperCase())
+        : [];
+      send(response, 200, {
+        status,
+        coupon_codes: status === 'active' ? couponCodes : [],
+        last_active: typeof parsed.last_active === 'string' ? parsed.last_active : null,
+        last_ended_at: typeof parsed.last_ended_at === 'string' ? parsed.last_ended_at : null,
+        signature: typeof parsed.signature === 'string' ? parsed.signature : null,
+        updated_at: result.rows[0]?.updated_at ? new Date(result.rows[0].updated_at).toISOString() : null,
+      });
+    } catch {
+      send(response, 500, { error: 'Could not read blinkdeal_status' });
+    }
+    return;
+  }
+  if (
+    request.method === 'POST'
+    && (url.pathname === '/myntra-blink' || url.pathname === '/api/extension/myntra-blink')
+  ) {
+    if (!allowed(request)) {
+      send(response, 401, { error: 'Unauthorized' });
+      return;
+    }
+    try {
+      const text = await readBody(request);
+      const body = text ? JSON.parse(text) : {};
+      const productId = Number(body.productId);
+      if (!Number.isInteger(productId) || productId <= 0) {
+        send(response, 400, { error: 'productId required' });
+        return;
+      }
+      const productUrl = `https://www.myntra.com/${productId}`;
+      let buyUrl = productUrl;
+      let affiliateProvider = null;
+      let affiliateError = null;
+      try {
+        const converted = await convertWithExtraPe(productUrl);
+        buyUrl = converted;
+        affiliateProvider = looksLikeExtraPe(converted, productUrl) ? 'extrape' : null;
+        if (!affiliateProvider) affiliateError = 'converted_url_not_recognized_as_extrape';
+      } catch (error) {
+        buyUrl = productUrl;
+        affiliateError = error instanceof Error ? error.message : 'extrape_convert_failed';
+      }
+      send(response, 200, {
+        ok: true,
+        buyUrl,
+        productUrl,
+        affiliateProvider,
+        affiliateError,
+      });
+    } catch {
+      send(response, 500, { error: 'Could not convert Myntra link' });
+    }
     return;
   }
   if (url.pathname !== '/catalogue') {
