@@ -30,7 +30,14 @@ export function parseExtraPeResponse(payload: unknown, originalUrl: string): str
   const urls = [...new Set(collectUrls(payload))];
   const converted = urls.find(candidate => {
     const parsed = new URL(candidate);
-    return candidate !== original.toString() && (parsed.hostname.includes('extrape') || parsed.hostname.includes('bit.ly') || parsed.hostname.includes('fkrt.co'));
+    const host = parsed.hostname.toLowerCase();
+    return candidate !== original.toString() && (
+      host.includes('extrape')
+      || host.includes('bit.ly')
+      || host.includes('fkrt.co')
+      || host === 'myntr.in'
+      || host.endsWith('.myntr.in')
+    );
   }) ?? urls.find(candidate => candidate !== original.toString());
   if (!converted) throw new Error('ExtraPe did not return a converted link. The session may have expired or the store may be unsupported.');
   return converted;

@@ -16,7 +16,11 @@ function looksLikeExtraPeAffiliate(url: string, productUrl: string): boolean {
   if (url === productUrl) return false;
   try {
     const host = new URL(url).hostname.toLowerCase();
-    return host.includes('extrape') || host.includes('bit.ly') || host.includes('fkrt.co');
+    return host.includes('extrape')
+      || host.includes('bit.ly')
+      || host.includes('fkrt.co')
+      || host === 'myntr.in'
+      || host.endsWith('.myntr.in');
   } catch {
     return false;
   }
