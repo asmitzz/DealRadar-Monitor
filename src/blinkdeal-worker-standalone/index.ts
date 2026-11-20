@@ -7,16 +7,15 @@ import {
   type BlinkDealSnapshot,
 } from '@/lib/blinkdeal';
 import {
-  buildBlinkDealExpiredMessage,
+  buildBlinkDealEndedTelegramMessage,
   prepareBlinkDealNotification,
+  prepareBlinkDealTelegramLiveMessage,
 } from '@/lib/blinkdeal-notification';
+import { getTelegramConfig, sendTelegramMessage } from '@/lib/telegram';
 
-type PendingNtfyAlert = { message: string; title: string; tags: string };
+type PendingTelegramAlert = { message: string };
 
 const BLINKDEAL_CODES = ['BLINKDEAL6', 'BLINKDEAL8', 'BLINKDEAL60'] as const;
-const NTFY_TOPIC = process.env.NTFY_TOPIC?.trim() || 'blinkdeal_alerts_7678';
-const NTFY_URL = `https://ntfy.sh/${encodeURIComponent(NTFY_TOPIC)}`;
-const NTFY_TIMEOUT_MS = 5000;
 
 const log = (event: string, fields: Record<string, unknown> = {}) =>
   console.log(JSON.stringify({ level: 'info', event, at: new Date().toISOString(), ...fields }));
@@ -32,25 +31,6 @@ function summarizeJsonShape(value: unknown): Record<string, unknown> {
     };
   }
   return { type: value === null ? 'null' : typeof value };
-}
-
-async function sendNtfyNotification(message: string, options: { title?: string; tags?: string } = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), NTFY_TIMEOUT_MS);
-  try {
-    const response = await fetch(NTFY_URL, {
-      method: 'POST', signal: controller.signal,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        Title: options.title ?? 'Myntra BlinkDeal is LIVE!',
-        Priority: 'urgent',
-        Tags: options.tags ?? 'rotating_light,moneybag',
-      },
-      body: message,
-    });
-    const responseBody = await response.text();
-    if (!response.ok) throw new Error(`ntfy returned HTTP ${response.status}: ${responseBody.slice(0, 300)}`);
-  } finally { clearTimeout(timer); }
 }
 
 async function fetchPublicPage(url: string, timeoutMs: number) {
@@ -90,12 +70,13 @@ async function main() {
   const env = getEnv();
   log('blinkdeal_standalone_worker_started', {
     source: env.BLINKDEAL_SOURCE_URL, cartApiEnabled: env.BLINKDEAL_CART_API_ENABLED,
-    requestedCodes: BLINKDEAL_CODES, notificationProvider: 'ntfy', notificationTopic: NTFY_TOPIC,
+    requestedCodes: BLINKDEAL_CODES, notificationProvider: 'telegram',
+    telegramConfigured: Boolean(getTelegramConfig()),
     stateStore: 'memory', database: false,
   });
 
   let failures = 0;
-  let pendingNtfyAlerts: PendingNtfyAlert[] = [];
+  let pendingTelegramAlerts: PendingTelegramAlert[] = [];
   let previous: {
     status: 'inactive' | 'active';
     signature: string | null;
@@ -130,21 +111,16 @@ async function main() {
       const detectedCodes = snapshot.couponCodes.map(code => code.toUpperCase());
       if (transition === 'expired') {
         const liveMs = previous.activatedAt != null ? Math.max(0, Date.now() - previous.activatedAt) : null;
-        pendingNtfyAlerts.push({
-          message: buildBlinkDealExpiredMessage(previous.couponCodes, liveMs),
-          title: 'Myntra gold coupon ended',
-          tags: 'red_circle',
-        });
+        pendingTelegramAlerts.push({ message: buildBlinkDealEndedTelegramMessage(liveMs) });
         log('blinkdeal_expired', { codes: previous.couponCodes, liveDurationMs: liveMs });
       } else if ((transition === 'activated' || transition === 'changed') && detectedCodes.length) {
         const notification = await prepareBlinkDealNotification(detectedCodes, snapshot.products);
-        pendingNtfyAlerts.push({
-          message: notification.message,
-          title: transition === 'activated'
-            ? 'Myntra gold coupon is LIVE!'
-            : 'Myntra gold Current best',
-          tags: 'rotating_light,moneybag',
-        });
+        const message = await prepareBlinkDealTelegramLiveMessage(
+          detectedCodes,
+          snapshot.products,
+          { spotRatePerGram: notification.spotRatePerGram },
+        );
+        pendingTelegramAlerts.push({ message });
         log('blinkdeal_activation_detected', {
           codes: detectedCodes,
           transition,
@@ -167,19 +143,30 @@ async function main() {
       failures = 0;
       interval = snapshot.active ? env.BLINKDEAL_ACTIVE_POLL_INTERVAL_MS : env.BLINKDEAL_POLL_INTERVAL_MS;
       let notificationStatus = 'not_triggered';
-      if (pendingNtfyAlerts.length) {
+      if (pendingTelegramAlerts.length) {
         notificationStatus = 'pending';
-        try {
-          while (pendingNtfyAlerts.length) {
-            const alert = pendingNtfyAlerts[0];
-            await sendNtfyNotification(alert.message, { title: alert.title, tags: alert.tags });
-            pendingNtfyAlerts.shift();
+        if (!getTelegramConfig()) {
+          notificationStatus = 'skipped';
+          log('blinkdeal_telegram_skipped', { reason: 'telegram_not_configured' });
+        } else {
+          try {
+            while (pendingTelegramAlerts.length) {
+              const alert = pendingTelegramAlerts[0];
+              await sendTelegramMessage({
+                text: alert.message,
+                parseMode: 'HTML',
+                disableWebPagePreview: false,
+              });
+              pendingTelegramAlerts.shift();
+            }
+            notificationStatus = 'sent';
+            log('blinkdeal_telegram_sent', {});
+          } catch (notificationError) {
+            notificationStatus = 'retry_pending';
+            log('blinkdeal_telegram_failed', {
+              error: notificationError instanceof Error ? notificationError.message : String(notificationError),
+            });
           }
-          notificationStatus = 'sent';
-          log('ntfy_notification_sent', { topic: NTFY_TOPIC });
-        } catch (notificationError) {
-          notificationStatus = 'retry_pending';
-          log('ntfy_notification_failed', { topic: NTFY_TOPIC, error: notificationError instanceof Error ? notificationError.message : String(notificationError) });
         }
       }
       log('blinkdeal_check_succeeded', {

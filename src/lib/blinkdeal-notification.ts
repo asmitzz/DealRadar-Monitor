@@ -199,6 +199,22 @@ export function buildBlinkDealExpiredMessage(
   return `🔴 ${label} has ended now.\nIt was live for about ${formatLiveDuration(liveDurationMs)}.`;
 }
 
+/** Channel copy when Blinkdeal leaves active. */
+export function buildBlinkDealEndedTelegramMessage(liveDurationMs: number | null): string {
+  if (liveDurationMs == null || liveDurationMs < 0) {
+    return 'Blinkdeal ended';
+  }
+  const mins = Math.max(1, Math.round(liveDurationMs / 60_000));
+  return `Blinkdeal ended in ${mins} min${mins === 1 ? '' : 's'}`;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export function buildBlinkDealNotificationMessage(
   codes: string[],
   products: BlinkDealProduct[],
@@ -240,6 +256,67 @@ export function buildBlinkDealNotificationMessage(
   });
 
   return lines.join('\n');
+}
+
+/** Telegram HTML: live banner + top 5 cheapest by ₹/g. */
+export function buildBlinkDealTelegramLiveMessage(
+  codes: string[],
+  products: BlinkDealProduct[],
+  deals: BlinkDealNotificationDeal[],
+  options: {
+    spotRate?: GoodreturnsGoldRate;
+    skuCount?: number;
+  } = {},
+): string {
+  const spot = options.spotRate ?? { ratePerGram: null, sourceOk: false, error: 'unavailable' };
+  const code = codes[0] ?? 'BLINKDEAL';
+  const percent = medianCouponPercent(code, products);
+  const codeLabel = percent != null ? `${code} (${percent}% off)` : code;
+
+  const lines = [
+    '<b>Blinkdeal is live with the top 5 cheapest (by ₹/g)</b>',
+    escapeHtml(buildBlinkDealRateLine(spot)),
+    escapeHtml(codeLabel),
+    '',
+  ];
+
+  if (!deals.length) {
+    lines.push('No in-stock 24K picks with complete weight/price yet — open Myntra gold coin.');
+    lines.push('https://www.myntra.com/gold-coin');
+    return lines.join('\n');
+  }
+
+  deals.forEach(({ product, link }, index) => {
+    const weight = product.weightGrams as number;
+    const perGram = Math.round(product.effectivePricePerFineGram as number);
+    lines.push(
+      `<b>${index + 1}.</b> ${escapeHtml(truncateName(productDisplayName(product)))}`,
+      escapeHtml(`${compactRupees(product.couponPrice)} for ${weight} g = ${compactRupees(perGram)}/g · ${stockLabel(product)}`),
+      link,
+    );
+  });
+
+  return lines.join('\n');
+}
+
+export async function prepareBlinkDealTelegramLiveMessage(
+  codes: string[],
+  products: BlinkDealProduct[],
+  options: {
+    spotRatePerGram?: number | null;
+    fetchSpotRate?: () => Promise<GoodreturnsGoldRate>;
+  } = {},
+): Promise<string> {
+  const prepared = await prepareBlinkDealNotification(codes, products, options);
+  const spot = {
+    ratePerGram: prepared.spotRatePerGram,
+    sourceOk: prepared.spotRatePerGram != null,
+    error: prepared.spotRatePerGram == null ? 'unavailable' : null,
+  };
+  return buildBlinkDealTelegramLiveMessage(codes, products, prepared.deals, {
+    spotRate: spot,
+    skuCount: prepared.skuCount,
+  });
 }
 
 /** @deprecated kept so older call sites still compile; prefer the combined message. */

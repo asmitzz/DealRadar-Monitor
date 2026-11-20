@@ -118,3 +118,8 @@ test('expired message includes live duration on a second line', () => {
     '🔴 BLINKDEAL60 has ended now.\nIt was live for about 3m 53s.',
   );
 });
+
+test('telegram ended message uses minute round', async () => {
+  const { buildBlinkDealEndedTelegramMessage } = await import('../src/lib/blinkdeal-notification');
+  assert.equal(buildBlinkDealEndedTelegramMessage(233_000), 'Blinkdeal ended in 4 mins');
+});

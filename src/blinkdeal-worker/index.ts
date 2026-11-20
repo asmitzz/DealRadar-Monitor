@@ -14,22 +14,17 @@ import {
   recordBlinkDealSuccess,
   tryBlinkDealLock,
 } from '@/lib/blinkdeal-repository';
+import { prepareBlinkDealNotification } from '@/lib/blinkdeal-notification';
 import {
-  buildBlinkDealExpiredMessage,
-  prepareBlinkDealNotification,
-} from '@/lib/blinkdeal-notification';
-
-type PendingNtfyAlert = { message: string; title: string; tags: string };
+  getBlinkDealAppStatus,
+  nextBlinkDealAppStatus,
+  setBlinkDealAppStatus,
+} from '@/lib/blinkdeal-status';
+import { dispatchBlinkDealStatusTelegram } from '@/lib/blinkdeal-telegram';
+import { getTelegramConfig, sendTelegramMessage } from '@/lib/telegram';
 
 const BLINKDEAL_CODES = ['BLINKDEAL6', 'BLINKDEAL8', 'BLINKDEAL60'] as const;
 
-
-const NTFY_TOPIC =
-  process.env.NTFY_TOPIC?.trim() || 'blinkdeal_alerts_7678';
-
-const NTFY_URL = `https://ntfy.sh/${encodeURIComponent(NTFY_TOPIC)}`;
-
-const NTFY_TIMEOUT_MS = 5000;
 const MAX_CONSECUTIVE_FAILURES = 5;
 
 const log = (
@@ -103,43 +98,6 @@ function summarizeJsonShape(value: unknown): Record<string, unknown> {
   return {
     type: value === null ? 'null' : typeof value,
   };
-}
-
-// Send a push notification to ntfy.
-async function sendNtfyNotification(
-  message: string,
-  options: { title?: string; tags?: string } = {},
-): Promise<void> {
-  const controller = new AbortController();
-
-  const timer = setTimeout(
-    () => controller.abort(),
-    NTFY_TIMEOUT_MS,
-  );
-
-  try {
-    const response = await fetch(NTFY_URL, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        Title: options.title ?? 'Myntra BlinkDeal is LIVE!',
-        Priority: 'urgent',
-        Tags: options.tags ?? 'rotating_light,moneybag',
-      },
-      body: message,
-    });
-
-    const responseBody = await response.text();
-
-    if (!response.ok) {
-      throw new Error(
-        `ntfy returned HTTP ${response.status}: ${responseBody.slice(0, 300)}`,
-      );
-    }
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function buildFailureMessage(
@@ -315,14 +273,12 @@ async function main() {
     source: env.BLINKDEAL_SOURCE_URL,
     cartApiEnabled: env.BLINKDEAL_CART_API_ENABLED,
     requestedCodes: BLINKDEAL_CODES,
-    notificationProvider: 'ntfy',
-    notificationTopic: NTFY_TOPIC,
+    notificationProvider: 'telegram',
+    telegramConfigured: Boolean(getTelegramConfig()),
   });
 
   let failures = 0;
-
-  // Keep a pending activation alert until ntfy successfully accepts it.
-  let pendingNtfyAlerts: PendingNtfyAlert[] = [];
+  let storedStatus = await getBlinkDealAppStatus();
 
   while (!stopRequested) {
     const started = Date.now();
@@ -408,19 +364,10 @@ async function main() {
       // 7. Any ≥2% gold coupon code from catalogue/cart (not only BLINKDEAL*).
       const detectedCodes = snapshot.couponCodes.map((code) => code.toUpperCase());
 
-      // 8. Live ping on activate, Current best on activate/change, ended on expire.
       if (transition === 'expired') {
         const liveMs = previous.lastActivationAt
           ? Math.max(0, Date.now() - new Date(previous.lastActivationAt).getTime())
           : null;
-        pendingNtfyAlerts.push({
-          message: buildBlinkDealExpiredMessage(
-            previous.couponCodes.map((code) => code.toUpperCase()),
-            liveMs,
-          ),
-          title: 'Myntra gold coupon ended',
-          tags: 'red_circle',
-        });
         log('blinkdeal_expired', {
           codes: previous.couponCodes,
           liveDurationMs: liveMs,
@@ -430,14 +377,6 @@ async function main() {
           detectedCodes,
           snapshot.products,
         );
-        pendingNtfyAlerts.push({
-          message: notification.message,
-          title: transition === 'activated'
-            ? 'Myntra gold coupon is LIVE!'
-            : 'Myntra gold Current best',
-          tags: 'rotating_light,moneybag',
-        });
-
         log('blinkdeal_activation_detected', {
           codes: detectedCodes,
           transition,
@@ -448,38 +387,34 @@ async function main() {
         });
       }
 
-      // 9. Deliver pending notifications.
-      // Notification errors must never stop the monitoring worker.
+      // 8. Mirror cart worker: write app_settings.blinkdeal_status for the extension,
+      // then Telegram only on status transitions (avoids a second parallel notify path).
+      const priorStatus = storedStatus;
+      const nextStatus = nextBlinkDealAppStatus(storedStatus, {
+        active: snapshot.active,
+        couponCodes: detectedCodes,
+        signature: snapshot.signature,
+        at: new Date(),
+      });
+      await setBlinkDealAppStatus(nextStatus);
+      storedStatus = nextStatus;
+
       let notificationStatus = 'not_triggered';
-
-      if (pendingNtfyAlerts.length) {
-        notificationStatus = 'pending';
-
-        try {
-          while (pendingNtfyAlerts.length) {
-            const alert = pendingNtfyAlerts[0];
-            await sendNtfyNotification(alert.message, {
-              title: alert.title,
-              tags: alert.tags,
-            });
-            pendingNtfyAlerts.shift();
-          }
-          notificationStatus = 'sent';
-
-          log('ntfy_notification_sent', {
-            topic: NTFY_TOPIC,
-          });
-        } catch (notificationError) {
-          notificationStatus = 'retry_pending';
-
-          log('ntfy_notification_failed', {
-            topic: NTFY_TOPIC,
-            error:
-              notificationError instanceof Error
-                ? notificationError.message
-                : String(notificationError),
-          });
-        }
+      const telegram = await dispatchBlinkDealStatusTelegram({
+        previous: priorStatus,
+        next: nextStatus,
+        products: snapshot.products,
+      });
+      if (telegram.events.length) {
+        if (telegram.sent > 0) notificationStatus = 'sent';
+        else if (telegram.skipped.length) notificationStatus = 'skipped';
+        else if (telegram.errors.length) notificationStatus = 'failed';
+        log('blinkdeal_status_telegram', {
+          events: telegram.events.map((event) => event.type),
+          sent: telegram.sent,
+          skipped: telegram.skipped,
+          errors: telegram.errors,
+        });
       }
 
       // 10. Detailed structured logging
@@ -559,21 +494,15 @@ async function main() {
       });
 
       try {
-        await sendNtfyNotification(
-          buildFailureMessage(stage, error.message, failures),
-          {
-            title: `BlinkDeal monitor failed (${failures}/${MAX_CONSECUTIVE_FAILURES})`,
-            tags: 'warning,rotating_light',
-          },
-        );
-
-        log('blinkdeal_failure_notification_sent', {
-          topic: NTFY_TOPIC,
-          failures,
-        });
+        if (getTelegramConfig()) {
+          await sendTelegramMessage({
+            text: buildFailureMessage(stage, error.message, failures),
+            parseMode: 'HTML',
+          });
+          log('blinkdeal_failure_notification_sent', { failures });
+        }
       } catch (notificationError) {
         log('blinkdeal_failure_notification_failed', {
-          topic: NTFY_TOPIC,
           failures,
           error:
             notificationError instanceof Error
