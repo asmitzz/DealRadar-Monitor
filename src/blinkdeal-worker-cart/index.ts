@@ -6,6 +6,13 @@ import {
   type BlinkDealSnapshot,
 } from '@/lib/blinkdeal';
 import { buildBlinkDealExpiredMessage } from '@/lib/blinkdeal-notification';
+import {
+  BLINKDEAL_STATUS_SETTING_KEY,
+  getBlinkDealAppStatus,
+  nextBlinkDealAppStatus,
+  setBlinkDealAppStatus,
+  type BlinkDealAppStatus,
+} from '@/lib/blinkdeal-status';
 
 type PendingNtfyAlert = { message: string; title: string; tags: string };
 
@@ -13,7 +20,7 @@ const BLINKDEAL_CODES = ['BLINKDEAL6', 'BLINKDEAL8', 'BLINKDEAL60'] as const;
 const NTFY_TOPIC = process.env.NTFY_TOPIC?.trim() || 'blinkdeal_alerts_7678';
 const NTFY_URL = `https://ntfy.sh/${encodeURIComponent(NTFY_TOPIC)}`;
 const NTFY_TIMEOUT_MS = 5000;
-const POLL_MS = Math.max(1000, Number(process.env.BLINKDEAL_CART_POLL_INTERVAL_MS) || 1000);
+const POLL_MS = Math.max(1000, Number(process.env.BLINKDEAL_CART_POLL_INTERVAL_MS) || 10_000);
 const ERROR_POLL_MS = Math.max(POLL_MS, Number(process.env.BLINKDEAL_CART_ERROR_POLL_INTERVAL_MS) || 5000);
 const MAX_BACKOFF_MS = Math.max(ERROR_POLL_MS, Number(process.env.BLINKDEAL_CART_MAX_BACKOFF_MS) || 60_000);
 
@@ -145,6 +152,15 @@ function liveMessage(codes: string[]) {
   ].join('\n');
 }
 
+function memoryFromAppStatus(stored: BlinkDealAppStatus) {
+  return {
+    status: stored.status,
+    signature: stored.signature,
+    couponCodes: stored.coupon_codes,
+    activatedAt: stored.last_active ? Date.parse(stored.last_active) || null : null,
+  };
+}
+
 async function main() {
   const env = getEnv();
   const cookie = env.BLINKDEAL_CART_COOKIE?.trim() || '';
@@ -152,26 +168,26 @@ async function main() {
     throw new Error('BLINKDEAL_CART_COOKIE is required for the cart-only Blinkdeal worker.');
   }
 
+  let storedStatus = await getBlinkDealAppStatus();
+  let previous = memoryFromAppStatus(storedStatus);
+
   log('blinkdeal_cart_worker_started', {
     cartApiUrl: env.BLINKDEAL_CART_API_URL,
     requestedCodes: BLINKDEAL_CODES,
     notificationProvider: 'ntfy',
     notificationTopic: NTFY_TOPIC,
-    stateStore: 'memory',
-    database: false,
+    stateStore: 'app_settings',
+    settingsKey: BLINKDEAL_STATUS_SETTING_KEY,
+    database: true,
     publicPage: false,
     cookieConfigured: true,
     pollIntervalMs: POLL_MS,
+    hydratedStatus: previous.status,
+    hydratedLastActive: storedStatus.last_active,
   });
 
   let failures = 0;
   let pendingNtfyAlerts: PendingNtfyAlert[] = [];
-  let previous: {
-    status: 'inactive' | 'active';
-    signature: string | null;
-    couponCodes: string[];
-    activatedAt: number | null;
-  } = { status: 'inactive', signature: null, couponCodes: [], activatedAt: null };
 
   while (true) {
     const started = Date.now();
@@ -185,9 +201,10 @@ async function main() {
       const snapshot = cartResult.snapshot;
       const transition = detectBlinkDealTransition(previous, snapshot);
       const detectedCodes = snapshot.couponCodes.map((code) => code.toUpperCase());
+      const checkedAt = new Date();
 
       if (transition === 'expired') {
-        const liveMs = previous.activatedAt != null ? Math.max(0, Date.now() - previous.activatedAt) : null;
+        const liveMs = previous.activatedAt != null ? Math.max(0, checkedAt.getTime() - previous.activatedAt) : null;
         pendingNtfyAlerts.push({
           message: buildBlinkDealExpiredMessage(previous.couponCodes, liveMs),
           title: 'Myntra gold coupon ended',
@@ -209,16 +226,15 @@ async function main() {
         });
       }
 
-      previous = {
-        status: snapshot.active ? 'active' : 'inactive',
-        signature: snapshot.signature,
+      const nextStatus = nextBlinkDealAppStatus(storedStatus, {
+        active: snapshot.active,
         couponCodes: detectedCodes,
-        activatedAt: transition === 'activated'
-          ? Date.now()
-          : snapshot.active
-            ? previous.activatedAt
-            : null,
-      };
+        signature: snapshot.signature,
+        at: checkedAt,
+      });
+      await setBlinkDealAppStatus(nextStatus);
+      storedStatus = nextStatus;
+      previous = memoryFromAppStatus(storedStatus);
       failures = 0;
       interval = POLL_MS;
 
@@ -256,6 +272,9 @@ async function main() {
         active: snapshot.active,
         detectedCodes,
         transition,
+        appStatus: storedStatus.status,
+        lastActive: storedStatus.last_active,
+        lastEndedAt: storedStatus.last_ended_at,
         notificationStatus,
         durationMs: Date.now() - started,
         nextCheckMs: interval,
