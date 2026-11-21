@@ -42,11 +42,11 @@ import {
 } from '../src/lib/manual-supercoin-watches';
 import { query } from '../src/lib/db';
 
-/** Parallel PDP fetches per catalogue pass. Default 8; raise carefully (Flipkart 429 risk). */
+/** Parallel PDP fetches per catalogue pass. Default 16; raise carefully (Flipkart 429 risk). */
 function probeConcurrency(env: NodeJS.ProcessEnv = process.env) {
-  const raw = Number(env.AVAILABILITY_PROBE_CONCURRENCY || '8');
-  if (!Number.isFinite(raw)) return 8;
-  return Math.max(1, Math.min(32, Math.trunc(raw)));
+  const raw = Number(env.AVAILABILITY_PROBE_CONCURRENCY || '16');
+  if (!Number.isFinite(raw)) return 16;
+  return Math.max(1, Math.min(64, Math.trunc(raw)));
 }
 const CONCURRENCY = probeConcurrency();
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -55,7 +55,7 @@ const PAGE_FETCH_URL = 'https://www.flipkart.com/api/4/page/fetch';
 const reportPath = path.join(process.cwd(), AVAILABILITY_PROBE_FILE);
 const pidPath = path.join(process.cwd(), AVAILABILITY_PROBE_PID);
 
-/** In-memory 3-pass streaks for notify_debounce watches (lost on restart — OK). */
+/** In-memory N-pass streaks for notify_debounce watches (lost on restart — OK). Default N=2. */
 const notifyDebounceStreaks = new Map<string, ManualSupercoinNotifyDebounceStreak>();
 
 function pageUriFromProductUrl(url: string): string | null {
