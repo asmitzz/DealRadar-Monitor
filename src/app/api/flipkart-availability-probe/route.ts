@@ -4,24 +4,63 @@ import { NextResponse } from 'next/server';
 import { errorResponse, requireWriteAccess } from '@/lib/api';
 import {
   AVAILABILITY_PROBE_FILE,
-  emptyAvailabilityProbeReport,
+  AVAILABILITY_PROBE_WORKERS,
+  availabilityProbePaths,
+  resolveAvailabilityProbeReports,
   type AvailabilityProbeReport,
+  type AvailabilityProbeWorkerId,
 } from '@/lib/manual-supercoin-availability-probe';
 import { decorateAvailabilityProbeRows } from '@/lib/availability-probe-catalog';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const reportPath = path.join(process.cwd(), AVAILABILITY_PROBE_FILE);
-async function readReport(): Promise<AvailabilityProbeReport> {
+const root = process.cwd();
+
+async function readJsonReport(filePath: string): Promise<AvailabilityProbeReport | null> {
   try {
-    const raw = await readFile(reportPath, 'utf8');
-    const parsed = JSON.parse(raw) as AvailabilityProbeReport;
-    if (!parsed || !Array.isArray(parsed.rows)) return emptyAvailabilityProbeReport();
+    const parsed = JSON.parse(await readFile(filePath, 'utf8')) as AvailabilityProbeReport;
+    if (!parsed || !Array.isArray(parsed.rows)) return null;
     return parsed;
   } catch {
-    return emptyAvailabilityProbeReport();
+    return null;
   }
+}
+
+async function pidIsAlive(pidFile: string): Promise<boolean> {
+  try {
+    const pid = Number((await readFile(pidFile, 'utf8')).trim());
+    if (!(pid > 0)) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Mark hard-killed local shards stopped even before updatedAt heartbeat exists. */
+async function withLocalPidFreshness(
+  report: AvailabilityProbeReport,
+  worker: AvailabilityProbeWorkerId,
+): Promise<AvailabilityProbeReport> {
+  if (report.status !== 'running') return report;
+  const alive = await pidIsAlive(path.join(root, availabilityProbePaths(worker).pidFile));
+  if (alive) return report;
+  return { ...report, status: 'stopped', current: null };
+}
+
+/** Prefer both shard files; a lone leftover shard must not mask legacy. */
+async function readReport(): Promise<AvailabilityProbeReport> {
+  const shards: AvailabilityProbeReport[] = [];
+  for (const worker of AVAILABILITY_PROBE_WORKERS) {
+    const filePath = path.join(root, availabilityProbePaths(worker).reportFile);
+    const parsed = await readJsonReport(filePath);
+    if (!parsed) continue;
+    const tagged = { ...parsed, worker: parsed.worker ?? worker };
+    shards.push(await withLocalPidFreshness(tagged, worker));
+  }
+  const legacy = await readJsonReport(path.join(root, AVAILABILITY_PROBE_FILE));
+  return resolveAvailabilityProbeReports({ shards, legacy });
 }
 
 export async function GET() {

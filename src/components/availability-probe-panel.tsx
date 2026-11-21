@@ -2,7 +2,54 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, BellOff, CheckCircle2, Send, Timer, XCircle } from 'lucide-react';
-import type { AvailabilityProbeReport, AvailabilityProbeRow } from '@/lib/manual-supercoin-availability-probe';
+import type {
+  AvailabilityProbeReport,
+  AvailabilityProbeRow,
+  AvailabilityProbeWorkerProgress,
+} from '@/lib/manual-supercoin-availability-probe';
+
+function workerLabel(worker: AvailabilityProbeWorkerProgress['worker']) {
+  if (worker === 'worker-1') return 'Worker 1';
+  if (worker === 'worker-2') return 'Worker 2';
+  return 'Probe';
+}
+
+function progressStatusLabel(
+  status: AvailabilityProbeWorkerProgress['status'] | AvailabilityProbeReport['status'] | undefined,
+  pass: number,
+) {
+  if (status === 'running') return `Pass ${pass || 1}`;
+  if (status === 'stopped') return 'Stopped';
+  if (status === 'error') return 'Error';
+  if (status === 'done') return 'Done';
+  return 'Waiting';
+}
+
+function ProgressBlock({
+  label,
+  status,
+  pass,
+  done,
+  total,
+  current,
+}: {
+  label: string;
+  status: AvailabilityProbeWorkerProgress['status'] | AvailabilityProbeReport['status'] | undefined;
+  pass: number;
+  done: number;
+  total: number;
+  current: string | null | undefined;
+}) {
+  const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  return <div className="avail-progress">
+    <div>
+      <span>{label} · {progressStatusLabel(status, pass)}</span>
+      <b>{done}/{total}</b>
+    </div>
+    <div className="avail-bar"><i style={{ width: `${percent}%` }}/></div>
+    {current ? <small>{current}</small> : null}
+  </div>;
+}
 
 function flag(value: boolean) {
   return value
@@ -203,9 +250,10 @@ export default function AvailabilityProbePanel({
 
   const somewhere = counts.inStock;
   const running = report?.status === 'running';
-  const done = report?.done ?? 0;
-  const total = report?.total ?? 0;
-  const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  const shardProgress = report?.workers && report.workers.length > 1 ? report.workers : null;
+  const shardWarning = report?.warning?.startsWith('incomplete_shards:')
+    ? `Incomplete shards: ${report.warning.slice('incomplete_shards:'.length)} (catalogue may be partial or stale).`
+    : report?.warning || null;
 
   return <section className={`avail-probe avail-probe-${host.toLowerCase()}`}>
     <header>
@@ -213,13 +261,33 @@ export default function AvailabilityProbePanel({
         <b>Buy-box probe · {host}</b>
         <p>{blurb}</p>
       </div>
-      <div className="avail-progress">
-        <div><span>{running ? `Pass ${report?.pass ?? 1}` : (report?.status === 'stopped' ? 'Stopped' : 'Waiting')}</span><b>{done}/{total}</b></div>
-        <div className="avail-bar"><i style={{ width: `${percent}%` }}/></div>
-        {report?.current ? <small>{report.current}</small> : null}
-      </div>
+      {shardProgress ? (
+        <div className="avail-progress-stack">
+          {shardProgress.map(worker => (
+            <ProgressBlock
+              key={worker.worker}
+              label={workerLabel(worker.worker)}
+              status={worker.status}
+              pass={worker.pass}
+              done={worker.done}
+              total={worker.total}
+              current={worker.current}
+            />
+          ))}
+        </div>
+      ) : (
+        <ProgressBlock
+          label="Probe"
+          status={report?.status}
+          pass={report?.pass ?? 0}
+          done={report?.done ?? 0}
+          total={report?.total ?? 0}
+          current={report?.current}
+        />
+      )}
     </header>
     {error && <div className="gold-alert"><span>{error}</span></div>}
+    {shardWarning && <div className="gold-alert"><span>{shardWarning}</span></div>}
     <div className="fk-watch-summary">
       <div><small>Checked</small><strong>{report?.done ?? 0}</strong></div>
       <div><small>Banner</small><strong>{stableRows.filter(row => row.banner).length}</strong></div>
@@ -345,7 +413,7 @@ export function AvailabilityProbePage() {
       host="Mac"
       endpoint="/api/flipkart-availability-probe"
       pollMs={2000}
-      blurb="Local status only — does not start a Mac probe. Keep this off while the VM owns the loop."
+      blurb="Local status only — does not start a Mac probe. Shows worker-1 / worker-2 progress when both shard reports are present."
     />
   </div>;
 }

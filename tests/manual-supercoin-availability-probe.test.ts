@@ -2,8 +2,126 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   isAvailableSomewhere,
+  markStaleAvailabilityProbeReport,
+  mergeAvailabilityProbeReports,
   readAvailabilitySignals,
+  resolveAvailabilityProbeReports,
+  type AvailabilityProbeReport,
+  type AvailabilityProbeRow,
 } from '../src/lib/manual-supercoin-availability-probe';
+
+function row(productId: string): AvailabilityProbeRow {
+  return {
+    productId,
+    label: productId,
+    title: null,
+    productUrl: `https://example.com/${productId}`,
+    extrapeUrl: null,
+    earnlyUrl: null,
+    seller: null,
+    banner: false,
+    bannerText: null,
+    notify: false,
+    changeAddress: false,
+    addressControl: null,
+    availableSomewhere: false,
+    ms: 1,
+    error: null,
+  };
+}
+
+function shard(
+  worker: 'worker-1' | 'worker-2',
+  overrides: Partial<AvailabilityProbeReport> = {},
+): AvailabilityProbeReport {
+  return {
+    status: 'running',
+    startedAt: '2026-11-22T00:00:00.000Z',
+    finishedAt: null,
+    pass: 10,
+    done: 20,
+    total: 55,
+    current: null,
+    error: null,
+    rows: [row(worker === 'worker-1' ? 'A' : 'B')],
+    worker,
+    updatedAt: '2026-11-22T00:01:00.000Z',
+    ...overrides,
+  };
+}
+
+test('mergeAvailabilityProbeReports exposes per-worker progress', () => {
+  const w1 = shard('worker-1', { pass: 10, done: 20, total: 55, current: 'SKU A' });
+  const w2 = shard('worker-2', { pass: 9, done: 5, total: 54, current: 'SKU B' });
+  const merged = mergeAvailabilityProbeReports([w1, w2]);
+  assert.equal(merged.pass, 9);
+  assert.equal(merged.done, 25);
+  assert.equal(merged.total, 109);
+  assert.equal(merged.workers?.length, 2);
+  assert.equal(merged.workers?.[0]?.worker, 'worker-1');
+  assert.equal(merged.workers?.[0]?.done, 20);
+  assert.equal(merged.workers?.[1]?.worker, 'worker-2');
+  assert.equal(merged.workers?.[1]?.pass, 9);
+});
+
+test('markStaleAvailabilityProbeReport stops expired running shards', () => {
+  const now = Date.parse('2026-11-22T00:05:00.000Z');
+  const stale = markStaleAvailabilityProbeReport(
+    shard('worker-1', { updatedAt: '2026-11-22T00:01:00.000Z' }),
+    now,
+    60_000,
+  );
+  assert.equal(stale.status, 'stopped');
+  const fresh = markStaleAvailabilityProbeReport(
+    shard('worker-1', { updatedAt: '2026-11-22T00:04:30.000Z' }),
+    now,
+    60_000,
+  );
+  assert.equal(fresh.status, 'running');
+  const legacyRunning = markStaleAvailabilityProbeReport(
+    { ...shard('worker-1'), updatedAt: null },
+    now,
+    60_000,
+  );
+  assert.equal(legacyRunning.status, 'running');
+});
+
+test('resolveAvailabilityProbeReports prefers legacy over a lone leftover shard', () => {
+  const legacy: AvailabilityProbeReport = {
+    status: 'running',
+    startedAt: '2026-11-22T00:00:00.000Z',
+    finishedAt: null,
+    pass: 3,
+    done: 100,
+    total: 109,
+    current: null,
+    error: null,
+    rows: [row('LEGACY')],
+    updatedAt: '2026-11-22T00:04:50.000Z',
+  };
+  const resolved = resolveAvailabilityProbeReports({
+    shards: [shard('worker-1')],
+    legacy,
+    nowMs: Date.parse('2026-11-22T00:05:00.000Z'),
+  });
+  assert.equal(resolved.total, 109);
+  assert.equal(resolved.rows[0]?.productId, 'LEGACY');
+  assert.equal(resolved.warning, undefined);
+});
+
+test('resolveAvailabilityProbeReports warns when one dual shard is stopped', () => {
+  const resolved = resolveAvailabilityProbeReports({
+    shards: [
+      shard('worker-1', { status: 'running', updatedAt: '2026-11-22T00:04:50.000Z' }),
+      shard('worker-2', { status: 'running', updatedAt: '2026-11-22T00:01:00.000Z' }),
+    ],
+    legacy: null,
+    nowMs: Date.parse('2026-11-22T00:05:00.000Z'),
+  });
+  assert.equal(resolved.warning, 'incomplete_shards:worker-2');
+  assert.equal(resolved.workers?.[1]?.status, 'stopped');
+  assert.equal(resolved.status, 'running');
+});
 
 test('select delivery location is not the change button', () => {
   const html = `

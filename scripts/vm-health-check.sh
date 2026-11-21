@@ -86,11 +86,16 @@ now = time.time() * 1000
 apps = json.loads(subprocess.check_output(["pm2", "jlist"], text=True))
 
 # Core live stack (Blinkdeal cart is NOT required on OCI — often Mac/RDP).
+# Single legacy probe OR dual shard probes (worker-1 + worker-2).
 want_online = [
-    "dealradar-probe",
     "dealradar-poll",
     "dealradar-affiliate-switch",
     "dealradar-catalogue",
+]
+want_probe_any = [
+    "dealradar-probe",
+    "dealradar-probe-1",
+    "dealradar-probe-2",
 ]
 want_stopped = ["dealradar-scan"]
 optional = [
@@ -129,6 +134,16 @@ for name in want_online:
     if name not in by:
         problems.append(f"{name} missing from pm2")
         print(f"{name:32} MISSING")
+# Probe: legacy dealradar-probe online, OR both shard processes online.
+probe_legacy = by.get("dealradar-probe", {}).get("status") == "online"
+probe_1 = by.get("dealradar-probe-1", {}).get("status") == "online"
+probe_2 = by.get("dealradar-probe-2", {}).get("status") == "online"
+if probe_legacy or (probe_1 and probe_2):
+    pass
+elif probe_1 or probe_2:
+    problems.append("probe shards incomplete (need dealradar-probe-1 AND dealradar-probe-2, or legacy dealradar-probe)")
+else:
+    problems.append("dealradar-probe missing/offline (legacy or probe-1+probe-2)")
 for name in want_stopped:
     if name not in by:
         print(f"{name:32} absent (ok)")
@@ -170,16 +185,27 @@ if blink_code not in (200, 0):
     if blink_code and blink_code != 200:
         warnings.append(f"catalogue /blinkdeal-status returned {blink_code} (extension live-gate)")
 
-# Probe freshness
-probe_lines = subprocess.check_output(
-    "pm2 logs dealradar-probe --nostream --lines 8 --raw 2>/dev/null | tail -4",
-    shell=True,
-    text=True,
-)
+# Probe freshness — legacy name and/or shard processes
 print()
 print("probe tail:")
-for line in probe_lines.splitlines():
-    print(" ", line[:140])
+probe_targets = []
+if by.get("dealradar-probe", {}).get("status") == "online":
+    probe_targets.append("dealradar-probe")
+if by.get("dealradar-probe-1", {}).get("status") == "online":
+    probe_targets.append("dealradar-probe-1")
+if by.get("dealradar-probe-2", {}).get("status") == "online":
+    probe_targets.append("dealradar-probe-2")
+if not probe_targets:
+    probe_targets = ["dealradar-probe"]
+for name in probe_targets:
+    probe_lines = subprocess.check_output(
+        f"pm2 logs {name} --nostream --lines 6 --raw 2>/dev/null | tail -3",
+        shell=True,
+        text=True,
+    )
+    print(f"  [{name}]")
+    for line in probe_lines.splitlines():
+        print(" ", line[:140])
 
 poll_err = subprocess.check_output(
     "pm2 logs dealradar-poll --nostream --lines 80 --raw 2>/dev/null | grep -c telegram_poll_error || true",

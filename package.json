@@ -41,6 +41,7 @@
     "telegram:test": "tsx --env-file=.env scripts/telegram-test.ts",
     "telegram:poll": "tsx --env-file=.env scripts/telegram-bot-poll.ts",
     "affiliate:manual-supercoins": "tsx --env-file=.env scripts/manual-supercoin-affiliate-backfill.ts",
+    "probe:rebalance-workers": "tsx --env-file=.env scripts/rebalance-probe-workers.ts",
     "worker:flipkart-supercoins:scrapling": ".venv/bin/python scripts/flipkart-supercoin-watches.py --watch",
     "scan:flipkart-pincodes": "python3 scripts/flipkart-pincode-stock.py",
     "seed:flipkart-minutes-qcm": "python3 scripts/seed-flipkart-minutes-qcm.py",

@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { db } from './db';
+import { resolveFlipkartCookieEnv } from './flipkart-cookie';
+
+export { resolveFlipkartCookieEnv } from './flipkart-cookie';
 import {
   ManualSupercoinScanLeaseLostError,
   currentManualSupercoinScanLease,
@@ -84,6 +87,8 @@ export type ManualSupercoinWatch = {
   scanNotify: boolean;
   /** When true, probe needs 3 consecutive matching passes before Telegram notify / Notify-Me clear. */
   notifyDebounce: boolean;
+  /** Availability-probe shard: worker-1 | worker-2 (two pm2 processes). */
+  probeWorker: 'worker-1' | 'worker-2';
 };
 
 export type ManualSupercoinCheck = {
@@ -151,7 +156,8 @@ const columns = `product_id AS "productId",
   updated_at AS "updatedAt",
   active,
   scan_notify AS "scanNotify",
-  notify_debounce AS "notifyDebounce"`;
+  notify_debounce AS "notifyDebounce",
+  probe_worker AS "probeWorker"`;
 
 /** Slim panel SELECT — pin *count* only; no stock_pins / notify / affiliate error blobs. */
 const panelColumns = `product_id AS "productId",
@@ -178,7 +184,8 @@ const panelColumns = `product_id AS "productId",
   earnly_affiliate_url AS "earnlyAffiliateUrl",
   earnly_affiliate_status AS "earnlyAffiliateStatus",
   scan_notify AS "scanNotify",
-  notify_debounce AS "notifyDebounce"`;
+  notify_debounce AS "notifyDebounce",
+  probe_worker AS "probeWorker"`;
 
 export const MANUAL_SUPERCOIN_PANEL_PAGE_SIZE = 50;
 
@@ -304,7 +311,7 @@ export async function resolveShortOrProductUrl(inputUrl: string, fallbackUrl?: s
 
 export async function flipkartCookieHeader() {
   // Prefer an explicit cookie header on headless VMs (no Chrome profile needed).
-  const fromEnv = (process.env.FLIPKART_COOKIE || process.env.FLIPKART_COOKIE_HEADER || '').trim();
+  const fromEnv = resolveFlipkartCookieEnv();
   if (fromEnv) return fromEnv;
 
   const context = await chromium.launchPersistentContext(PROFILE, { channel: 'chrome', headless: true });
@@ -441,10 +448,17 @@ export async function listManualSupercoinWatches(options?: {
   bannerOnly?: boolean;
   /** When false, skip heavy stock_pins payloads (panel polling). Default true. */
   includeStockPins?: boolean;
+  /** Availability-probe shard filter (worker-1 | worker-2). */
+  probeWorker?: 'worker-1' | 'worker-2' | null;
 }) {
   const clauses: string[] = [];
+  const params: string[] = [];
   if (options?.activeOnly !== false) clauses.push('active = true');
   if (options?.bannerOnly) clauses.push('has_banner = true');
+  if (options?.probeWorker) {
+    params.push(options.probeWorker);
+    clauses.push(`probe_worker = $${params.length}`);
+  }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const select = options?.includeStockPins === false ? panelColumns : columns;
   const result = await db.query<ManualSupercoinWatch>(
@@ -452,6 +466,7 @@ export async function listManualSupercoinWatches(options?: {
      FROM flipkart_manual_supercoin_watches
      ${where}
      ORDER BY eligible DESC, has_banner DESC, supercoin_percentage DESC NULLS LAST, updated_at DESC`,
+    params,
   );
   return result.rows;
 }
@@ -780,9 +795,19 @@ export async function upsertManualSupercoinWatch(check: ManualSupercoinCheck, ac
     `INSERT INTO flipkart_manual_supercoin_watches(
       product_id, label, source_short_url, product_url, listing_id, title, brand, image_url,
       price, coin_amount, supercoin_percentage, banner_text, has_banner, eligible, session, seller,
-      last_error, last_checked_at, active
+      last_error, last_checked_at, active, probe_worker
     ) VALUES (
-      $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NULL,now(),$17
+      $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NULL,now(),$17,
+      COALESCE(
+        (
+          SELECT probe_worker
+          FROM flipkart_manual_supercoin_watches
+          GROUP BY probe_worker
+          ORDER BY COUNT(*) ASC, probe_worker ASC
+          LIMIT 1
+        ),
+        'worker-1'
+      )
     )
     ON CONFLICT (product_id) DO UPDATE SET
       label = CASE

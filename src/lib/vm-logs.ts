@@ -9,9 +9,15 @@ const LOG_FILES: Record<VmLogSource, string> = {
   poll: '/tmp/telegram-poll.log',
 };
 
-/** Live buy-box probe status written by the VM availability loop. */
+/** Live buy-box probe status written by the VM availability loop (legacy single file). */
 export const VM_AVAILABILITY_PROBE_FILE =
   '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.json';
+
+/** Per-shard reports when AVAILABILITY_PROBE_WORKER is set on each pm2 process. */
+export const VM_AVAILABILITY_PROBE_SHARD_FILES = [
+  '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-1.json',
+  '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-2.json',
+] as const;
 
 export function vmLogFile(source: VmLogSource) {
   return LOG_FILES[source];
@@ -78,11 +84,25 @@ export async function fetchVmLogTail(source: VmLogSource, lines = 120) {
   });
 }
 
-/** Read the VM probe JSON over SSH (same file the VM loop writes). */
+/** Read the VM probe JSON over SSH (merges worker-1/2 shards when present). */
 export async function fetchVmAvailabilityProbeRaw() {
   const { host, key } = vmSshConfig();
-  const file = VM_AVAILABILITY_PROBE_FILE;
-  const remote = `cat ${file} 2>/dev/null || echo '{}'`;
+  // Dual mode only when BOTH shard files exist — a lone leftover shard must not mask legacy.
+  const shard1 = VM_AVAILABILITY_PROBE_SHARD_FILES[0];
+  const shard2 = VM_AVAILABILITY_PROBE_SHARD_FILES[1];
+  const legacy = VM_AVAILABILITY_PROBE_FILE;
+  // One-liner must use `;` after `fi`/`done` — newline→space would otherwise break bash.
+  const remote = [
+    `if [ -f ${shard1} ] && [ -f ${shard2} ]; then`,
+    `for f in ${shard1} ${shard2}; do`,
+    `echo '---FILE---'; echo "$f"; cat "$f";`,
+    `done;`,
+    `elif [ -f ${legacy} ]; then`,
+    `echo '---FILE---'; echo ${legacy}; cat ${legacy};`,
+    `else echo '{}';`,
+    `fi`,
+  ].join(' ');
+  const files = [...VM_AVAILABILITY_PROBE_SHARD_FILES, legacy];
 
   return await new Promise<{ text: string; host: string; file: string }>((resolve, reject) => {
     const child = spawn(
@@ -93,7 +113,7 @@ export async function fetchVmAvailabilityProbeRaw() {
         '-o', 'StrictHostKeyChecking=no',
         '-o', 'ConnectTimeout=8',
         host,
-        remote,
+        remote || 'echo "{}"',
       ],
       { stdio: ['ignore', 'pipe', 'pipe'] },
     );
@@ -101,7 +121,7 @@ export async function fetchVmAvailabilityProbeRaw() {
     let stderr = '';
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
-      reject(new Error(`SSH timed out while reading ${file}`));
+      reject(new Error('SSH timed out while reading probe report(s)'));
     }, 15_000);
     child.stdout.on('data', chunk => { stdout += String(chunk); });
     child.stderr.on('data', chunk => { stderr += String(chunk); });
@@ -112,7 +132,11 @@ export async function fetchVmAvailabilityProbeRaw() {
     child.on('close', code => {
       clearTimeout(timer);
       if (code === 0) {
-        resolve({ text: stdout, host, file });
+        resolve({
+          text: stdout.trim() ? stdout : '{}',
+          host,
+          file: files.join(','),
+        });
         return;
       }
       reject(new Error(stderr.trim() || `SSH exited with code ${code}`));

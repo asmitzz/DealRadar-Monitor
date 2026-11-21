@@ -10,10 +10,38 @@ export const AVAILABILITY_BANNER_MIN_PERCENT = 50;
 export const AVAILABILITY_PROBE_FILE = '.dealradar/manual-supercoin-availability-probe.json';
 export const AVAILABILITY_PROBE_PID = '.dealradar/manual-supercoin-availability-probe.pid';
 
+export const AVAILABILITY_PROBE_WORKERS = ['worker-1', 'worker-2'] as const;
+export type AvailabilityProbeWorkerId = (typeof AVAILABILITY_PROBE_WORKERS)[number];
+
 /** When off (default), the loop probes only — no Telegram. */
 export function availabilityProbeTelegramEnabled(env: NodeJS.ProcessEnv = process.env) {
   const raw = (env.AVAILABILITY_PROBE_TELEGRAM ?? 'off').trim().toLowerCase();
   return raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes';
+}
+
+/**
+ * Shard id for this process. Empty / unset = load all watches (legacy single probe).
+ * Dual pm2 probes should pass `--worker=worker-1|worker-2` (CLI); do not put this in shared `.env`.
+ */
+export function availabilityProbeWorkerId(
+  env: NodeJS.ProcessEnv = process.env,
+): AvailabilityProbeWorkerId | null {
+  const raw = (env.AVAILABILITY_PROBE_WORKER ?? '').trim().toLowerCase();
+  if (!raw) return null;
+  if (raw === 'worker-1' || raw === '1') return 'worker-1';
+  if (raw === 'worker-2' || raw === '2') return 'worker-2';
+  throw new Error(`Invalid AVAILABILITY_PROBE_WORKER=${raw} (use worker-1|worker-2 or empty)`);
+}
+
+/** Per-worker report/pid paths so two probes do not clobber each other. */
+export function availabilityProbePaths(worker: AvailabilityProbeWorkerId | null = null) {
+  if (!worker) {
+    return { reportFile: AVAILABILITY_PROBE_FILE, pidFile: AVAILABILITY_PROBE_PID };
+  }
+  return {
+    reportFile: `.dealradar/manual-supercoin-availability-probe.${worker}.json`,
+    pidFile: `.dealradar/manual-supercoin-availability-probe.${worker}.pid`,
+  };
 }
 
 const ACTION_RE = /"productActionButtonType"\s*:\s*"([^"]+)"/g;
@@ -63,8 +91,21 @@ export type AvailabilityProbeRow = {
   alertsPaused?: boolean;
 };
 
+export type AvailabilityProbeStatus = 'idle' | 'running' | 'done' | 'error' | 'stopped';
+
+/** Per-shard progress for dual-worker UI. */
+export type AvailabilityProbeWorkerProgress = {
+  worker: AvailabilityProbeWorkerId | 'legacy';
+  status: AvailabilityProbeStatus;
+  pass: number;
+  done: number;
+  total: number;
+  current: string | null;
+  error: string | null;
+};
+
 export type AvailabilityProbeReport = {
-  status: 'idle' | 'running' | 'done' | 'error' | 'stopped';
+  status: AvailabilityProbeStatus;
   startedAt: string | null;
   finishedAt: string | null;
   pass: number;
@@ -73,7 +114,18 @@ export type AvailabilityProbeReport = {
   current: string | null;
   error: string | null;
   rows: AvailabilityProbeRow[];
+  /** Set on shard report files when AVAILABILITY_PROBE_WORKER is set. */
+  worker?: AvailabilityProbeWorkerId | null;
+  /** Present after merge when one or more shard/legacy reports were combined. */
+  workers?: AvailabilityProbeWorkerProgress[];
+  /** Bumped on every report save — used to detect hard-killed "running" shards. */
+  updatedAt?: string | null;
+  /** Ops hint when dual mode is incomplete (e.g. `incomplete_shards:worker-2`). */
+  warning?: string | null;
 };
+
+/** Treat `running` as dead when updatedAt is older than this (hard kill / hung writer). */
+export const AVAILABILITY_PROBE_STALE_MS = 90_000;
 
 export function emptyAvailabilityProbeReport(): AvailabilityProbeReport {
   return {
@@ -86,6 +138,186 @@ export function emptyAvailabilityProbeReport(): AvailabilityProbeReport {
     current: null,
     error: null,
     rows: [],
+  };
+}
+
+function workerProgressFromReport(
+  report: AvailabilityProbeReport,
+  fallback: AvailabilityProbeWorkerId | 'legacy' = 'legacy',
+): AvailabilityProbeWorkerProgress {
+  const worker = report.worker === 'worker-1' || report.worker === 'worker-2'
+    ? report.worker
+    : fallback;
+  return {
+    worker,
+    status: report.status,
+    pass: report.pass || 0,
+    done: report.done || 0,
+    total: report.total || 0,
+    current: report.current ?? null,
+    error: report.error ?? null,
+  };
+}
+
+function emptyWorkerProgress(worker: AvailabilityProbeWorkerId): AvailabilityProbeWorkerProgress {
+  return {
+    worker,
+    status: 'stopped',
+    pass: 0,
+    done: 0,
+    total: 0,
+    current: null,
+    error: null,
+  };
+}
+
+/** Always show both expected dual slots when any shard report is present. */
+export function padAvailabilityProbeWorkers(
+  workers: AvailabilityProbeWorkerProgress[],
+): AvailabilityProbeWorkerProgress[] {
+  const byWorker = new Map(
+    workers
+      .filter(worker => worker.worker === 'worker-1' || worker.worker === 'worker-2')
+      .map(worker => [worker.worker, worker]),
+  );
+  if (!byWorker.size) return workers;
+  return AVAILABILITY_PROBE_WORKERS.map(
+    id => byWorker.get(id) ?? emptyWorkerProgress(id),
+  );
+}
+
+/** Infer worker id from report path (`…worker-1.json`). */
+export function availabilityProbeWorkerFromPath(filePath: string): AvailabilityProbeWorkerId | null {
+  const match = /availability-probe\.(worker-[12])\.json$/i.exec(filePath.replace(/\\/g, '/'));
+  if (!match) return null;
+  return match[1] as AvailabilityProbeWorkerId;
+}
+
+/**
+ * Coerce stale `running` → `stopped` when updatedAt is present and too old.
+ * Reports without updatedAt are left alone (pre-heartbeat files; use PID checks locally).
+ */
+export function markStaleAvailabilityProbeReport(
+  report: AvailabilityProbeReport,
+  nowMs = Date.now(),
+  maxAgeMs = AVAILABILITY_PROBE_STALE_MS,
+): AvailabilityProbeReport {
+  if (report.status !== 'running') return report;
+  if (!report.updatedAt) return report;
+  const updatedMs = Date.parse(report.updatedAt);
+  if (!Number.isFinite(updatedMs) || nowMs - updatedMs <= maxAgeMs) return report;
+  return {
+    ...report,
+    status: 'stopped',
+    current: null,
+  };
+}
+
+/**
+ * Dual UI path only when both worker reports exist.
+ * A lone leftover shard must not mask a live legacy monolith.
+ */
+export function resolveAvailabilityProbeReports(input: {
+  shards: AvailabilityProbeReport[];
+  legacy: AvailabilityProbeReport | null;
+  nowMs?: number;
+}): AvailabilityProbeReport {
+  const nowMs = input.nowMs ?? Date.now();
+  const byWorker = new Map<AvailabilityProbeWorkerId, AvailabilityProbeReport>();
+  for (const report of input.shards) {
+    const worker = report.worker;
+    if (worker !== 'worker-1' && worker !== 'worker-2') continue;
+    byWorker.set(worker, markStaleAvailabilityProbeReport(report, nowMs));
+  }
+  const worker1 = byWorker.get('worker-1');
+  const worker2 = byWorker.get('worker-2');
+  if (worker1 && worker2) {
+    const merged = mergeAvailabilityProbeReports([worker1, worker2]);
+    const stopped = (merged.workers ?? [])
+      .filter(worker => worker.status !== 'running')
+      .map(worker => worker.worker);
+    if (stopped.length && (merged.workers ?? []).some(worker => worker.status === 'running')) {
+      return { ...merged, warning: `incomplete_shards:${stopped.join(',')}` };
+    }
+    return merged;
+  }
+
+  if (input.legacy) {
+    return markStaleAvailabilityProbeReport(input.legacy, nowMs);
+  }
+
+  // No legacy — surface the lone shard with an explicit missing sibling slot.
+  const only = worker1 ?? worker2;
+  if (!only) return emptyAvailabilityProbeReport();
+  const merged = mergeAvailabilityProbeReports([only]);
+  const missing = worker1 ? 'worker-2' : 'worker-1';
+  return {
+    ...merged,
+    workers: padAvailabilityProbeWorkers(merged.workers ?? [workerProgressFromReport(only)]),
+    warning: `incomplete_shards:${missing}`,
+  };
+}
+
+/** Merge shard reports for the UI (VM SSH / local). */
+export function mergeAvailabilityProbeReports(
+  reports: AvailabilityProbeReport[],
+): AvailabilityProbeReport {
+  const live = reports.filter(report => report && Array.isArray(report.rows));
+  if (!live.length) return emptyAvailabilityProbeReport();
+  const byId = new Map<string, AvailabilityProbeRow>();
+  for (const report of live) {
+    for (const row of report.rows) {
+      if (row?.productId) byId.set(row.productId, row);
+    }
+  }
+  const running = live.some(report => report.status === 'running');
+  const errored = live.find(report => report.status === 'error');
+  // Prefer live operation over partial shard failure (sibling may still be scanning).
+  const status = running
+    ? 'running'
+    : errored
+      ? 'error'
+      : (live[0]?.status ?? 'idle');
+  // Min pass ≈ completed full dual-shard cycles when shards drift after restarts.
+  const passes = live.map(report => report.pass || 0);
+  const pass = passes.length ? Math.min(...passes) : 0;
+  const done = live.reduce((sum, report) => sum + (report.done || 0), 0);
+  const total = live.reduce((sum, report) => sum + (report.total || 0), 0);
+  const startedAt = live
+    .map(report => report.startedAt)
+    .filter((value): value is string => Boolean(value))
+    .sort()[0] ?? null;
+  const finishedAt = running
+    ? null
+    : live
+      .map(report => report.finishedAt)
+      .filter((value): value is string => Boolean(value))
+      .sort()
+      .at(-1) ?? null;
+  const updatedAt = live
+    .map(report => report.updatedAt)
+    .filter((value): value is string => Boolean(value))
+    .sort()
+    .at(-1) ?? null;
+  const rawWorkers = live.map(report => workerProgressFromReport(report));
+  const sharded = rawWorkers.some(
+    worker => worker.worker === 'worker-1' || worker.worker === 'worker-2',
+  );
+  const workers = sharded ? padAvailabilityProbeWorkers(rawWorkers) : undefined;
+  return {
+    status,
+    startedAt,
+    finishedAt,
+    pass,
+    done,
+    total,
+    current: live.find(report => report.status === 'running' && report.current)?.current
+      ?? live.find(report => report.current)?.current
+      ?? null,
+    error: status === 'error' ? (errored?.error ?? null) : null,
+    rows: [...byId.values()],
+    workers,
+    updatedAt,
   };
 }
 

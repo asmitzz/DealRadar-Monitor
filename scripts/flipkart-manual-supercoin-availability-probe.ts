@@ -2,9 +2,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
 import {
-  AVAILABILITY_PROBE_FILE,
-  AVAILABILITY_PROBE_PID,
+  availabilityProbePaths,
   availabilityProbeTelegramEnabled,
+  availabilityProbeWorkerId,
   isAvailableSomewhere,
   readAvailabilitySignals,
   type AvailabilityProbeReport,
@@ -42,18 +42,47 @@ import {
 } from '../src/lib/manual-supercoin-watches';
 import { query } from '../src/lib/db';
 
-/** Parallel PDP fetches per catalogue pass. Default 16; raise carefully (Flipkart 429 risk). */
-function probeConcurrency(env: NodeJS.ProcessEnv = process.env) {
-  const raw = Number(env.AVAILABILITY_PROBE_CONCURRENCY || '16');
-  if (!Number.isFinite(raw)) return 16;
-  return Math.max(1, Math.min(64, Math.trunc(raw)));
+/**
+ * Shard only via CLI `--worker=worker-1|worker-2` (pm2 args).
+ * Shared `.env` AVAILABILITY_PROBE_WORKER is ignored so a legacy single probe
+ * cannot accidentally filter to half the catalogue.
+ */
+function probeWorkerFromArgv(argv: string[] = process.argv): string | undefined {
+  for (const arg of argv) {
+    if (arg.startsWith('--worker=')) return arg.slice('--worker='.length);
+    if (arg === '--worker') {
+      const idx = argv.indexOf(arg);
+      if (idx >= 0 && argv[idx + 1]) return argv[idx + 1];
+    }
+  }
+  return undefined;
 }
+
+const workerArg = probeWorkerFromArgv();
+if (workerArg) process.env.AVAILABILITY_PROBE_WORKER = workerArg;
+else delete process.env.AVAILABILITY_PROBE_WORKER;
+const PROBE_WORKER = availabilityProbeWorkerId();
+
+/** Parallel PDP fetches. Sharded processes default to half of AVAILABILITY_PROBE_CONCURRENCY. */
+function probeConcurrency(env: NodeJS.ProcessEnv = process.env) {
+  const shardRaw = Number(env.AVAILABILITY_PROBE_SHARD_CONCURRENCY || '');
+  if (PROBE_WORKER && Number.isFinite(shardRaw) && shardRaw > 0) {
+    return Math.max(1, Math.min(64, Math.trunc(shardRaw)));
+  }
+  const raw = Number(env.AVAILABILITY_PROBE_CONCURRENCY || '16');
+  const base = Number.isFinite(raw) ? Math.max(1, Math.min(64, Math.trunc(raw))) : 16;
+  // Two shards × full concurrency ≈ double Flipkart load; default to half each.
+  if (PROBE_WORKER) return Math.max(1, Math.ceil(base / 2));
+  return base;
+}
+
 const CONCURRENCY = probeConcurrency();
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const PAGE_FETCH_URL = 'https://www.flipkart.com/api/4/page/fetch';
 
-const reportPath = path.join(process.cwd(), AVAILABILITY_PROBE_FILE);
-const pidPath = path.join(process.cwd(), AVAILABILITY_PROBE_PID);
+const probePaths = availabilityProbePaths(PROBE_WORKER);
+const reportPath = path.join(process.cwd(), probePaths.reportFile);
+const pidPath = path.join(process.cwd(), probePaths.pidFile);
 
 /** In-memory N-pass streaks for notify_debounce watches (lost on restart — OK). Default N=2. */
 const notifyDebounceStreaks = new Map<string, ManualSupercoinNotifyDebounceStreak>();
@@ -120,6 +149,7 @@ type ProbeWatch = ManualSupercoinWatch & {
 let writing: Promise<void> = Promise.resolve();
 
 async function save(report: AvailabilityProbeReport) {
+  report.updatedAt = new Date().toISOString();
   const payload = JSON.stringify(report);
   writing = writing.then(() => writeFile(reportPath, payload)).catch(error => {
     console.error(error instanceof Error ? error.message : 'could not save probe report');
@@ -181,7 +211,12 @@ async function loadReport(): Promise<AvailabilityProbeReport> {
   try {
     const parsed = JSON.parse(await readFile(reportPath, 'utf8')) as AvailabilityProbeReport;
     if (!parsed || !Array.isArray(parsed.rows)) throw new Error('empty');
-    return { ...parsed, pass: parsed.pass ?? 0, current: parsed.current ?? null };
+    return {
+      ...parsed,
+      pass: parsed.pass ?? 0,
+      current: parsed.current ?? null,
+      worker: PROBE_WORKER,
+    };
   } catch {
     return {
       status: 'idle',
@@ -193,6 +228,7 @@ async function loadReport(): Promise<AvailabilityProbeReport> {
       current: null,
       error: null,
       rows: [],
+      worker: PROBE_WORKER,
     };
   }
 }
@@ -216,7 +252,11 @@ async function claimPid() {
 }
 
 async function loadProbeWatches(): Promise<ProbeWatch[]> {
-  const base = (await listManualSupercoinWatches({ activeOnly: true, includeStockPins: false }))
+  const base = (await listManualSupercoinWatches({
+    activeOnly: true,
+    includeStockPins: false,
+    probeWorker: PROBE_WORKER,
+  }))
     .filter(watch => watch.scanNotify !== false);
   if (!base.length) return [];
   const extra = await query<{
@@ -469,6 +509,7 @@ async function main() {
   await mkdir(path.dirname(reportPath), { recursive: true });
   await claimPid();
   const report = await loadReport();
+  report.worker = PROBE_WORKER;
   report.status = 'running';
   report.startedAt = report.startedAt ?? new Date().toISOString();
   report.finishedAt = null;
@@ -476,7 +517,7 @@ async function main() {
   await save(report);
   const telegramEnabled = availabilityProbeTelegramEnabled();
   console.log(
-    `availability probe loop pid ${process.pid} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
+    `availability probe loop pid ${process.pid} worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
   );
 
   const stop = async () => {
@@ -505,7 +546,7 @@ async function main() {
     report.status = 'running';
     await save(report);
     console.log(
-      `pass ${report.pass} probing ${watches.length} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
+      `pass ${report.pass} probing ${watches.length} worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
     );
 
     let cursor = 0;
