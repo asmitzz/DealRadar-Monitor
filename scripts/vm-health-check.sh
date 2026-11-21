@@ -2,11 +2,12 @@
 # Live VM health for DealRadar.
 #
 # Default scope (must be healthy):
-#   dealradar-probe + dealradar-poll + dealradar-affiliate-switch + dealradar-catalogue
-# Expected stopped:
-#   dealradar-scan  (MSC catalogue scan — legacy OFF)
+#   dealradar-probe (legacy) OR dealradar-probe-1+2 + dealradar-poll
+#   + dealradar-affiliate-switch + dealradar-catalogue
 # Optional (do NOT require on VM — Blinkdeal cart often runs on remote desktop):
 #   dealradar-blinkdeal-cart
+# Ignored (legacy MSC catalogue scan — not part of live stack):
+#   dealradar-scan
 #
 #   ./scripts/vm-health-check.sh           # one shot
 #   ./scripts/vm-health-check.sh --watch   # every 5 minutes
@@ -97,7 +98,8 @@ want_probe_any = [
     "dealradar-probe-1",
     "dealradar-probe-2",
 ]
-want_stopped = ["dealradar-scan"]
+# Legacy MSC catalogue scan — never part of live health scope.
+ignore = {"dealradar-scan"}
 optional = [
     "dealradar-blinkdeal-cart",
     "dealradar-blinkdeal",
@@ -112,6 +114,8 @@ print(f"{'process':32} {'status':10} {'up_h':>6} {'pm2_mb':>7} {'cpu':>5} rst")
 print("-" * 72)
 for a in sorted(apps, key=lambda x: (x.get("name") or "")):
     name = a.get("name") or "?"
+    if name in ignore:
+        continue
     e = a.get("pm2_env") or {}
     m = a.get("monit") or {}
     status = e.get("status") or "?"
@@ -125,9 +129,6 @@ for a in sorted(apps, key=lambda x: (x.get("name") or "")):
     if name in want_online and status != "online":
         mark = "  <- EXPECTED ONLINE"
         problems.append(f"{name} is {status}")
-    if name in want_stopped and status == "online":
-        mark = "  <- EXPECTED STOPPED (MSC scan legacy OFF)"
-        problems.append(f"{name} is online (should be stopped)")
     print(f"{name:32} {status:10} {up_h:6} {rss:7} {str(cpu):>5} {rst}{mark}")
 
 for name in want_online:
@@ -144,9 +145,6 @@ elif probe_1 or probe_2:
     problems.append("probe shards incomplete (need dealradar-probe-1 AND dealradar-probe-2, or legacy dealradar-probe)")
 else:
     problems.append("dealradar-probe missing/offline (legacy or probe-1+probe-2)")
-for name in want_stopped:
-    if name not in by:
-        print(f"{name:32} absent (ok)")
 
 print()
 print("worker rss (real node/caddy):")

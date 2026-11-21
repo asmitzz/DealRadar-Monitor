@@ -232,9 +232,9 @@ vm_start_workers() {
   if ! wait_for_ssh; then
     fail "SSH to ${VM_HOST} timed out after ${SSH_WAIT_SECS}s — is the VM RUNNING?"
   fi
-  log "Starting VM processes (scan + telegram-poll)..."
+  log "Starting VM processes (telegram-poll; MSC scan not part of live stack)..."
   if ! ssh_vm REMOTE_DIR="$REMOTE_DIR" SCAN_MATCH="$SCAN_MATCH" POLL_MATCH="$POLL_MATCH" \
-    VM_SCAN_LOG="$VM_SCAN_LOG" VM_POLL_LOG="$VM_POLL_LOG" \
+    SCAN_CHILD="$SCAN_CHILD" VM_POLL_LOG="$VM_POLL_LOG" \
     VM_SCAN_PID="$VM_SCAN_PID" VM_POLL_PID="$VM_POLL_PID" bash -s <<'REMOTE' >/dev/null
 set -euo pipefail
 cd "$REMOTE_DIR"
@@ -247,11 +247,12 @@ if ! command -v pm2 >/dev/null 2>&1; then
   exit 1
 fi
 
-# Drop any leftover nohup copies so PM2 is the only owner.
-if ! pm2 describe dealradar-scan >/dev/null 2>&1; then
-  pkill -f "$SCAN_MATCH" 2>/dev/null || true
-  pkill -f "$SCAN_CHILD" 2>/dev/null || true
-fi
+# Ensure legacy MSC catalogue scan stays out of the live stack.
+pm2 delete dealradar-scan >/dev/null 2>&1 || true
+pkill -f "$SCAN_MATCH" 2>/dev/null || true
+pkill -f "$SCAN_CHILD" 2>/dev/null || true
+rm -f "$VM_SCAN_PID"
+
 if ! pm2 describe dealradar-poll >/dev/null 2>&1; then
   pkill -f "$POLL_MATCH" 2>/dev/null || true
 fi
@@ -270,11 +271,10 @@ start_pm2() {
     -- --env-file=.env "$script"
 }
 
-start_pm2 dealradar-scan scripts/manual-supercoin-scan-loop.ts "$VM_SCAN_LOG"
 start_pm2 dealradar-poll scripts/telegram-bot-poll.ts "$VM_POLL_LOG"
 pm2 save >/dev/null
 sleep 2
-pgrep -f "$SCAN_MATCH" >/dev/null && pgrep -f "$POLL_MATCH" >/dev/null
+pgrep -f "$POLL_MATCH" >/dev/null
 REMOTE
   then
     fail "VM workers failed to start"
