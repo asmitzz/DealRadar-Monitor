@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
 import {
@@ -151,7 +151,13 @@ let writing: Promise<void> = Promise.resolve();
 async function save(report: AvailabilityProbeReport) {
   report.updatedAt = new Date().toISOString();
   const payload = JSON.stringify(report);
-  writing = writing.then(() => writeFile(reportPath, payload)).catch(error => {
+  // Atomic replace — UI/SSH readers were catching truncated mid-write JSON and
+  // flashing incomplete_shards warnings for the worker being written.
+  writing = writing.then(async () => {
+    const tmpPath = `${reportPath}.${process.pid}.tmp`;
+    await writeFile(tmpPath, payload);
+    await rename(tmpPath, reportPath);
+  }).catch(error => {
     console.error(error instanceof Error ? error.message : 'could not save probe report');
   });
   await writing;

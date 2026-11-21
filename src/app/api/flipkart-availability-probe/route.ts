@@ -18,13 +18,17 @@ export const dynamic = 'force-dynamic';
 const root = process.cwd();
 
 async function readJsonReport(filePath: string): Promise<AvailabilityProbeReport | null> {
-  try {
-    const parsed = JSON.parse(await readFile(filePath, 'utf8')) as AvailabilityProbeReport;
-    if (!parsed || !Array.isArray(parsed.rows)) return null;
-    return parsed;
-  } catch {
-    return null;
+  // One retry — non-atomic writers can briefly expose truncated JSON.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const parsed = JSON.parse(await readFile(filePath, 'utf8')) as AvailabilityProbeReport;
+      if (!parsed || !Array.isArray(parsed.rows)) return null;
+      return parsed;
+    } catch {
+      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 25));
+    }
   }
+  return null;
 }
 
 async function pidIsAlive(pidFile: string): Promise<boolean> {

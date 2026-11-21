@@ -233,6 +233,9 @@ export function resolveAvailabilityProbeReports(input: {
   const worker2 = byWorker.get('worker-2');
   if (worker1 && worker2) {
     const merged = mergeAvailabilityProbeReports([worker1, worker2]);
+    // Only warn when a shard file was readable but is not live (dead PID / stale
+    // heartbeat). Do not warn for transient parse gaps — those are empty slots
+    // handled below, and mid-write races should be fixed by atomic report saves.
     const stopped = (merged.workers ?? [])
       .filter(worker => worker.status !== 'running')
       .map(worker => worker.worker);
@@ -246,15 +249,14 @@ export function resolveAvailabilityProbeReports(input: {
     return markStaleAvailabilityProbeReport(input.legacy, nowMs);
   }
 
-  // No legacy — surface the lone shard with an explicit missing sibling slot.
+  // Lone shard without legacy: show progress, but skip the incomplete warning —
+  // a single missing sibling is often a transient JSON read during save.
   const only = worker1 ?? worker2;
   if (!only) return emptyAvailabilityProbeReport();
   const merged = mergeAvailabilityProbeReports([only]);
-  const missing = worker1 ? 'worker-2' : 'worker-1';
   return {
     ...merged,
     workers: padAvailabilityProbeWorkers(merged.workers ?? [workerProgressFromReport(only)]),
-    warning: `incomplete_shards:${missing}`,
   };
 }
 
