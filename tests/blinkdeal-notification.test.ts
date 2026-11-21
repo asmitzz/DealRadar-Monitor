@@ -55,6 +55,27 @@ test('ranks in-stock 24K by ₹/g and prefers Kalyan/Malabar on near ties', () =
   assert.deepEqual(ranked.map((item) => item.productId), [2, 1, 3]);
 });
 
+test('rankBlinkDealGoldProducts skips 20g so the next pick fills Top 5', () => {
+  const ranked = rankBlinkDealGoldProducts([
+    product({
+      productId: 20,
+      weightGrams: 20,
+      brand: 'Kalyan Jewellers',
+      effectivePricePerFineGram: 13_000,
+      couponPrice: 260_000,
+    }),
+    product({ productId: 10, weightGrams: 10, effectivePricePerFineGram: 13_100, couponPrice: 131_000 }),
+    product({ productId: 5, weightGrams: 5, effectivePricePerFineGram: 13_200, couponPrice: 66_000 }),
+    product({ productId: 2, weightGrams: 2, effectivePricePerFineGram: 13_300, couponPrice: 26_600 }),
+    product({ productId: 1, weightGrams: 1, effectivePricePerFineGram: 13_400, couponPrice: 13_400 }),
+    product({ productId: 8, weightGrams: 8, effectivePricePerFineGram: 13_500, couponPrice: 108_000 }),
+  ], 5);
+
+  assert.equal(ranked.some((item) => Math.round(item.weightGrams ?? 0) === 20), false);
+  assert.equal(ranked.length, 5);
+  assert.deepEqual(ranked.map((item) => item.productId), [10, 5, 2, 1, 8]);
+});
+
 test('notification matches expected BlinkDeal format with direct product links', () => {
   const item = product({
     productId: 31416960,
@@ -91,13 +112,33 @@ test('prepareBlinkDealNotification lists cheapest 24K picks without spot filter'
         sourceOk: false,
         error: 'goodreturns.in could not be read',
       }),
+      convertAffiliate: async (url) => `https://myntr.in/x?u=${encodeURIComponent(url)}`,
     },
   );
   assert.equal(prepared.deals.length, 2);
   assert.equal(prepared.deals[0].product.productId, 42);
-  assert.equal(prepared.deals[0].link, 'https://www.myntra.com/42');
+  assert.equal(prepared.deals[0].affiliateConverted, true);
+  assert.match(prepared.deals[0].link, /^https:\/\/myntr\.in\//);
   assert.equal(prepared.message, prepared.liveMessage);
   assert.match(prepared.message, /goodreturns\.in could not be read/);
+  assert.match(prepared.message, /myntr\.in/);
+});
+
+test('prepareBlinkDealNotification falls back to direct URL when ExtraPe fails', async () => {
+  const item = product({ productId: 99, effectivePricePerFineGram: 14_000 });
+  const prepared = await prepareBlinkDealNotification(
+    ['BLINKDEAL60'],
+    [item],
+    {
+      spotRatePerGram: null,
+      convertAffiliate: async () => {
+        throw new Error('ExtraPe down');
+      },
+    },
+  );
+  assert.equal(prepared.deals[0].link, 'https://www.myntra.com/99');
+  assert.equal(prepared.deals[0].affiliateConverted, false);
+  assert.equal(prepared.deals[0].affiliateError, 'ExtraPe down');
 });
 
 test('rate line formats available and missing goodreturns values', () => {

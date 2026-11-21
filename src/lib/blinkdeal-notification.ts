@@ -1,8 +1,23 @@
 import type { BlinkDealProduct } from './blinkdeal';
+import { convertWithExtraPe } from './extrape-provider';
 
 const MAX_DEALS = 5;
 /** Prefer Kalyan/Malabar when ₹/g is within this band of the cheaper rival. */
 const NEAR_TIE_RUPEES_PER_GRAM = 40;
+
+function looksLikeExtraPeAffiliate(url: string, productUrl: string): boolean {
+  if (url === productUrl) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host.includes('extrape')
+      || host.includes('bit.ly')
+      || host.includes('fkrt.co')
+      || host === 'myntr.in'
+      || host.endsWith('.myntr.in');
+  } catch {
+    return false;
+  }
+}
 
 export type BlinkDealNotificationDeal = {
   product: BlinkDealProduct;
@@ -86,6 +101,11 @@ function productDisplayName(product: BlinkDealProduct): string {
   return [brand, product.productName].filter(Boolean).join(' ');
 }
 
+function isExcludedTopWeight(weightGrams: number | null | undefined): boolean {
+  // 20g bars rarely deliver on Blinkdeal — skip so the next picks fill Top 5 / Telegram.
+  return weightGrams != null && Math.round(Number(weightGrams)) === 20;
+}
+
 /** In-stock 24K SKUs, cheapest ₹/fine g first; Kalyan/Malabar win near ties. */
 export function rankBlinkDealGoldProducts(
   products: BlinkDealProduct[],
@@ -96,6 +116,7 @@ export function rankBlinkDealGoldProducts(
     is24K(product) &&
     product.weightGrams != null &&
     product.weightGrams > 0 &&
+    !isExcludedTopWeight(product.weightGrams) &&
     product.effectivePricePerFineGram != null &&
     product.effectivePricePerFineGram > 0,
   );
@@ -305,6 +326,7 @@ export async function prepareBlinkDealTelegramLiveMessage(
   options: {
     spotRatePerGram?: number | null;
     fetchSpotRate?: () => Promise<GoodreturnsGoldRate>;
+    convertAffiliate?: (productUrl: string) => Promise<string>;
   } = {},
 ): Promise<string> {
   const prepared = await prepareBlinkDealNotification(codes, products, options);
@@ -336,6 +358,8 @@ export async function prepareBlinkDealNotification(
   options: {
     spotRatePerGram?: number | null;
     fetchSpotRate?: () => Promise<GoodreturnsGoldRate>;
+    /** Defaults to ExtraPe — Telegram Top 5 should ship affiliate links. */
+    convertAffiliate?: (productUrl: string) => Promise<string>;
   } = {},
 ): Promise<PreparedBlinkDealNotification> {
   const spot = options.spotRatePerGram !== undefined
@@ -350,11 +374,33 @@ export async function prepareBlinkDealNotification(
     product.available !== false && is24K(product),
   );
   const ranked = rankBlinkDealGoldProducts(products);
-  const deals: BlinkDealNotificationDeal[] = ranked.map((product) => ({
-    product,
-    link: directMyntraProductUrl(product.productId),
-    affiliateConverted: false,
-    affiliateError: null,
+  const convert = options.convertAffiliate ?? convertWithExtraPe;
+  const deals: BlinkDealNotificationDeal[] = await Promise.all(ranked.map(async (product) => {
+    const productUrl = directMyntraProductUrl(product.productId);
+    try {
+      const converted = await convert(productUrl);
+      if (looksLikeExtraPeAffiliate(converted, productUrl)) {
+        return {
+          product,
+          link: converted,
+          affiliateConverted: true,
+          affiliateError: null,
+        };
+      }
+      return {
+        product,
+        link: productUrl,
+        affiliateConverted: false,
+        affiliateError: 'converted_url_not_recognized_as_extrape',
+      };
+    } catch (error) {
+      return {
+        product,
+        link: productUrl,
+        affiliateConverted: false,
+        affiliateError: error instanceof Error ? error.message : 'extrape_convert_failed',
+      };
+    }
   }));
 
   const message = buildBlinkDealNotificationMessage(codes, products, deals, {
