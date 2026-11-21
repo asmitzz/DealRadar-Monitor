@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { detectBlinkDealTransition, mergeBlinkDealSnapshots, parseBlinkDealCartResponse, parseBlinkDealHtml } from '../src/lib/blinkdeal';
+import {
+  blinkDealCodesOnlySnapshot,
+  detectBlinkDealTransition,
+  mergeBlinkDealSnapshots,
+  parseBlinkDealCartResponse,
+  parseBlinkDealHtml,
+} from '../src/lib/blinkdeal';
 
 const htmlFor = (products: unknown[]) => `<script>window.__myx = ${JSON.stringify({ searchData: { results: { products } } })}</script>`;
 const product = (code = 'BLINKDEAL8', bestPrice = 920) => ({
@@ -47,14 +53,41 @@ test('excludes new-account flat coupons like MYNTRA300', () => {
   assert.deepEqual(cart.couponCodes, ['BLINKDEAL60']);
 });
 
+test('blinkDealCodesOnlySnapshot drops non-BLINKDEAL codes and stabilizes signature', () => {
+  const mixed = parseBlinkDealCartResponse({
+    applicableCoupons: [
+      { code: 'GOLD2', description: '2% off' },
+      { code: 'BLINKDEAL8', description: '8% off' },
+    ],
+  });
+  assert.deepEqual(mixed.couponCodes.sort(), ['BLINKDEAL8', 'GOLD2'].sort());
+  const only = blinkDealCodesOnlySnapshot(mixed);
+  assert.deepEqual(only.couponCodes, ['BLINKDEAL8']);
+  assert.equal(only.active, true);
+  const again = blinkDealCodesOnlySnapshot({
+    ...mixed,
+    couponCodes: ['BLINKDEAL8', 'GOLD5'],
+    signature: 'noise',
+  });
+  assert.equal(again.signature, only.signature);
+  assert.equal(
+    detectBlinkDealTransition({ status: 'active', signature: only.signature }, again),
+    null,
+  );
+});
+
 test('cart response treats applicable BLINKDEAL as active and disabled coupon as inactive', () => {
   const active = parseBlinkDealCartResponse({ applicableCoupons: [{ code: 'BLINKDEAL8', description: '8% off' }] });
   const disabled = parseBlinkDealCartResponse({ coupons: [{ code: 'BLINKDEAL8', description: '8% off', status: 'ERROR', message: 'disabled' }] });
+  const disabledApplicable = parseBlinkDealCartResponse({
+    applicableCoupons: [{ code: 'BLINKDEAL8', description: '8% off', status: 'ERROR', message: 'disabled' }],
+  });
   const twoPercent = parseBlinkDealCartResponse({ applicableCoupons: [{ code: 'GOLD2', description: '2% off' }] });
   const onePercent = parseBlinkDealCartResponse({ applicableCoupons: [{ code: 'BANK1', description: '1% off' }] });
   assert.equal(active.active, true);
   assert.deepEqual(active.couponCodes, ['BLINKDEAL8']);
   assert.equal(disabled.active, false);
+  assert.equal(disabledApplicable.active, false);
   assert.equal(twoPercent.active, true);
   assert.equal(onePercent.active, false);
 });

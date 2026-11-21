@@ -41,6 +41,27 @@ function snapshotSignature(facts: CouponFact[]) {
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
 }
 
+/**
+ * Cart-only monitor: keep BLINKDEAL* codes and recompute signature from that set
+ * so unrelated ≥2% gold coupons cannot churn signature / false "changed".
+ */
+export function blinkDealCodesOnlySnapshot(snapshot: BlinkDealSnapshot): BlinkDealSnapshot {
+  const facts = [...new Map(
+    snapshot.couponCodes
+      .filter((code) => isBlinkDealCode(code))
+      .map((code) => {
+        const normalized = code.trim().toUpperCase();
+        return [normalized, { code: normalized, percent: null as number | null }] as const;
+      }),
+  ).values()].sort((a, b) => a.code.localeCompare(b.code));
+  return {
+    ...snapshot,
+    active: facts.length > 0,
+    couponCodes: facts.map((fact) => fact.code),
+    signature: snapshotSignature(facts),
+  };
+}
+
 export function extractMyxPayload(html: string): unknown {
   const marker = 'window.__myx ='; const markerIndex = html.indexOf(marker);
   if (markerIndex < 0) throw new Error('Myntra public page did not include the expected window.__myx payload.');
@@ -113,7 +134,13 @@ export function parseBlinkDealCartResponse(input: unknown): BlinkDealSnapshot {
     coupons: z.array(cartCouponSchema).optional().default([]),
     potentialCoupons: z.array(cartCouponSchema).optional().default([]),
   }).passthrough().parse(input);
-  const applicable = [...payload.applicableCoupons, ...payload.coupons.filter(coupon => coupon.status && !/ERROR|DISABLED|EXPIRED|INVALID/i.test(coupon.status))];
+  const isLiveCoupon = (coupon: z.infer<typeof cartCouponSchema>) =>
+    !coupon.status || !/ERROR|DISABLED|EXPIRED|INVALID/i.test(coupon.status);
+  // Same status gate for applicableCoupons + coupons — ERROR in either array must not activate.
+  const applicable = [
+    ...payload.applicableCoupons.filter(isLiveCoupon),
+    ...payload.coupons.filter((coupon) => Boolean(coupon.status) && isLiveCoupon(coupon)),
+  ];
   const facts = [...new Map(applicable.map(coupon => {
     const code = coupon.code.trim().toUpperCase();
     const percent = couponPercent(coupon);
