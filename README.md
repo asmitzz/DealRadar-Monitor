@@ -8,13 +8,29 @@ DealRadar is a Next.js + PostgreSQL workspace for deal research and Flipkart Sup
 
 Production Manual SuperCoins workers typically run on an Oracle Always Free VM against shared Neon Postgres. Mac UI and VM workers must use the same `DATABASE_URL`.
 
+### Live VM stack (current)
+
+| pm2 process | Role |
+| --- | --- |
+| `dealradar-probe-1` | Buy-box availability probe shard **worker-1** (`--worker=worker-1`) |
+| `dealradar-probe-2` | Buy-box availability probe shard **worker-2** (`--worker=worker-2`) |
+| `dealradar-poll` | Telegram bot long-poll (`View locations`, etc.) |
+| `dealradar-affiliate-switch` | Manual SuperCoins affiliate link maintenance |
+| `dealradar-catalogue` | Gold / Blinkdeal catalogue HTTP API (`:3000`) |
+| `blinkdeal_tele_notify_poll` | Blinkdeal status → Telegram channel alerts |
+
+**Not in the live stack:** legacy MSC catalogue scan (`dealradar-scan` / `manual-supercoin-scan-loop`). Do not start or count it; npm entrypoints were removed. Full codebase removal is planned later.
+
+Probe concurrency: `AVAILABILITY_PROBE_CONCURRENCY` in VM `.env` (e.g. `32`) → each shard uses ~half (`ceil(N/2)`, override with `AVAILABILITY_PROBE_SHARD_CONCURRENCY`). Shard id is CLI-only (`--worker=`); **do not** set `AVAILABILITY_PROBE_WORKER` in shared `.env`. Dual pm2 helper: `scripts/pm2-probe-shards.example.sh`. Rebalance DB shards: `npm run probe:rebalance-workers`. Health: `scripts/vm-health-check.sh` (ignores `dealradar-scan`).
+
 ## Dashboard views
 
 | Nav item | What it does |
 | --- | --- |
 | Post feed / Approved / Sources | Review X posts, shortlist, manage monitored accounts |
 | Assured SuperCoins | Deals from the saved watch-target list; UI shows cashback **> 50%** of price |
-| Manual SuperCoins | Hand-picked watches; add only when yellow banner is present; auto scan + Telegram |
+| Manual SuperCoins | Hand-picked watches; add only when yellow banner is present; buy-box probe + Telegram |
+| Buy-box probe | Live dual-worker progress (VM SSH + local Mac status); in-stock when SuperCoins cashback **> 50%** and Notify Me is off |
 | Pincode stock | Paste a Flipkart URL → city/pincode deliverability (Flipkart / Minutes channels) |
 | Gold catalogue | Live 24K catalogue scan: price, stock, ₹/g vs threshold |
 
@@ -52,7 +68,8 @@ Full variable list lives in `.env.example`. Common groups:
 | ExtraPe | `EXTRAPE_ACCESS_TOKEN`, `EXTRAPE_REMEMBER_ME_TOKEN`, optional `EXTRAPE_COOKIE` |
 | Ollama AI | `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `AI_TIMEOUT_MS` |
 | Manual SuperCoins + Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (`-100…`), `FLIPKART_COOKIE`, `MANUAL_SUPERCOIN_*`, `APP_PUBLIC_BASE_URL`, `EARNLY_AUTH_TOKEN` (primary Flipkart affiliate; ExtraPe fallback) |
-| VM ops / live logs | `VM_HOST`, `SSH_KEY` (used by cookie sync + `/api/vm-logs`) |
+| Availability probe | `AVAILABILITY_PROBE_TELEGRAM`, `AVAILABILITY_PROBE_CONCURRENCY`, optional `AVAILABILITY_PROBE_SHARD_CONCURRENCY` (CLI `--worker=` for dual shards; see `.env.example`) |
+| VM ops / live logs | `VM_HOST`, `SSH_KEY` (used by cookie sync + `/api/vm-logs` + VM probe panel) |
 | Assured / Scrapling | `FLIPKART_SCRAPLING_*` |
 | Gold catalogue | `GOLD_CATALOGUE_*`, `GOLD_DEALS_*` |
 | BLINKDEAL | `BLINKDEAL_*` |
@@ -71,6 +88,7 @@ SQL migrations live in `db/migrations/` and are tracked in `schema_migrations`.
 | `007`–`009` | Cached SuperCoin deals + affiliate link state |
 | `010`–`011` | Flipkart product catalogue + offer search |
 | `012`–`016` | Manual SuperCoins watches, stock/pins, scan progress, Telegram notify state, Extrape affiliates |
+| `028` | Availability-probe shard column `probe_worker` (`worker-1` \| `worker-2`) |
 
 ## npm scripts (reference)
 
@@ -79,17 +97,16 @@ SQL migrations live in `db/migrations/` and are tracked in `schema_migrations`.
 | `npm run dev` / `build` / `start` | Next.js app |
 | `npm run db:migrate` / `db:seed` / `db:resolve-links` | Schema + optional demo + `t.co` backfill |
 | `npm run worker` | X timeline poller (Agent Reach) |
-| `npm run worker:blinkdeal` | Myntra BLINKDEAL monitor |
+| `npm run worker:blinkdeal` / `worker:blinkdeal:cart` / `worker:blinkdeal:status-notify` | Myntra Blinkdeal workers |
 | `npm run scan:flipkart-supercoins:http` | Assured SuperCoins HTTP refresh → `.dealradar/flipkart-target-supercoins.json` |
-| `npm run scan:flipkart-manual-supercoins` | One Manual SuperCoins pass (banner + stock) |
-| `npm run scan:flipkart-manual-supercoins:loop` | Continuous Manual scan loop (production) |
 | `npm run telegram:poll` | Telegram **View locations** long-poller (production) |
 | `npm run telegram:test` | Send a test Telegram message |
-| `npm run affiliate:manual-supercoins` | Backfill Extrape links for Manual watches |
+| `npm run affiliate:manual-supercoins` | Backfill Earnly/ExtraPe links for Manual watches |
+| `npm run probe:rebalance-workers` | Rebalance Manual watches across probe shards |
 | `npm run flipkart:export-cookie` | Export Flipkart cookie from local Chrome profile |
-| `npm run flipkart:sync-cookie-vm` | Push cookie to VM `.env` and restart scan loop |
+| `npm run flipkart:sync-cookie-vm` | Push cookie to VM `.env` (restart probe shards after if buy-box signals look logged-out) |
 | `npm run oci:vm:start` / `stop` / `status` | Soft-start / soft-stop / status the Oracle Compute VM (`scripts/oci-vm-ctl.sh`) |
-| `npm run oci:workers:start` / `stop` / `status` | Cutover scan+poll Mac ↔ VM (`scripts/oci-vm-workers.sh`) |
+| `npm run oci:workers:start` / `stop` / `status` | Legacy Mac ↔ VM cutover helper (poll only on VM start; MSC scan not started) |
 | `npm run scan:flipkart-pincodes` | CLI pincode stock (`scripts/flipkart-pincode-stock.py`) |
 | `npm run scan:gold-catalogue-watch` | Gold catalogue watcher |
 | `npm run scan:multistore-gold` | Independent multi-store 24K gold POC |
@@ -100,35 +117,51 @@ SQL migrations live in `db/migrations/` and are tracked in `schema_migrations`.
 
 ## Manual SuperCoins (primary production path)
 
-Hand-picked Flipkart products. A watch is **added** only when the yellow SuperCoins banner is present. Eligibility for alerts:
+Hand-picked Flipkart products. A watch is **added** only when the yellow SuperCoins banner is present. Live buyability is tracked by the **availability probe** (not the old full-catalogue MSC scan).
 
-- logged-in session (`session === 'in'`)
-- banner present
-- SuperCoins cashback **> 50%** of price
+### Buy-box probe (live)
 
-### Behaviour
+Continuous dual-shard loop on the VM (`dealradar-probe-1` / `dealradar-probe-2`):
 
-- Scans every **active** watch (eligible and not). When the offer drops, the row stays: `eligible = false`, `has_banner = false`.
-- The catalogue UI currently lists **banner** watches (`has_banner`); non-banner rows remain in Neon and keep scanning.
-- Stock uses normal Flipkart pincode workers; pins + seller are stored for Telegram DMs.
-- Telegram channel alert fires when an **eligible** watch goes newly in stock (seller-matched pins). Restocks use a “Back in stock” header only after a prior notify.
-- Catalogue / Pincode stock **Post to Telegram**: live Flipkart city-pin stock pass; posts to the channel only if seller-matched pins are in stock (success/fail toast). Pincode page button sits next to Stop.
+- Loads active watches with scan alerts on, filtered by `probe_worker` (`worker-1` \| `worker-2`).
+- Per SKU: Flipkart PDP buy-box signals — SuperCoins banner **> 50%**, Notify Me, Change address.
+- **Buyable somewhere** = banner on + Notify Me off (UI “In stock”).
+- Optional Telegram from the probe when `AVAILABILITY_PROBE_TELEGRAM=on` (debounce via `notify_debounce` / env).
+- Dashboard **Buy-box probe** panel: VM via SSH merge of both shard JSON reports; Mac reads local `.dealradar/manual-supercoin-availability-probe.worker-*.json` when present.
+- Reports are written **atomically**; UI shows Worker 1 / Worker 2 progress bars. Dual mode only when **both** shard files exist (a lone leftover shard must not mask legacy monolith JSON).
+
+Start / replace shards on the VM (after `git pull` + `npm run db:migrate`):
+
+```bash
+bash scripts/pm2-probe-shards.example.sh
+# logs: /tmp/availability-probe-worker-1.log  /tmp/availability-probe-worker-2.log
+```
+
+Single-process fallback (all watches, no `--worker=`): only if you intentionally leave dual mode — delete both shard report/pid files first, and do not set `AVAILABILITY_PROBE_WORKER` in `.env`.
+
+### Behaviour (catalogue + Telegram)
+
+- Catalogue UI lists watches; mute per-SKU scan alerts from the probe panel.
+- Stock pins + seller remain for Telegram DMs (**View locations**).
+- Telegram channel alerts: probe path (when enabled) and/or manual **Post to Telegram** from the probe table.
 - **View locations** (inline button):
   - success → DM pin list + toast `Locations sent to your DM.` (no `?start=` redirect on success)
   - bot never started → open `t.me/<bot>?start=view_locations`
   - not eligible → alert `SuperCoins offer is no longer eligible on this product.`
-  - no pins yet → `No locations saved yet. Wait for the next scan.`
+  - no pins yet → `No locations saved yet. Wait for the next probe pass.`
 
 ### Production workers (Oracle VM)
 
-| Process | Command | Log |
+| pm2 name | Command / entry | Log |
 | --- | --- | --- |
-| Telegram poller | `npm run telegram:poll` | `/tmp/telegram-poll.log` |
-| Scan loop | `npm run scan:flipkart-manual-supercoins:loop` | `/tmp/manual-scan-loop.log` |
+| `dealradar-probe-1` | `tsx --env-file=.env scripts/flipkart-manual-supercoin-availability-probe.ts --worker=worker-1` | `/tmp/availability-probe-worker-1.log` |
+| `dealradar-probe-2` | same with `--worker=worker-2` | `/tmp/availability-probe-worker-2.log` |
+| `dealradar-poll` | `npm run telegram:poll` | `/tmp/telegram-poll.log` |
+| `dealradar-affiliate-switch` | affiliate switcher | pm2 logs |
+| `dealradar-catalogue` | catalogue HTTP | pm2 logs |
+| `blinkdeal_tele_notify_poll` | `npm run worker:blinkdeal:status-notify` | pm2 logs |
 
-Defaults: `MANUAL_SUPERCOIN_SCAN_INTERVAL_MS=60000`, `MANUAL_SUPERCOIN_STOCK_WORKERS=3` on small VMs. Prefer `FLIPKART_COOKIE` on the VM (no Chrome profile).
-
-Live log UI: Manual SuperCoins panel → VM logs, or `GET /api/vm-logs?source=scan|poll` (SSH tail / SSE). Requires `VM_HOST` + `SSH_KEY`.
+Prefer `FLIPKART_COOKIE` on the VM (quoted full cookie; truncated `T=…` alone breaks banners). Live poll logs: `GET /api/vm-logs?source=poll` (SSH). Probe status: Buy-box probe panel / `GET /api/flipkart-availability-probe/vm`.
 
 ### Start / stop the Oracle VM (OCI CLI)
 
@@ -146,33 +179,17 @@ Optional overrides (env or `.env`): `OCI_INSTANCE_ID`, `OCI_REGION` (default `ap
 
 Power the box with `oci:vm:*`, then cut workers over with `oci:workers:*` (below).
 
-### Worker cutover Mac ↔ VM (scan + Telegram poll)
+### Worker cutover Mac ↔ VM (legacy helper)
 
-`oci:workers:*` moves **both** scan-loop and telegram-poll between hosts so only one Telegram poller owns `getUpdates`.
+`oci:workers:*` is a cutover helper for Telegram poll (and historically MSC scan). **VM start no longer starts `dealradar-scan`.** Prefer keeping dual probe shards + poll on the VM as documented above; use `scripts/vm-health-check.sh` to verify.
 
 | Command | Effect |
 | --- | --- |
-| `npm run oci:workers:start` | **→ VM:** stop Mac scan+poll, then start both on the VM |
-| `npm run oci:workers:stop` | **→ Mac:** stop VM scan+poll, then start both on Mac (LaunchAgent scan + nohup poll) |
-| `npm run oci:workers:status` | Short line per host: `scan=up/down` + `poll=up/down` (pids) |
+| `npm run oci:workers:start` | **→ VM:** stop Mac helpers, start `dealradar-poll` on VM (does **not** start MSC scan) |
+| `npm run oci:workers:stop` | **→ Mac:** stop VM poll/scan leftovers, start Mac helpers |
+| `npm run oci:workers:status` | Short host status line |
 
-Same script: `./scripts/oci-vm-workers.sh start|stop|status`.
-
-`start` needs the Compute instance **RUNNING** (`npm run oci:vm:start` first). `stop` still starts Mac even if the VM is already powered off / SSH fails. Override host/key via `VM_HOST` / `SSH_KEY` (or `.env`).
-
-Logs: VM `/tmp/manual-scan-loop.log` + `/tmp/telegram-poll.log`; Mac `/tmp/manual-scan-loop.log` + `.dealradar/telegram-bot-poll.log`.
-
-Typical night / morning:
-
-```bash
-# night → OCI
-npm run oci:vm:start
-npm run oci:workers:start
-
-# morning → Mac (then optionally power off the box)
-npm run oci:workers:stop
-npm run oci:vm:stop
-```
+Same script: `./scripts/oci-vm-workers.sh start|stop|status`. Override host/key via `VM_HOST` / `SSH_KEY` (or `.env`).
 
 ### Cookie refresh (Mac → VM)
 
@@ -181,14 +198,14 @@ npm run oci:vm:stop
 npm run flipkart:sync-cookie-vm
 ```
 
-Exports cookie, updates VM `FLIPKART_COOKIE`, restarts the scan loop. Override host/key via `VM_HOST` / `SSH_KEY` (defaults `ubuntu@130.210.34.20`, `~/.ssh/id_ed25519`).
+Exports cookie and updates VM `FLIPKART_COOKIE`. After sync, restart probe shards if buy-box banners look logged-out (`pm2 restart dealradar-probe-1 dealradar-probe-2`). Override host/key via `VM_HOST` / `SSH_KEY` (defaults `ubuntu@130.210.34.20`, `~/.ssh/id_ed25519`).
 
 ### Key code
 
-- UI: `src/components/manual-supercoins-panel.tsx`
-- API: `/api/flipkart-manual-supercoins`, `/api/telegram/poll`, `/api/vm-logs`
-- Lib: `src/lib/manual-supercoin-watches.ts`, `manual-supercoin-notify.ts`, `manual-supercoin-telegram-pins.ts`, `manual-supercoin-affiliate.ts`
-- Scripts: `scripts/flipkart-manual-supercoin-scan.ts`, `manual-supercoin-scan-loop.ts`, `telegram-bot-poll.ts`
+- UI: `src/components/manual-supercoins-panel.tsx`, `src/components/availability-probe-panel.tsx`
+- API: `/api/flipkart-manual-supercoins`, `/api/flipkart-availability-probe`, `/api/flipkart-availability-probe/vm`, `/api/vm-logs`
+- Lib: `src/lib/manual-supercoin-watches.ts`, `manual-supercoin-availability-probe.ts`, `manual-supercoin-notify.ts`, `manual-supercoin-telegram-pins.ts`, `manual-supercoin-affiliate.ts`, `vm-logs.ts`
+- Scripts: `scripts/flipkart-manual-supercoin-availability-probe.ts`, `pm2-probe-shards.example.sh`, `rebalance-probe-workers.ts`, `telegram-bot-poll.ts`, `vm-health-check.sh`
 
 ---
 
@@ -312,7 +329,7 @@ docker compose ps
 
 ### Manual SuperCoins / Flipkart session issues on VM
 
-Refresh cookie from Mac: `npm run flipkart:sync-cookie-vm`. Check `/tmp/manual-scan-loop.log` and VM logs in the Manual SuperCoins panel.
+Refresh cookie from Mac: `npm run flipkart:sync-cookie-vm`, then `pm2 restart dealradar-probe-1 dealradar-probe-2`. Check `/tmp/availability-probe-worker-1.log` / `-2.log` and the Buy-box probe panel.
 
 ### Telegram View locations
 
@@ -360,24 +377,25 @@ Paste when asking an AI to operate this stack:
 ```text
 DealRadar ops context:
 
-- Repo: DealRadar-Monitor (branch feat/goal-deals or current working branch).
+- Repo: DealRadar-Monitor (usually main).
 - Shared DB: Neon Postgres via DATABASE_URL (direct host, not -pooler).
-- Oracle VM (default ubuntu@130.210.34.20, SSH ~/.ssh/id_ed25519).
+- Oracle VM (default ubuntu@130.210.34.20, SSH ~/.ssh/id_ed25519). E3.Flex 2 OCPU / 8 GiB typical.
 - Start/stop VM: npm run oci:vm:start|stop|status (scripts/oci-vm-ctl.sh; needs oci CLI).
-- Worker cutover: npm run oci:workers:start (→ VM, stops Mac) | stop (→ Mac, stops VM) | status.
-- VM workers that must stay up when on OCI:
-  1) npm run telegram:poll → /tmp/telegram-poll.log
-  2) npm run scan:flipkart-manual-supercoins:loop → /tmp/manual-scan-loop.log
-- VM uses FLIPKART_COOKIE. Mac profile: .scrapling/flipkart-profile.
-- Cookie refresh from Mac: npm run flipkart:sync-cookie-vm
-- Only one telegram poller globally — oci:workers cutover enforces Mac ↔ VM.
-- Manual SuperCoins: scan all active watches; eligible flips false when offer drops (row kept).
-- UI list is banner-filtered; Neon still holds non-banner watches.
-- View locations: DM pins; not eligible → "SuperCoins offer is no longer eligible on this product."
-- Live logs: /api/vm-logs?source=scan|poll (needs VM_HOST + SSH_KEY).
+- Live VM stack (pm2): dealradar-probe-1, dealradar-probe-2, dealradar-poll,
+  dealradar-affiliate-switch, dealradar-catalogue, blinkdeal_tele_notify_poll.
+- Do NOT start or count dealradar-scan (legacy MSC catalogue scan — removed from npm scripts).
+- Dual probe: bash scripts/pm2-probe-shards.example.sh
+  logs /tmp/availability-probe-worker-1.log and -2.log
+  CLI --worker= only; never AVAILABILITY_PROBE_WORKER in shared .env
+  AVAILABILITY_PROBE_CONCURRENCY (e.g. 32) → ~half per shard
+- Health: ./scripts/vm-health-check.sh (ignores dealradar-scan)
+- Deploy: commit → push → VM git pull (GIT_USER/GIT_PASS in VM .env) → restart only what changed
+- VM uses FLIPKART_COOKIE (full quoted cookie). Cookie refresh: npm run flipkart:sync-cookie-vm then restart probes.
+- Only one telegram poller globally.
+- Buy-box probe UI: /api/flipkart-availability-probe/vm (SSH merge both shards).
+- View locations: DM pins via telegram:poll.
 - Do not print or commit secrets (.env, cookies, tokens, GIT_PASS).
-- Key paths: manual-supercoins-panel, /api/flipkart-manual-supercoins, migrations 012–016,
-  telegram-bot-poll.ts, manual-supercoin-telegram-pins.ts.
+- Ops memory: local MEMORY.md (gitignored) + .cursor/rules/dealradar-ops-memory.mdc
 
 Task: <what you need>
 ```
