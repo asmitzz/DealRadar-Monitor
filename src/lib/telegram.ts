@@ -112,7 +112,27 @@ export async function editTelegramMessageText(input: {
     text: input.text.slice(0, 3900),
     parse_mode: input.parseMode ?? 'HTML',
     disable_web_page_preview: true,
-    ...(input.inlineKeyboard?.length
+    ...(input.inlineKeyboard
+      ? { reply_markup: { inline_keyboard: input.inlineKeyboard } }
+      : {}),
+  }, input.botToken);
+}
+
+/** Edit caption on a photo/media message (stock alerts often post as photos). */
+export async function editTelegramMessageCaption(input: {
+  chatId: string | number;
+  messageId: number;
+  caption: string;
+  parseMode?: 'HTML' | 'Markdown' | 'MarkdownV2';
+  inlineKeyboard?: TelegramInlineKeyboardButton[][];
+  botToken?: string;
+}) {
+  return telegramApi('editMessageCaption', {
+    chat_id: input.chatId,
+    message_id: input.messageId,
+    caption: input.caption.slice(0, 1024),
+    parse_mode: input.parseMode ?? 'HTML',
+    ...(input.inlineKeyboard
       ? { reply_markup: { inline_keyboard: input.inlineKeyboard } }
       : {}),
   }, input.botToken);

@@ -16,6 +16,10 @@ import {
   readProductPageSeller,
 } from '../src/lib/flipkart-supercoins';
 import {
+  armManualSupercoinFlickerConfirm,
+  maybeConfirmOrRetractManualSupercoinFlicker,
+} from '../src/lib/manual-supercoin-flicker-confirm';
+import {
   applyManualSupercoinNotifyDebounce,
   decideManualSupercoinStockNotify,
   detectManualSupercoinPriceChange,
@@ -329,6 +333,36 @@ async function applyProbeStockAndMaybeNotify(input: {
     ? Math.max(1, Number(watch.stockDeliverableCount ?? 0) || 1)
     : 0;
 
+  // Fast post → if buyable flips off within confirm window: <8s delete, else edit
+  // to "False alert"; clear notify cadence so a real wave can re-alert.
+  if (telegramEnabled) {
+    const flicker = await maybeConfirmOrRetractManualSupercoinFlicker({
+      productId: watch.productId,
+      inStock,
+      label: watch.title || watch.label,
+    });
+    if (flicker.action === 'retracted') {
+      // Only mirror DB clears into in-memory watch after Telegram succeeded.
+      if (flicker.ok) {
+        watch.lastStockNotifiedAt = null;
+        if (flicker.mode === 'deleted') watch.lastTelegramMessageId = null;
+      }
+      console.log(JSON.stringify({
+        event: 'availability_telegram_flicker_retracted',
+        pid: watch.productId,
+        messageId: flicker.messageId,
+        mode: flicker.mode,
+        ok: flicker.ok,
+        error: flicker.error,
+      }));
+    } else if (flicker.action === 'confirmed') {
+      console.log(JSON.stringify({
+        event: 'availability_telegram_flicker_confirmed',
+        pid: watch.productId,
+      }));
+    }
+  }
+
   const debounced = applyManualSupercoinNotifyDebounce({
     notifyDebounce: watch.notifyDebounce === true,
     inStock,
@@ -464,6 +498,11 @@ async function applyProbeStockAndMaybeNotify(input: {
         await setManualSupercoinTelegramMessageId(watch.productId, result.messageId).catch(() => undefined);
       }
       watch.lastTelegramMessageId = result.messageId;
+      armManualSupercoinFlickerConfirm({
+        productId: watch.productId,
+        messageId: result.messageId,
+        label: watch.title || watch.label,
+      });
       console.log(JSON.stringify({
         event: 'availability_telegram_notified',
         pid: watch.productId,
@@ -474,6 +513,7 @@ async function applyProbeStockAndMaybeNotify(input: {
         previousPrice,
         price: nextPrice,
         messageId: result.messageId ?? undefined,
+        flickerConfirm: true,
       }));
       return { sent: true as const, kind, messageId: result.messageId };
     }
