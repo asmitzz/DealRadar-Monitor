@@ -14,10 +14,12 @@ test('false-alert copy is user-facing English', () => {
   const text = formatManualSupercoinFlickerGoneMessage({
     label: 'Titan Analog Watch',
     productId: 'WAT123',
+    buyUrl: 'https://fkrt.co/exampleBuy',
   });
   assert.match(text, /False alert/);
   assert.match(text, /blinked for a few seconds/);
   assert.match(text, /Titan Analog Watch/);
+  assert.match(text, /<a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/);
   assert.doesNotMatch(text, /sorry|Notify Me|OOS|false blink/i);
 });
 

@@ -503,6 +503,7 @@ async function applyProbeStockAndMaybeNotify(input: {
         productId: watch.productId,
         messageId: result.messageId,
         label: watch.title || watch.label,
+        buyUrl,
       });
       console.log(JSON.stringify({
         event: 'availability_telegram_notified',

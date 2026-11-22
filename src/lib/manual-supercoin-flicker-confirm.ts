@@ -13,6 +13,8 @@ export type ManualSupercoinFlickerPending = {
   postedAtMs: number;
   /** Original stock alert text — kept for logs only. */
   label?: string | null;
+  /** Affiliate buy URL shown under the title on False alert edit. */
+  buyUrl?: string | null;
 };
 
 const pendingByProduct = new Map<string, ManualSupercoinFlickerPending>();
@@ -56,6 +58,7 @@ export function armManualSupercoinFlickerConfirm(input: {
   productId: string;
   messageId: number | null | undefined;
   label?: string | null;
+  buyUrl?: string | null;
   nowMs?: number;
 }) {
   if (!availabilityProbeFlickerConfirmEnabled()) return;
@@ -70,6 +73,7 @@ export function armManualSupercoinFlickerConfirm(input: {
     messageId: input.messageId,
     postedAtMs: input.nowMs ?? Date.now(),
     label: input.label ?? null,
+    buyUrl: input.buyUrl ?? null,
   });
 }
 
@@ -89,14 +93,21 @@ export function resetManualSupercoinFlickerConfirmForTests() {
 export function formatManualSupercoinFlickerGoneMessage(input: {
   label?: string | null;
   productId?: string | null;
+  /** Affiliate / buy URL shown under the title (same as stock alert). */
+  buyUrl?: string | null;
 }) {
   const name = escapeHtml((input.label || input.productId || 'Deal').trim() || 'Deal');
+  const buyUrl = String(input.buyUrl || '').trim();
+  const buyLink = buyUrl
+    ? `<a href="${escapeHtml(buyUrl)}">${escapeHtml(buyUrl)}</a>`
+    : null;
   return [
     `<b>False alert</b>`,
     name,
-    ``,
+    buyLink,
+    buyLink ? `` : null,
     `This deal only blinked for a few seconds and is gone now. False alert.`,
-  ].join('\n');
+  ].filter((line) => line != null).join('\n');
 }
 
 /**
@@ -107,6 +118,7 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
   messageId: number;
   label?: string | null;
   productId?: string | null;
+  buyUrl?: string | null;
 }) {
   const config = getTelegramConfig();
   if (!config) {
@@ -115,6 +127,7 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
   const text = formatManualSupercoinFlickerGoneMessage({
     label: input.label,
     productId: input.productId,
+    buyUrl: input.buyUrl,
   });
   try {
     await editTelegramMessageText({
@@ -180,6 +193,7 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
   productId: string;
   inStock: boolean;
   label?: string | null;
+  buyUrl?: string | null;
   nowMs?: number;
   confirmMs?: number;
   deleteMs?: number;
@@ -233,6 +247,7 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
       messageId: pending.messageId,
       label: input.label ?? pending.label,
       productId: input.productId,
+      buyUrl: input.buyUrl ?? pending.buyUrl,
     });
     ok = edit.edited;
     error = edit.edited ? undefined : ('error' in edit ? edit.error : edit.reason);
