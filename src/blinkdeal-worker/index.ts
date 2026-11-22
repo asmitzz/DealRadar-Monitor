@@ -341,11 +341,16 @@ async function main() {
       // 8. Mirror cart worker: write app_settings.blinkdeal_status for the extension,
       // then Telegram only on status transitions (avoids a second parallel notify path).
       const priorStatus = storedStatus;
+      const at = new Date();
       const nextStatus = nextBlinkDealAppStatus(storedStatus, {
         active: snapshot.active,
         couponCodes: detectedCodes,
         signature: snapshot.signature,
-        at: new Date(),
+        at,
+        products: snapshot.products.length ? snapshot.products : storedStatus.products,
+        productsFetchedAt: snapshot.products.length
+          ? at.toISOString()
+          : storedStatus.products_fetched_at,
       });
       await setBlinkDealAppStatus(nextStatus);
       storedStatus = nextStatus;

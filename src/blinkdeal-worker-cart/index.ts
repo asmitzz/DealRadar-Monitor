@@ -9,14 +9,17 @@ import {
   BLINKDEAL_CART_CODES,
   fetchMyntraCartCouponPayload,
 } from '@/lib/blinkdeal-cart-fetch';
+import { fetchMyntraGoldCatalogueProducts } from '@/lib/blinkdeal-gold-fetch';
 import {
   BLINKDEAL_STATUS_SETTING_KEY,
   getBlinkDealAppStatus,
   nextBlinkDealAppStatus,
+  pickBlinkDealCatalogueProducts,
   setBlinkDealAppStatus,
   type BlinkDealAppStatus,
 } from '@/lib/blinkdeal-status';
 import { sendNtfy } from '@/lib/ntfy';
+import type { BlinkDealProduct } from '@/lib/blinkdeal';
 
 const BLINKDEAL_CODES = BLINKDEAL_CART_CODES;
 const POLL_MS = Math.max(1000, Number(process.env.BLINKDEAL_CART_POLL_INTERVAL_MS) || 10_000);
@@ -86,6 +89,24 @@ async function fetchCartCoupons(url: string, timeoutMs: number, cookie: string) 
     blinkRows,
     cartCount: Number((payload as { count?: number }).count ?? 0),
   };
+}
+
+async function fetchGoldProductsForActive(
+  timeoutMs: number,
+  cookie: string,
+): Promise<{ products: BlinkDealProduct[] | null; error: string | null }> {
+  try {
+    const products = await fetchMyntraGoldCatalogueProducts({
+      timeoutMs,
+      cookie,
+    });
+    return { products, error: null };
+  } catch (caught) {
+    return {
+      products: null,
+      error: caught instanceof Error ? caught.message : String(caught),
+    };
+  }
 }
 
 function memoryFromAppStatus(stored: BlinkDealAppStatus) {
@@ -241,11 +262,35 @@ async function main() {
         });
       }
 
+      let catalogue: { products: BlinkDealProduct[]; products_fetched_at: string | null } = {
+        products: storedStatus.products,
+        products_fetched_at: storedStatus.products_fetched_at,
+      };
+      let goldFetchError: string | null = null;
+      if (snapshot.active) {
+        const gold = await fetchGoldProductsForActive(env.BLINKDEAL_TIMEOUT_MS, cookie);
+        goldFetchError = gold.error;
+        catalogue = pickBlinkDealCatalogueProducts({
+          fetched: gold.products,
+          previous: storedStatus,
+          now: checkedAt,
+        });
+        if (goldFetchError) {
+          log('blinkdeal_cart_gold_fetch_failed', {
+            error: goldFetchError.slice(0, 300),
+            reusedProducts: catalogue.products.length,
+            productsFetchedAt: catalogue.products_fetched_at,
+          });
+        }
+      }
+
       const nextStatus = nextBlinkDealAppStatus(storedStatus, {
         active: snapshot.active,
         couponCodes: detectedCodes,
         signature: snapshot.signature,
         at: checkedAt,
+        products: catalogue.products,
+        productsFetchedAt: catalogue.products_fetched_at,
       });
       try {
         await setBlinkDealAppStatus(nextStatus);
@@ -279,6 +324,9 @@ async function main() {
         appStatus: storedStatus.status,
         lastActive: storedStatus.last_active,
         lastEndedAt: storedStatus.last_ended_at,
+        productCount: storedStatus.products.length,
+        productsFetchedAt: storedStatus.products_fetched_at,
+        goldFetchError,
         durationMs: Date.now() - started,
         nextCheckMs: interval,
       });

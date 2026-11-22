@@ -18,7 +18,10 @@ export type BlinkDealStatusEvent =
       liveDurationMs: number | null;
     };
 
-/** Stable compare for app_settings.blinkdeal_status — same value ⇒ no Telegram. */
+/**
+ * Stable compare for app_settings.blinkdeal_status — same value ⇒ no Telegram.
+ * Intentionally ignores `products` / `products_fetched_at` so catalogue refreshes do not spam alerts.
+ */
 export function blinkDealStatusEqual(
   left: BlinkDealAppStatus,
   right: BlinkDealAppStatus,

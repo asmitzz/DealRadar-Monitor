@@ -1,4 +1,9 @@
+import type { BlinkDealProduct } from './blinkdeal';
+
 export const BLINKDEAL_STATUS_SETTING_KEY = 'blinkdeal_status';
+
+/** Reuse last gold catalogue for Top 5 if a fresh fetch fails (cart writer). */
+export const BLINKDEAL_PRODUCTS_MAX_AGE_MS = 30 * 60 * 1000;
 
 export type BlinkDealAppStatus = {
   status: 'active' | 'inactive';
@@ -9,7 +14,52 @@ export type BlinkDealAppStatus = {
   coupon_codes: string[];
   /** Last observed deal signature — used to avoid restart false alerts. */
   signature: string | null;
+  /**
+   * Gold-coin catalogue snapshot for Telegram Top 5 (written by cart; notify must not hit Myntra).
+   * Product-only refreshes must not trigger Telegram (see blinkDealStatusEqual).
+   */
+  products: BlinkDealProduct[];
+  products_fetched_at: string | null;
 };
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+export function parseBlinkDealStoredProduct(raw: unknown): BlinkDealProduct | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const row = raw as Record<string, unknown>;
+  const productId = Number(row.productId);
+  if (!Number.isFinite(productId)) return null;
+  const productName = typeof row.productName === 'string' ? row.productName : '';
+  if (!productName) return null;
+  const productUrl = typeof row.productUrl === 'string' ? row.productUrl : '';
+  if (!productUrl) return null;
+  const sellingPrice = Number(row.sellingPrice);
+  const couponPrice = Number(row.couponPrice);
+  if (!Number.isFinite(sellingPrice) || !Number.isFinite(couponPrice)) return null;
+  const couponCode = typeof row.couponCode === 'string' ? row.couponCode : '';
+  return {
+    productId,
+    productName,
+    brand: typeof row.brand === 'string' ? row.brand : null,
+    productUrl,
+    imageUrl: typeof row.imageUrl === 'string' ? row.imageUrl : null,
+    weightGrams: isFiniteNumber(row.weightGrams) ? row.weightGrams : null,
+    purityFineness: isFiniteNumber(row.purityFineness) ? row.purityFineness : null,
+    purityLabel: typeof row.purityLabel === 'string' ? row.purityLabel : null,
+    sellingPrice,
+    couponPrice,
+    couponCode,
+    couponDiscount: isFiniteNumber(row.couponDiscount) ? row.couponDiscount : null,
+    couponPercent: isFiniteNumber(row.couponPercent) ? row.couponPercent : null,
+    available: typeof row.available === 'boolean' ? row.available : null,
+    inventoryCount: isFiniteNumber(row.inventoryCount) ? row.inventoryCount : null,
+    effectivePricePerFineGram: isFiniteNumber(row.effectivePricePerFineGram)
+      ? row.effectivePricePerFineGram
+      : null,
+  };
+}
 
 export function emptyBlinkDealAppStatus(): BlinkDealAppStatus {
   return {
@@ -18,6 +68,8 @@ export function emptyBlinkDealAppStatus(): BlinkDealAppStatus {
     last_ended_at: null,
     coupon_codes: [],
     signature: null,
+    products: [],
+    products_fetched_at: null,
   };
 }
 
@@ -26,6 +78,11 @@ export function parseBlinkDealAppStatus(raw: string | null | undefined): BlinkDe
   try {
     const parsed = JSON.parse(raw) as Partial<BlinkDealAppStatus> & { status?: unknown };
     const status = parsed.status === 'active' ? 'active' : 'inactive';
+    const products = Array.isArray(parsed.products)
+      ? parsed.products
+        .map((item) => parseBlinkDealStoredProduct(item))
+        .filter((item): item is BlinkDealProduct => Boolean(item))
+      : [];
     return {
       status,
       last_active: typeof parsed.last_active === 'string' ? parsed.last_active : null,
@@ -34,6 +91,10 @@ export function parseBlinkDealAppStatus(raw: string | null | undefined): BlinkDe
         ? parsed.coupon_codes.filter((code): code is string => typeof code === 'string')
         : [],
       signature: typeof parsed.signature === 'string' ? parsed.signature : null,
+      products,
+      products_fetched_at: typeof parsed.products_fetched_at === 'string'
+        ? parsed.products_fetched_at
+        : null,
     };
   } catch {
     if (raw === 'active' || raw === 'inactive') {
@@ -43,6 +104,31 @@ export function parseBlinkDealAppStatus(raw: string | null | undefined): BlinkDe
   }
 }
 
+/**
+ * Prefer a fresh gold fetch; otherwise reuse prior products if younger than 30 minutes.
+ */
+export function pickBlinkDealCatalogueProducts(input: {
+  fetched: BlinkDealProduct[] | null | undefined;
+  previous: BlinkDealAppStatus;
+  now?: Date;
+}): { products: BlinkDealProduct[]; products_fetched_at: string | null } {
+  if (input.fetched && input.fetched.length > 0) {
+    return {
+      products: input.fetched,
+      products_fetched_at: (input.now ?? new Date()).toISOString(),
+    };
+  }
+  const priorProducts = input.previous.products || [];
+  const priorAt = input.previous.products_fetched_at;
+  if (priorProducts.length && priorAt) {
+    const age = (input.now ?? new Date()).getTime() - Date.parse(priorAt);
+    if (Number.isFinite(age) && age >= 0 && age < BLINKDEAL_PRODUCTS_MAX_AGE_MS) {
+      return { products: priorProducts, products_fetched_at: priorAt };
+    }
+  }
+  return { products: [], products_fetched_at: null };
+}
+
 export function nextBlinkDealAppStatus(
   previous: BlinkDealAppStatus | null | undefined,
   input: {
@@ -50,12 +136,19 @@ export function nextBlinkDealAppStatus(
     couponCodes: string[];
     signature: string | null;
     at?: Date;
+    /** When set, replaces catalogue snapshot; when omitted, prior products are preserved. */
+    products?: BlinkDealProduct[];
+    productsFetchedAt?: string | null;
   },
 ): BlinkDealAppStatus {
   const prior = previous ?? emptyBlinkDealAppStatus();
   const at = (input.at ?? new Date()).toISOString();
   const wasActive = prior.status === 'active';
   const isActive = input.active;
+  const products = input.products !== undefined ? input.products : prior.products;
+  const products_fetched_at = input.productsFetchedAt !== undefined
+    ? input.productsFetchedAt
+    : prior.products_fetched_at;
 
   if (!wasActive && isActive) {
     return {
@@ -64,6 +157,8 @@ export function nextBlinkDealAppStatus(
       last_ended_at: null,
       coupon_codes: input.couponCodes,
       signature: input.signature,
+      products,
+      products_fetched_at,
     };
   }
 
@@ -74,6 +169,8 @@ export function nextBlinkDealAppStatus(
       last_ended_at: null,
       coupon_codes: input.couponCodes,
       signature: input.signature,
+      products,
+      products_fetched_at,
     };
   }
 
@@ -84,6 +181,8 @@ export function nextBlinkDealAppStatus(
       last_ended_at: at,
       coupon_codes: input.couponCodes,
       signature: input.signature,
+      products,
+      products_fetched_at,
     };
   }
 
@@ -93,6 +192,8 @@ export function nextBlinkDealAppStatus(
     last_ended_at: prior.last_ended_at,
     coupon_codes: input.couponCodes,
     signature: input.signature,
+    products,
+    products_fetched_at,
   };
 }
 

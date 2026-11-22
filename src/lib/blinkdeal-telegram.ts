@@ -1,7 +1,4 @@
-import {
-  parseBlinkDealHtml,
-  type BlinkDealProduct,
-} from './blinkdeal';
+import type { BlinkDealProduct } from './blinkdeal';
 import {
   buildBlinkDealEndedTelegramMessage,
   prepareBlinkDealTelegramLiveMessage,
@@ -13,8 +10,15 @@ import {
 import type { BlinkDealAppStatus } from './blinkdeal-status';
 import { getTelegramConfig, sendTelegramMessage } from './telegram';
 
-const GOLD_PAGE = 'https://www.myntra.com/gold-coin';
-const FETCH_TIMEOUT_MS = 12_000;
+/** Default OFF. Set FF_BLINKDEAL_TELEGRAM=true to post LIVE/ended channel alerts. */
+export function blinkdealTelegramAlertsEnabled(): boolean {
+  const raw = String(
+    process.env.FF_BLINKDEAL_TELEGRAM || process.env.BLINKDEAL_TELEGRAM_ALERTS || '',
+  )
+    .trim()
+    .toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+}
 
 export type BlinkDealTelegramDispatchResult = {
   events: BlinkDealStatusEvent[];
@@ -23,47 +27,39 @@ export type BlinkDealTelegramDispatchResult = {
   errors: string[];
 };
 
-async function fetchGoldCatalogueProducts(): Promise<BlinkDealProduct[]> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const response = await fetch(GOLD_PAGE, {
-      signal: controller.signal,
-      cache: 'no-store',
-      headers: {
-        accept: 'text/html',
-        'user-agent': 'DealRadar/0.1 (+blinkdeal telegram top-5)',
-      },
-    });
-    const html = await response.text();
-    if (!response.ok) {
-      throw new Error(`Myntra gold page returned HTTP ${response.status}`);
-    }
-    return parseBlinkDealHtml(html).products;
-  } finally {
-    clearTimeout(timer);
-  }
+/** Catalogue for Top 5 — Neon snapshot from cart (never fetch Myntra from notify/VM). */
+export function resolveBlinkDealTelegramProducts(input: {
+  next: BlinkDealAppStatus;
+  previous: BlinkDealAppStatus;
+  products?: BlinkDealProduct[];
+}): BlinkDealProduct[] {
+  if (input.products?.length) return input.products;
+  if (input.next.products?.length) return input.next.products;
+  if (input.previous.products?.length) return input.previous.products;
+  return [];
 }
 
-async function liveText(event: Extract<BlinkDealStatusEvent, { type: 'activated' | 'changed' }>, products?: BlinkDealProduct[]) {
+async function liveText(
+  event: Extract<BlinkDealStatusEvent, { type: 'activated' | 'changed' }>,
+  products?: BlinkDealProduct[],
+) {
   const codes = event.next.coupon_codes.length
     ? event.next.coupon_codes
     : event.previous.coupon_codes;
-  let list = products;
-  if (!list?.length) {
-    try {
-      list = await fetchGoldCatalogueProducts();
-    } catch {
-      list = [];
-    }
-  }
+  const list = resolveBlinkDealTelegramProducts({
+    next: event.next,
+    previous: event.previous,
+    products,
+  });
   return prepareBlinkDealTelegramLiveMessage(codes, list);
 }
 
 /**
  * When `app_settings.blinkdeal_status` flips, post Telegram:
- * - activated/changed → live + top 5 cheapest (₹/g)
+ * - activated/changed → live + top 5 cheapest (₹/g) from stored catalogue products
  * - ended → "Blinkdeal ended in xx mins"
+ *
+ * Does not fetch Myntra — cart writes `products` onto the status payload.
  */
 export async function dispatchBlinkDealStatusTelegram(input: {
   previous: BlinkDealAppStatus;
