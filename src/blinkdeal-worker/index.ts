@@ -7,6 +7,10 @@ import {
   parseBlinkDealCartResponse,
   parseBlinkDealHtml,
 } from '@/lib/blinkdeal';
+import {
+  BLINKDEAL_CART_CODES,
+  fetchMyntraCartCouponPayload,
+} from '@/lib/blinkdeal-cart-fetch';
 
 import {
   heartbeat,
@@ -20,10 +24,13 @@ import {
   nextBlinkDealAppStatus,
   setBlinkDealAppStatus,
 } from '@/lib/blinkdeal-status';
-import { dispatchBlinkDealStatusTelegram } from '@/lib/blinkdeal-telegram';
+import {
+  blinkdealTelegramAlertsEnabled,
+  dispatchBlinkDealStatusTelegram,
+} from '@/lib/blinkdeal-telegram';
 import { getTelegramConfig, sendTelegramMessage } from '@/lib/telegram';
 
-const BLINKDEAL_CODES = ['BLINKDEAL6', 'BLINKDEAL8', 'BLINKDEAL60'] as const;
+const BLINKDEAL_CODES = BLINKDEAL_CART_CODES;
 
 const MAX_CONSECUTIVE_FAILURES = 5;
 
@@ -178,74 +185,18 @@ async function fetchCartCoupons(
   timeoutMs: number,
   cookie?: string,
 ) {
-  const controller = new AbortController();
-
-  const timer = setTimeout(
-    () => controller.abort(),
+  const { status, payload } = await fetchMyntraCartCouponPayload({
+    url,
     timeoutMs,
-  );
-
-  try {
-    const response = await fetch(url, {
-      method: 'PUT',
-      cache: 'no-store',
-      signal: controller.signal,
-
-      headers: {
-        accept: 'application/json',
-        'content-type': 'application/json',
-        'x-myntra-public-endpoint': 'true',
-        'user-agent':
-          'DealRadar/0.1 (+local coupon monitoring)',
-        ...(cookie ? { cookie } : {}),
-      },
-
-      body: JSON.stringify(
-        BLINKDEAL_CODES.map((code) => ({
-          code,
-          type: 'coupon',
-        })),
-      ),
-    });
-
-    const raw = await response.text();
-
-    if (!response.ok) {
-      const retryHeader = response.headers.get('retry-after');
-
-      throw Object.assign(
-        new Error(
-          `Myntra coupon endpoint returned HTTP ${response.status}: ${raw.slice(0, 500)}`,
-        ),
-        {
-          status: response.status,
-          retryAfterSeconds: retryHeader
-            ? Number(retryHeader) || undefined
-            : undefined,
-        },
-      );
-    }
-
-    let payload: unknown;
-
-    try {
-      payload = JSON.parse(raw);
-    } catch {
-      throw new Error(
-        `Myntra coupon endpoint returned invalid JSON: ${raw.slice(0, 500)}`,
-      );
-    }
-
-    const snapshot = parseBlinkDealCartResponse(payload);
-
-    return {
-      snapshot,
-      responseStatus: response.status,
-      responseShape: summarizeJsonShape(payload),
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+    cookie,
+    codes: BLINKDEAL_CODES,
+  });
+  const snapshot = parseBlinkDealCartResponse(payload);
+  return {
+    snapshot,
+    responseStatus: status,
+    responseShape: summarizeJsonShape(payload),
+  };
 }
 
 async function main() {
@@ -400,21 +351,31 @@ async function main() {
       storedStatus = nextStatus;
 
       let notificationStatus = 'not_triggered';
-      const telegram = await dispatchBlinkDealStatusTelegram({
-        previous: priorStatus,
-        next: nextStatus,
-        products: snapshot.products,
-      });
-      if (telegram.events.length) {
-        if (telegram.sent > 0) notificationStatus = 'sent';
-        else if (telegram.skipped.length) notificationStatus = 'skipped';
-        else if (telegram.errors.length) notificationStatus = 'failed';
-        log('blinkdeal_status_telegram', {
-          events: telegram.events.map((event) => event.type),
-          sent: telegram.sent,
-          skipped: telegram.skipped,
-          errors: telegram.errors,
+      if (!blinkdealTelegramAlertsEnabled()) {
+        notificationStatus = 'ff_off';
+        log('blinkdeal_status_telegram_ff_off', {
+          previousStatus: priorStatus.status,
+          nextStatus: nextStatus.status,
+          codes: detectedCodes,
+          note: 'Would have sent Telegram — FF_BLINKDEAL_TELEGRAM is off',
         });
+      } else {
+        const telegram = await dispatchBlinkDealStatusTelegram({
+          previous: priorStatus,
+          next: nextStatus,
+          products: snapshot.products,
+        });
+        if (telegram.events.length) {
+          if (telegram.sent > 0) notificationStatus = 'sent';
+          else if (telegram.skipped.length) notificationStatus = 'skipped';
+          else if (telegram.errors.length) notificationStatus = 'failed';
+          log('blinkdeal_status_telegram', {
+            events: telegram.events.map((event) => event.type),
+            sent: telegram.sent,
+            skipped: telegram.skipped,
+            errors: telegram.errors,
+          });
+        }
       }
 
       // 10. Detailed structured logging

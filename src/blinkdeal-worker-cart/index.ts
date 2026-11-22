@@ -6,6 +6,10 @@ import {
   parseBlinkDealCartResponse,
 } from '@/lib/blinkdeal';
 import {
+  BLINKDEAL_CART_CODES,
+  fetchMyntraCartCouponPayload,
+} from '@/lib/blinkdeal-cart-fetch';
+import {
   BLINKDEAL_STATUS_SETTING_KEY,
   getBlinkDealAppStatus,
   nextBlinkDealAppStatus,
@@ -14,7 +18,7 @@ import {
 } from '@/lib/blinkdeal-status';
 import { sendNtfy } from '@/lib/ntfy';
 
-const BLINKDEAL_CODES = ['BLINKDEAL6', 'BLINKDEAL8', 'BLINKDEAL60'] as const;
+const BLINKDEAL_CODES = BLINKDEAL_CART_CODES;
 const POLL_MS = Math.max(1000, Number(process.env.BLINKDEAL_CART_POLL_INTERVAL_MS) || 10_000);
 const ERROR_POLL_MS = Math.max(POLL_MS, Number(process.env.BLINKDEAL_CART_ERROR_POLL_INTERVAL_MS) || 5000);
 const MAX_BACKOFF_MS = Math.max(ERROR_POLL_MS, Number(process.env.BLINKDEAL_CART_MAX_BACKOFF_MS) || 60_000);
@@ -54,64 +58,34 @@ function summarizeJsonShape(value: unknown): Record<string, unknown> {
 }
 
 async function fetchCartCoupons(url: string, timeoutMs: number, cookie: string) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, {
-      method: 'PUT',
-      cache: 'no-store',
-      signal: controller.signal,
-      headers: {
-        accept: 'application/json',
-        'content-type': 'application/json',
-        'x-myntra-public-endpoint': 'true',
-        'user-agent': 'DealRadar/0.1 (+cart-only blinkdeal monitor)',
-        cookie,
-      },
-      body: JSON.stringify(BLINKDEAL_CODES.map((code) => ({ code, type: 'coupon' }))),
-    });
-    const raw = await response.text();
-    if (!response.ok) {
-      const retryHeader = response.headers.get('retry-after');
-      throw Object.assign(
-        new Error(`Myntra coupon endpoint returned HTTP ${response.status}: ${raw.slice(0, 500)}`),
-        {
-          status: response.status,
-          retryAfterSeconds: retryHeader ? Number(retryHeader) || undefined : undefined,
-        },
-      );
-    }
-    let payload: unknown;
-    try {
-      payload = JSON.parse(raw);
-    } catch {
-      throw new Error(`Myntra coupon endpoint returned invalid JSON: ${raw.slice(0, 500)}`);
-    }
-    // Sole writer of app_settings.blinkdeal_status (remote desktop). BLINKDEAL* only.
-    const snapshot = blinkDealCodesOnlySnapshot(parseBlinkDealCartResponse(payload));
-    const rows = [
-      ...(((payload as { applicableCoupons?: unknown[] }).applicableCoupons) || []),
-      ...(((payload as { coupons?: unknown[] }).coupons) || []),
-      ...(((payload as { potentialCoupons?: unknown[] }).potentialCoupons) || []),
-    ];
-    const blinkRows = rows
-      .filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
-      .filter((row) => isBlinkDealCode(String((row as { code?: string }).code || '')))
-      .map((row) => ({
-        code: String((row as { code?: string }).code || '').toUpperCase(),
-        status: (row as { status?: string }).status || null,
-        description: (row as { description?: string }).description || null,
-      }));
-    return {
-      snapshot,
-      responseStatus: response.status,
-      responseShape: summarizeJsonShape(payload),
-      blinkRows,
-      cartCount: Number((payload as { count?: number }).count ?? 0),
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+  const { status, payload } = await fetchMyntraCartCouponPayload({
+    url,
+    timeoutMs,
+    cookie,
+    codes: BLINKDEAL_CODES,
+  });
+  // Sole writer of app_settings.blinkdeal_status (remote desktop). BLINKDEAL* only.
+  const snapshot = blinkDealCodesOnlySnapshot(parseBlinkDealCartResponse(payload));
+  const rows = [
+    ...(((payload as { applicableCoupons?: unknown[] }).applicableCoupons) || []),
+    ...(((payload as { coupons?: unknown[] }).coupons) || []),
+    ...(((payload as { potentialCoupons?: unknown[] }).potentialCoupons) || []),
+  ];
+  const blinkRows = rows
+    .filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
+    .filter((row) => isBlinkDealCode(String((row as { code?: string }).code || '')))
+    .map((row) => ({
+      code: String((row as { code?: string }).code || '').toUpperCase(),
+      status: (row as { status?: string }).status || null,
+      description: (row as { description?: string }).description || null,
+    }));
+  return {
+    snapshot,
+    responseStatus: status,
+    responseShape: summarizeJsonShape(payload),
+    blinkRows,
+    cartCount: Number((payload as { count?: number }).count ?? 0),
+  };
 }
 
 function memoryFromAppStatus(stored: BlinkDealAppStatus) {
