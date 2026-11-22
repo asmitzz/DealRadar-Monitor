@@ -221,10 +221,12 @@ test('formats price-change Telegram headers in English', () => {
     supercoinPercentage: 99.01,
     seller: 'RetailNet',
     locationCount: 67,
+    buyUrl: 'https://fkrt.co/exampleBuy',
     priceChange: 'increased',
   });
   assert.match(increased, /<b>Price increased<\/b>/);
   assert.match(increased, /Price: ₹7,999 → ₹8,299/);
+  assert.match(increased, /<a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/);
   assert.doesNotMatch(increased, /Back in stock/);
 
   const decreased = formatManualSupercoinStockTelegramMessage({
@@ -242,6 +244,7 @@ test('formats price-change Telegram headers in English', () => {
   });
   assert.match(decreased, /<b>Price decreased<\/b>/);
   assert.match(decreased, /Price: ₹8,299 → ₹7,999/);
+  assert.doesNotMatch(decreased, /<a href=/);
 });
 
 test('View locations keeps the banner-seller list when a later pass is weak', () => {

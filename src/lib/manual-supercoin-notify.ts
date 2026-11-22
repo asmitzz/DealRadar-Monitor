@@ -222,6 +222,8 @@ export function formatManualSupercoinStockTelegramMessage(input: {
   supercoinPercentage: number | null;
   seller: string;
   locationCount: number;
+  /** Affiliate / buy URL shown under the title (buttons still use the same URL). */
+  buyUrl?: string | null;
   /** True only after an earlier alert + out-of-stock gap (not first discovery). */
   isRestock?: boolean;
   /** Still in stock, but Flipkart selling price moved. */
@@ -230,6 +232,10 @@ export function formatManualSupercoinStockTelegramMessage(input: {
   const name = escapeHtml(cleanManualSupercoinTitle(input.title, input.label));
   const seller = escapeHtml(decodeHtmlEntities(input.seller));
   const percent = input.supercoinPercentage != null ? formatPercent(input.supercoinPercentage) : null;
+  const buyUrl = String(input.buyUrl || '').trim();
+  const buyLink = buyUrl
+    ? `<a href="${escapeHtml(buyUrl)}">${escapeHtml(buyUrl)}</a>`
+    : null;
   const header = input.priceChange === 'increased'
     ? 'Price increased'
     : input.priceChange === 'decreased'
@@ -245,7 +251,8 @@ export function formatManualSupercoinStockTelegramMessage(input: {
   const lines = [
     ...(header ? [`<b>${header}</b>`, ``] : []),
     `<b>${name}</b>`,
-    ``,
+    buyLink,
+    buyLink ? `` : null,
     priceLine,
     priceLine ? `` : null,
     input.coinAmount != null

@@ -492,6 +492,7 @@ export async function runManualSupercoinScan(options?: {
               supercoinPercentage: check.supercoinPercentage,
               seller,
               locationCount: matchedPins.length,
+              buyUrl,
               // Only after a prior alert (OOS → in again). Fresh first / reminder: no header.
               isRestock: shouldNotifyNewStock ? Boolean(watch.lastStockNotifiedAt) : false,
               priceChange: shouldNotifyPriceChange ? priceChange as ManualSupercoinPriceChange : null,

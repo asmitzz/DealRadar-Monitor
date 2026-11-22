@@ -483,6 +483,7 @@ async function applyProbeStockAndMaybeNotify(input: {
       supercoinPercentage: watch.supercoinPercentage,
       seller,
       locationCount: deliverableCount,
+      buyUrl,
       isRestock: kind === 'restock',
       priceChange: decision.shouldNotifyPriceChange ? priceChange as ManualSupercoinPriceChange : null,
     });

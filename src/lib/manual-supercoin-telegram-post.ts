@@ -110,6 +110,7 @@ export async function postManualSupercoinTelegramAlert(
       supercoinPercentage: watch.supercoinPercentage,
       seller: refresh.seller,
       locationCount: refresh.pins.length,
+      buyUrl,
       isRestock: false,
       priceChange: null,
     });
@@ -201,6 +202,7 @@ export async function postAvailabilityProbeTelegram(
       supercoinPercentage: current.supercoinPercentage,
       seller,
       locationCount,
+      buyUrl,
       isRestock: false,
       priceChange: null,
     });
