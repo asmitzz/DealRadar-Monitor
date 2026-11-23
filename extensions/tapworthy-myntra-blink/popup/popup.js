@@ -1,3 +1,7 @@
+const ENABLE_SET_GRAMS = typeof FF_SET_GRAMS_CHECKOUT === 'boolean' ? FF_SET_GRAMS_CHECKOUT : false;
+const gramsOnly = document.getElementById('gramsOnly');
+const buyOnly = document.getElementById('buyOnly');
+const gramsCheckoutOffHint = document.getElementById('gramsCheckoutOffHint');
 const gramCapInput = document.getElementById('gramCap');
 const armButton = document.getElementById('arm');
 const buyButton = document.getElementById('buy');
@@ -13,8 +17,12 @@ const dealMeta = document.getElementById('dealMeta');
 const watchTitle = document.getElementById('watchTitle');
 const watchMeta = document.getElementById('watchMeta');
 
+if (gramsOnly) gramsOnly.hidden = !ENABLE_SET_GRAMS;
+if (buyOnly) buyOnly.hidden = !ENABLE_SET_GRAMS;
+if (gramsCheckoutOffHint) gramsCheckoutOffHint.hidden = ENABLE_SET_GRAMS;
+
 function setWatching(armed) {
-  armButton.setAttribute('aria-checked', armed ? 'true' : 'false');
+  armButton?.setAttribute('aria-checked', armed ? 'true' : 'false');
 }
 
 function timeAgo(at) {
@@ -36,41 +44,43 @@ function paintSignals(stored) {
 
   if (!status) {
     dealSignal.dataset.state = 'unknown';
-    dealTitle.textContent = 'Deal status';
-    dealMeta.textContent = 'Open Myntra to check';
+    dealTitle.textContent = 'Today’s gold deals';
+    dealMeta.textContent = 'Open Myntra to start';
   } else if (!status.loggedIn) {
     dealSignal.dataset.state = 'off';
-    dealTitle.textContent = 'Not signed in';
-    dealMeta.textContent = 'Log in to Myntra first';
+    dealTitle.textContent = 'Sign in needed';
+    dealMeta.textContent = 'Log in to Myntra in this browser';
   } else if (live) {
     dealSignal.dataset.state = 'live';
-    dealTitle.textContent = 'Blinkdeal is on';
+    dealTitle.textContent = 'Blinkdeal is live';
     dealMeta.textContent = codes.length
-      ? `Coupon ${codes[0]}${checked ? ` · ${checked}` : ''}`
-      : `Live${checked ? ` · ${checked}` : ''}`;
+      ? `Extra savings with ${codes[0]}${checked ? ` · ${checked}` : ''}`
+      : `Special deal is on${checked ? ` · ${checked}` : ''}`;
   } else {
     dealSignal.dataset.state = 'off';
-    dealTitle.textContent = 'Blinkdeal is off';
-    dealMeta.textContent = checked ? `Last checked ${checked}` : 'No live deal right now';
+    dealTitle.textContent = 'Regular prices';
+    dealMeta.textContent = checked
+      ? `Still finds the cheapest 24K · checked ${checked}`
+      : 'We’ll still pick the cheapest 24K for you';
   }
 
   if (driving) {
     watchSignal.dataset.state = 'busy';
-    watchTitle.textContent = 'Checkout in progress';
-    watchMeta.textContent = 'Taking you to payment';
+    watchTitle.textContent = 'Buying for you';
+    watchMeta.textContent = 'Best deal → bag → payment';
   } else if (armed) {
     watchSignal.dataset.state = 'on';
-    watchTitle.textContent = 'Auto-check on';
-    watchMeta.textContent = 'Watching for a live deal';
+    watchTitle.textContent = 'Watching deals';
+    watchMeta.textContent = 'We’ll notice when Blinkdeal goes live';
   } else {
     watchSignal.dataset.state = 'off';
-    watchTitle.textContent = 'Auto-check off';
-    watchMeta.textContent = 'Turn on to watch for deals';
+    watchTitle.textContent = 'Deal watch off';
+    watchMeta.textContent = 'Turn on to get notified when a deal goes live';
   }
 }
 
 function paint(stored) {
-  gramCapInput.value = stored.gramCap ?? 5;
+  if (gramCapInput) gramCapInput.value = stored.gramCap ?? 5;
   if (document.activeElement !== apiBaseUrlInput) {
     apiBaseUrlInput.value = stored.apiBaseUrl || 'https://api.tapworthy.in';
   }
@@ -84,14 +94,36 @@ function paint(stored) {
   const cap = Number(stored.gramCap) || 5;
   const coin = status?.pack?.lines?.[0];
   const only = coin ? `${coin.weightGrams} g × ${coin.quantity}` : `${cap} g`;
-  buyButton.disabled = Boolean(stored.pendingCheckout?.lines?.length);
+  if (buyButton) buyButton.disabled = Boolean(stored.pendingCheckout?.lines?.length);
   statusEl.className = '';
   detailEl.className = '';
+  if (!ENABLE_SET_GRAMS) {
+    if (!status) {
+      statusEl.textContent = 'Buy 24K gold the smart way';
+      detailEl.textContent = 'Open Myntra and tap Buy on a Top 5 pick.';
+      return;
+    }
+    if (!status.loggedIn) {
+      statusEl.textContent = 'Log in to Myntra';
+      detailEl.textContent = 'Use this same browser, then try again.';
+      detailEl.className = 'bad';
+      return;
+    }
+    if (stored.pendingCheckout?.lines?.length) {
+      statusEl.className = 'live';
+      statusEl.textContent = 'Buying for you';
+      detailEl.textContent = 'Follow along on the Myntra tab — best deal to payment.';
+      return;
+    }
+    statusEl.textContent = status.blinkActive ? 'Blinkdeal is live' : 'Top 5 ready on Myntra';
+    detailEl.textContent = 'Tap Buy on a Top 5 pick in the panel.';
+    return;
+  }
   if (!status) {
-    statusEl.textContent = 'Ready when you are';
+    statusEl.textContent = 'Buy 24K gold the smart way';
     detailEl.textContent = armed
-      ? 'Auto-check is on. Keep Myntra open.'
-      : 'Set your grams and tap Buy now.';
+      ? 'Deal watch is on. Keep a Myntra tab open.'
+      : `Set how many grams you want (${cap} g), then tap Find cheapest & checkout.`;
     return;
   }
   if (!status.loggedIn) {
@@ -102,22 +134,22 @@ function paint(stored) {
   }
   if (stored.pendingCheckout?.lines?.length) {
     statusEl.className = 'live';
-    statusEl.textContent = 'Checkout in progress';
-    detailEl.textContent = 'Follow the steps on the Myntra tab.';
+    statusEl.textContent = 'Buying for you';
+    detailEl.textContent = 'Follow along on the Myntra tab — best deal to payment.';
     return;
   }
   if (status.blinkActive) {
     statusEl.className = 'live';
-    statusEl.textContent = 'Blinkdeal is on';
+    statusEl.textContent = 'Blinkdeal is live — cheapest ready';
     detailEl.textContent = coin
-      ? `${only} ready for ${cap} g. Tap Buy now.`
-      : `Looking for up to ${cap} g. Tap Buy now when you’re ready.`;
+      ? `${only} fits ${cap} g. Tap Find cheapest & checkout.`
+      : `We’ll find the cheapest 24K for ${cap} g and check you out.`;
     return;
   }
-  statusEl.textContent = 'Blinkdeal is off';
+  statusEl.textContent = 'Ready to find the cheapest 24K';
   detailEl.textContent = armed
-    ? `Auto-check is on for ${cap} g. You can still tap Buy now anytime.`
-    : `Set your grams (${cap} g) and tap Buy now.`;
+    ? `Watching for a live deal. You can still checkout ${cap} g anytime.`
+    : `Set ${cap} g above. We’ll pick the cheapest coin and take you to payment.`;
 }
 
 async function load() {
@@ -144,19 +176,19 @@ function playSwitch(on) {
   }
 }
 
-armButton.addEventListener('click', async () => {
+armButton?.addEventListener('click', async () => {
   const armed = armButton.getAttribute('aria-checked') !== 'true';
   playSwitch(armed);
   const stored = await chrome.runtime.sendMessage({
     type: 'SET_CONFIG',
-    gramCap: gramCapInput.value,
+    gramCap: gramCapInput?.value,
     armed,
   });
   paint(stored);
 });
 
-gramCapInput.addEventListener('change', async () => {
-  const armed = armButton.getAttribute('aria-checked') === 'true';
+gramCapInput?.addEventListener('change', async () => {
+  const armed = armButton?.getAttribute('aria-checked') === 'true';
   const stored = await chrome.runtime.sendMessage({
     type: 'SET_CONFIG',
     gramCap: gramCapInput.value,
@@ -165,19 +197,19 @@ gramCapInput.addEventListener('change', async () => {
   paint(stored);
 });
 
-buyButton.addEventListener('click', async () => {
+buyButton?.addEventListener('click', async () => {
   buyButton.disabled = true;
   statusEl.className = 'live';
-  statusEl.textContent = 'Starting…';
+  statusEl.textContent = 'Finding the cheapest 24K…';
   detailEl.className = '';
-  detailEl.textContent = 'Finding gold for your grams, then opening checkout.';
+  detailEl.textContent = 'Comparing gold for your grams, then adding the best deal to your bag.';
   const result = await chrome.runtime.sendMessage({
     type: 'BUY_NOW',
-    gramCap: gramCapInput.value,
+    gramCap: gramCapInput?.value,
   });
   if (!result?.ok) {
     statusEl.className = '';
-    statusEl.textContent = 'Couldn’t start';
+    statusEl.textContent = 'Couldn’t start checkout';
     detailEl.className = 'bad';
     detailEl.textContent = result?.error || 'Stay logged in on Myntra and try again.';
     buyButton.disabled = false;

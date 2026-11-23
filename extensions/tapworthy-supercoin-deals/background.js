@@ -1,26 +1,25 @@
-const DEFAULT_API_BASE = 'http://130.210.34.20:3000';
-const LEGACY_LOCAL_API = 'http://127.0.0.1:3000';
+const DEFAULT_API_BASE = 'https://api.tapworthy.in';
+const trustedClickLocks = new Map();
 
 async function getSettings() {
-  const stored = await chrome.storage.sync.get({
+  // Store build: fixed catalogue host. Ignore any leftover local settings.
+  return {
     apiBaseUrl: DEFAULT_API_BASE,
     extensionToken: '',
-  });
-  const saved = String(stored.apiBaseUrl || DEFAULT_API_BASE).replace(/\/$/, '');
-  return {
-    apiBaseUrl: saved === LEGACY_LOCAL_API ? DEFAULT_API_BASE : saved,
-    extensionToken: String(stored.extensionToken || '').trim(),
   };
+}
+
+function authHeaders(extensionToken, extra = {}) {
+  const headers = { Accept: 'application/json', ...extra };
+  if (extensionToken) headers['x-dealradar-extension-token'] = extensionToken;
+  return headers;
 }
 
 async function fetchCatalogueWatches() {
   const { apiBaseUrl, extensionToken } = await getSettings();
-  const headers = { Accept: 'application/json' };
-  if (extensionToken) headers['x-dealradar-extension-token'] = extensionToken;
-
   const response = await fetch(`${apiBaseUrl}/catalogue`, {
     method: 'GET',
-    headers,
+    headers: authHeaders(extensionToken),
     cache: 'no-store',
   });
   const body = await response.json().catch(() => ({}));
@@ -37,15 +36,9 @@ async function fetchCatalogueWatches() {
 
 async function fetchProbeScan(productIds) {
   const { apiBaseUrl, extensionToken } = await getSettings();
-  const headers = {
-    Accept: 'application/json',
-    'Content-Type': 'application/json',
-  };
-  if (extensionToken) headers['x-dealradar-extension-token'] = extensionToken;
-
   const response = await fetch(`${apiBaseUrl}/catalogue`, {
     method: 'POST',
-    headers,
+    headers: authHeaders(extensionToken, { 'Content-Type': 'application/json' }),
     cache: 'no-store',
     body: JSON.stringify({ productIds: Array.isArray(productIds) ? productIds : [] }),
   });
@@ -63,7 +56,46 @@ async function fetchProbeScan(productIds) {
   };
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+async function trustedClickAt(tabId, x, y) {
+  const target = { tabId };
+  try {
+    try {
+      await chrome.debugger.attach(target, '1.3');
+    } catch (error) {
+      if (!/already attached/i.test(String(error?.message || error))) throw error;
+      try {
+        await chrome.debugger.detach(target);
+      } catch {
+        // ignore
+      }
+      await chrome.debugger.attach(target, '1.3');
+    }
+    const base = {
+      x: Math.round(x),
+      y: Math.round(y),
+      button: 'left',
+      clickCount: 1,
+      pointerType: 'mouse',
+    };
+    await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+      ...base,
+      type: 'mousePressed',
+    });
+    await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+      ...base,
+      type: 'mouseReleased',
+    });
+    return { ok: true };
+  } finally {
+    try {
+      await chrome.debugger.detach(target);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== 'object') return undefined;
 
   if (message.type === 'tapworthy.getSettings') {
@@ -84,6 +116,30 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     fetchProbeScan(message.productIds)
       .then(result => sendResponse({ ok: true, ...result }))
       .catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+
+  if (message.type === 'tapworthy.trustedClick') {
+    const tabId = sender?.tab?.id;
+    const x = Number(message.x);
+    const y = Number(message.y);
+    if (!tabId || !Number.isFinite(x) || !Number.isFinite(y)) {
+      sendResponse({ ok: false, error: 'bad click target' });
+      return false;
+    }
+    const prior = trustedClickLocks.get(tabId) || Promise.resolve();
+    const next = prior
+      .catch(() => undefined)
+      .then(() => trustedClickAt(tabId, x, y));
+    trustedClickLocks.set(tabId, next.finally(() => {
+      if (trustedClickLocks.get(tabId) === next) trustedClickLocks.delete(tabId);
+    }));
+    next
+      .then(result => sendResponse(result))
+      .catch(error => sendResponse({
+        ok: false,
+        error: error instanceof Error ? error.message : 'trusted click failed',
+      }));
     return true;
   }
 

@@ -90,23 +90,34 @@ export function resetManualSupercoinFlickerConfirmForTests() {
   pendingByProduct.clear();
 }
 
+/** Human duration for False-alert copy (never “0 seconds”). */
+export function formatFlickerBlinkSeconds(ageMs: number) {
+  const seconds = Math.max(1, Math.round(Number(ageMs) / 1000) || 1);
+  return `${seconds} second${seconds === 1 ? '' : 's'}`;
+}
+
 export function formatManualSupercoinFlickerGoneMessage(input: {
   label?: string | null;
   productId?: string | null;
   /** Affiliate / buy URL shown under the title (same as stock alert). */
   buyUrl?: string | null;
+  /** How long the deal was live before OOS (ms since Telegram post). */
+  blinkedMs?: number | null;
 }) {
   const name = escapeHtml((input.label || input.productId || 'Deal').trim() || 'Deal');
   const buyUrl = String(input.buyUrl || '').trim();
   const buyLink = buyUrl
     ? `<a href="${escapeHtml(buyUrl)}">${escapeHtml(buyUrl)}</a>`
     : null;
+  const duration = input.blinkedMs != null && Number.isFinite(input.blinkedMs)
+    ? formatFlickerBlinkSeconds(input.blinkedMs)
+    : 'a few seconds';
   return [
     `<b>False alert</b>`,
     name,
     buyLink,
     buyLink ? `` : null,
-    `This deal only blinked for a few seconds and is gone now. False alert.`,
+    `This deal only blinked for ${duration} and is gone now. False alert.`,
   ].filter((line) => line != null).join('\n');
 }
 
@@ -119,6 +130,7 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
   label?: string | null;
   productId?: string | null;
   buyUrl?: string | null;
+  blinkedMs?: number | null;
 }) {
   const config = getTelegramConfig();
   if (!config) {
@@ -128,6 +140,7 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
     label: input.label,
     productId: input.productId,
     buyUrl: input.buyUrl,
+    blinkedMs: input.blinkedMs,
   });
   try {
     await editTelegramMessageText({
@@ -248,6 +261,7 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
       label: input.label ?? pending.label,
       productId: input.productId,
       buyUrl: input.buyUrl ?? pending.buyUrl,
+      blinkedMs: age,
     });
     ok = edit.edited;
     error = edit.edited ? undefined : ('error' in edit ? edit.error : edit.reason);

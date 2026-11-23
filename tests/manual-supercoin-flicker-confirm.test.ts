@@ -15,12 +15,22 @@ test('false-alert copy is user-facing English', () => {
     label: 'Titan Analog Watch',
     productId: 'WAT123',
     buyUrl: 'https://fkrt.co/exampleBuy',
+    blinkedMs: 9_400,
   });
   assert.match(text, /False alert/);
-  assert.match(text, /blinked for a few seconds/);
+  assert.match(text, /blinked for 9 seconds/);
   assert.match(text, /Titan Analog Watch/);
   assert.match(text, /<a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/);
-  assert.doesNotMatch(text, /sorry|Notify Me|OOS|false blink/i);
+  assert.doesNotMatch(text, /sorry|Notify Me|OOS|false blink|few seconds/i);
+
+  const singular = formatManualSupercoinFlickerGoneMessage({
+    label: 'Titan',
+    blinkedMs: 1_200,
+  });
+  assert.match(singular, /blinked for 1 second /);
+
+  const fallback = formatManualSupercoinFlickerGoneMessage({ label: 'Titan' });
+  assert.match(fallback, /blinked for a few seconds/);
 });
 
 test('confirm Ms rejects 0 / clamps to min', () => {

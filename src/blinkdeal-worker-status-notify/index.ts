@@ -8,7 +8,11 @@ import {
   getBlinkDealAppStatus,
 } from '@/lib/blinkdeal-status';
 import { blinkDealStatusEqual } from '@/lib/blinkdeal-status-events';
-import { dispatchBlinkDealStatusTelegram } from '@/lib/blinkdeal-telegram';
+import {
+  blinkdealTelegramAlertsEnabled,
+  dispatchBlinkDealStatusTelegram,
+} from '@/lib/blinkdeal-telegram';
+import { deriveBlinkDealStatusEvents } from '@/lib/blinkdeal-status-events';
 import { getTelegramConfig } from '@/lib/telegram';
 import { sendNtfy } from '@/lib/ntfy';
 
@@ -41,15 +45,19 @@ async function alertNtfy(title: string, failures: number, detail: string) {
 
 async function main() {
   let previous = await getBlinkDealAppStatus();
+  const telegramFfOn = blinkdealTelegramAlertsEnabled();
   log('blinkdeal_status_notify_started', {
     settingsKey: BLINKDEAL_STATUS_SETTING_KEY,
     pollIntervalMs: POLL_MS,
+    telegramAlertsEnabled: telegramFfOn,
     telegramConfigured: Boolean(getTelegramConfig()),
     ntfyTopicConfigured: Boolean(String(process.env.NTFY_TOPIC || '').trim()),
     hydratedStatus: previous.status,
     hydratedCodes: previous.coupon_codes,
     hydratedSignature: previous.signature,
-    note: 'hydrated from DB — no notify on startup; previous advances only after successful Telegram (or intentional skip)',
+    note: telegramFfOn
+      ? 'hydrated from DB — no notify on startup; previous advances only after successful Telegram (or intentional skip)'
+      : 'FF_BLINKDEAL_TELEGRAM=off — status changes are logged only; no Telegram',
   });
 
   let failures = 0;
@@ -63,37 +71,52 @@ async function main() {
       const next = await getBlinkDealAppStatus();
       const changed = !blinkDealStatusEqual(previous, next);
       if (changed) {
-        const telegram = await dispatchBlinkDealStatusTelegram({
-          previous,
-          next,
-        });
-        const dispatchOk = telegram.errors.length === 0;
-        log('blinkdeal_status_notify_dispatched', {
-          previousStatus: previous.status,
-          nextStatus: next.status,
-          events: telegram.events.map((event) => event.type),
-          sent: telegram.sent,
-          skipped: telegram.skipped,
-          errors: telegram.errors,
-          codes: next.coupon_codes,
-          advancedCursor: dispatchOk,
-        });
-        if (dispatchOk) {
-          // Intentional skips (e.g. telegram_not_configured) also advance — no retry loop.
+        if (!blinkdealTelegramAlertsEnabled()) {
+          const events = deriveBlinkDealStatusEvents(previous, next);
+          log('blinkdeal_status_notify_telegram_ff_off', {
+            previousStatus: previous.status,
+            nextStatus: next.status,
+            events: events.map((event) => event.type),
+            codes: next.coupon_codes,
+            lastActive: next.last_active,
+            lastEndedAt: next.last_ended_at,
+            note: 'Would have sent Telegram — FF_BLINKDEAL_TELEGRAM is off',
+          });
           previous = next;
           telegramFailStreak = 0;
         } else {
-          // Keep previous so the same transition retries next poll.
-          telegramFailStreak += 1;
-          log('blinkdeal_status_notify_telegram_retry', {
-            telegramFailStreak,
-            errors: telegram.errors,
+          const telegram = await dispatchBlinkDealStatusTelegram({
+            previous,
+            next,
           });
-          await alertNtfy(
-            'Blinkdeal Telegram notify failed',
-            telegramFailStreak,
-            telegram.errors.join('; '),
-          );
+          const dispatchOk = telegram.errors.length === 0;
+          log('blinkdeal_status_notify_dispatched', {
+            previousStatus: previous.status,
+            nextStatus: next.status,
+            events: telegram.events.map((event) => event.type),
+            sent: telegram.sent,
+            skipped: telegram.skipped,
+            errors: telegram.errors,
+            codes: next.coupon_codes,
+            advancedCursor: dispatchOk,
+          });
+          if (dispatchOk) {
+            // Intentional skips (e.g. telegram_not_configured) also advance — no retry loop.
+            previous = next;
+            telegramFailStreak = 0;
+          } else {
+            // Keep previous so the same transition retries next poll.
+            telegramFailStreak += 1;
+            log('blinkdeal_status_notify_telegram_retry', {
+              telegramFailStreak,
+              errors: telegram.errors,
+            });
+            await alertNtfy(
+              'Blinkdeal Telegram notify failed',
+              telegramFailStreak,
+              telegram.errors.join('; '),
+            );
+          }
         }
       }
       failures = 0;
