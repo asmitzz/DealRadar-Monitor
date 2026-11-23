@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   armManualSupercoinFlickerConfirm,
   availabilityProbeFlickerConfirmMs,
+  availabilityProbeFlickerDeleteMs,
   clearManualSupercoinFlickerPending,
   formatManualSupercoinFlickerGoneMessage,
   getManualSupercoinFlickerPending,
@@ -42,6 +43,22 @@ test('confirm Ms rejects 0 / clamps to min', () => {
   assert.equal(
     availabilityProbeFlickerConfirmMs({ AVAILABILITY_PROBE_FLICKER_CONFIRM_MS: '500' } as NodeJS.ProcessEnv),
     1_000,
+  );
+});
+
+test('delete Ms treats unset/blank as 8s default (Number(\"\") must not win)', () => {
+  assert.equal(availabilityProbeFlickerDeleteMs({} as NodeJS.ProcessEnv), 8_000);
+  assert.equal(
+    availabilityProbeFlickerDeleteMs({ AVAILABILITY_PROBE_FLICKER_DELETE_MS: '' } as NodeJS.ProcessEnv),
+    8_000,
+  );
+  assert.equal(
+    availabilityProbeFlickerDeleteMs({ AVAILABILITY_PROBE_FLICKER_DELETE_MS: '   ' } as NodeJS.ProcessEnv),
+    8_000,
+  );
+  assert.equal(
+    availabilityProbeFlickerDeleteMs({ AVAILABILITY_PROBE_FLICKER_DELETE_MS: '8000' } as NodeJS.ProcessEnv),
+    8_000,
   );
 });
 
@@ -132,7 +149,7 @@ test('OOS under 8s deletes; OOS at/after 8s edits; Telegram fail keeps pending f
   clearManualSupercoinFlickerPending('WAT3');
 });
 
-test('OOS after confirm window drops pending without retract', async () => {
+test('OOS after confirm window still retries retract and keeps pending on fail', async () => {
   resetManualSupercoinFlickerConfirmForTests();
   process.env.AVAILABILITY_PROBE_FLICKER_CONFIRM = 'on';
   const t0 = Date.parse('2026-11-22T07:00:00.000Z');
@@ -149,6 +166,12 @@ test('OOS after confirm window drops pending without retract', async () => {
     confirmMs: 12_000,
     deleteMs: 8_000,
   });
-  assert.equal(out.action, 'none');
-  assert.equal(getManualSupercoinFlickerPending('WAT4'), null);
+  assert.equal(out.action, 'retracted');
+  if (out.action === 'retracted') {
+    assert.equal(out.mode, 'edited');
+    assert.equal(out.ok, false);
+    assert.equal(out.messageId, 44);
+  }
+  // Keep pending so Notify Me clear cannot open a duplicate send while unretracted.
+  assert.equal(getManualSupercoinFlickerPending('WAT4')?.messageId, 44);
 });

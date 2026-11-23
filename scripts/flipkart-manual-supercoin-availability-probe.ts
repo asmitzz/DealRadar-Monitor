@@ -17,6 +17,7 @@ import {
 } from '../src/lib/flipkart-supercoins';
 import {
   armManualSupercoinFlickerConfirm,
+  getManualSupercoinFlickerPending,
   maybeConfirmOrRetractManualSupercoinFlicker,
 } from '../src/lib/manual-supercoin-flicker-confirm';
 import {
@@ -39,6 +40,7 @@ import {
   getManualSupercoinAffiliateProvider,
   listManualSupercoinWatches,
   manualSupercoinWatchPageUrl,
+  markManualSupercoinStockNotified,
   setManualSupercoinTelegramMessageId,
   shouldSendManualScanTelegram,
   updateManualSupercoinStock,
@@ -302,9 +304,11 @@ async function loadProbeWatches(): Promise<ProbeWatch[]> {
 }
 
 /**
- * Mirror Manual SuperCoins scan cadence:
- * 1) write stock fields to DB
- * 2) then Telegram (only when AVAILABILITY_PROBE_TELEGRAM is on)
+ * Probe notify path (zero-regression vs pre-reorder):
+ * 1) atomic claim (cross-process / restock 5s dedupe) — cadence only, not stock fields
+ * 2) Telegram send
+ * 3) unconditional cadence re-stamp (survives stock-write failure / crash window)
+ * 4) stock-field DB write last (never before Telegram)
  */
 async function applyProbeStockAndMaybeNotify(input: {
   watch: ProbeWatch;
@@ -373,8 +377,11 @@ async function applyProbeStockAndMaybeNotify(input: {
   // Only Notify Me (confident not-buyable) resets cadence. Thin/no-banner OOS
   // used to clear last_stock_notified_at and restock-spam duplicate posts.
   // Debounced watches need 3 consecutive Notify Me passes before clear.
-  const clearNotified = debounced.clearNotified;
+  // While flicker pending (unretracted fast post), never clear cadence or re-send.
+  const flickerPending = Boolean(getManualSupercoinFlickerPending(watch.productId));
+  const clearNotified = debounced.clearNotified && !flickerPending;
   const notifyInStock = debounced.notifyInStock;
+  // In-memory cadence clear only after a successful DB stock write (below).
 
   const canTelegram = Boolean(
     telegramEnabled
@@ -394,163 +401,211 @@ async function applyProbeStockAndMaybeNotify(input: {
   });
   const wantNotify = canTelegram && decision.shouldNotify;
 
-  // DB first — stock fields always (raw inStock). Telegram claim is separate.
-  await updateManualSupercoinStock({
-    productId: watch.productId,
-    inStock,
-    deliverableCount,
-    // Keep a real View-locations pin-pass count when still OOS / still in stock.
-    checked: Math.max(1, Number(watch.stockChecked ?? 0) || 1),
-    seller,
-    previouslyInStock,
-    markNotified: false,
-    clearNotified,
-    error: null,
-  });
+  let notifyOutcome:
+    | { sent: true; kind: NonNullable<typeof decision.kind>; messageId: number | null }
+    | { sent: false; reason: string } = { sent: false, reason: 'already_alerted' };
+  /** True after a winning claim — stock write must not clear cadence. */
+  let claimedForNotify = false;
+
+  if (!telegramEnabled) {
+    notifyOutcome = { sent: false, reason: 'telegram_flag_off' };
+  } else if (!shouldSendManualScanTelegram(watch)) {
+    notifyOutcome = { sent: false, reason: 'scan_notify_disabled' };
+  } else if (isBrillareManualSupercoinWatch(watch)) {
+    notifyOutcome = { sent: false, reason: 'brillare_digest_group' };
+  } else if (!eligible) {
+    notifyOutcome = { sent: false, reason: 'not_eligible' };
+  } else if (!inStock) {
+    notifyOutcome = { sent: false, reason: 'not_in_stock' };
+  } else if (watch.notifyDebounce === true && !notifyInStock) {
+    notifyOutcome = { sent: false, reason: 'notify_debounced' };
+  } else if (!seller) {
+    notifyOutcome = { sent: false, reason: 'no_seller' };
+  } else if (flickerPending) {
+    // Unretracted fast post still in channel — do not claim/send a second alert.
+    notifyOutcome = { sent: false, reason: 'flicker_pending' };
+  } else if (!wantNotify || !decision.kind) {
+    notifyOutcome = { sent: false, reason: 'already_alerted' };
+  } else {
+    const kind = decision.kind;
+    // Atomic claim before send — cross-process / restock 5s dedupe (zero regression).
+    const claimed = await claimManualSupercoinStockNotify({
+      productId: watch.productId,
+      intervalMs: decision.shouldNotifyReminder || decision.shouldNotifyPriceChange
+        ? manualSupercoinReminderIntervalMs()
+        : 0,
+      allowRestock: decision.shouldNotifyNewStock,
+    });
+    if (!claimed) {
+      notifyOutcome = { sent: false, reason: 'already_alerted' };
+    } else {
+      claimedForNotify = true;
+      watch.lastStockNotifiedAt = new Date().toISOString();
+      if (claimed.lastTelegramMessageId != null) {
+        watch.lastTelegramMessageId = claimed.lastTelegramMessageId;
+      }
+      const rollbackNotified = async () => {
+        let cleared = false;
+        let lastError: string | undefined;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            await clearManualSupercoinStockNotified(watch.productId);
+            cleared = true;
+            break;
+          } catch (error) {
+            lastError = error instanceof Error ? error.message : String(error);
+          }
+        }
+        if (cleared) {
+          watch.lastStockNotifiedAt = null;
+          claimedForNotify = false;
+        } else {
+          // Keep claim stamp in DB + memory so this pass cannot look "unsent".
+          console.log(JSON.stringify({
+            event: 'availability_telegram_rollback_failed',
+            pid: watch.productId,
+            error: lastError?.slice(0, 300),
+          }));
+        }
+      };
+
+      let buyUrl: string | null = null;
+      try {
+        const withAffiliate = await ensureManualSupercoinAffiliate(
+          watch.productId,
+          manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl,
+        );
+        const preferred = await getManualSupercoinAffiliateProvider();
+        buyUrl = buyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred);
+        const text = formatManualSupercoinStockTelegramMessage({
+          label: watch.label,
+          title: watch.title,
+          brand: watch.brand,
+          productId: watch.productId,
+          price: nextPrice,
+          previousPrice: decision.shouldNotifyPriceChange ? previousPrice : null,
+          coinAmount: offer.coinAmount ?? watch.coinAmount,
+          supercoinPercentage: watch.supercoinPercentage,
+          seller,
+          locationCount: deliverableCount,
+          buyUrl,
+          isRestock: kind === 'restock',
+          priceChange: decision.shouldNotifyPriceChange ? priceChange as ManualSupercoinPriceChange : null,
+        });
+        // Stock fields still wait until after Telegram.
+        const result = await notifyManualSupercoinStockIfConfigured({
+          text,
+          buyUrl,
+          productId: watch.productId,
+          imageUrl: offer.imageUrl ?? watch.imageUrl,
+          previousMessageId: watch.lastTelegramMessageId,
+        });
+        if (result.sent) {
+          // Unconditional re-stamp ASAP so a later stock-write failure cannot re-alert.
+          await markManualSupercoinStockNotified(watch.productId).catch(() => undefined);
+          watch.lastStockNotifiedAt = new Date().toISOString();
+          armManualSupercoinFlickerConfirm({
+            productId: watch.productId,
+            messageId: result.messageId,
+            label: watch.title || watch.label,
+            buyUrl,
+          });
+          console.log(JSON.stringify({
+            event: 'availability_telegram_notified',
+            pid: watch.productId,
+            seller,
+            buyUrl,
+            kind,
+            priceChange,
+            previousPrice,
+            price: nextPrice,
+            messageId: result.messageId ?? undefined,
+            flickerConfirm: true,
+          }));
+          notifyOutcome = { sent: true, kind, messageId: result.messageId };
+        } else {
+          await rollbackNotified();
+          console.log(JSON.stringify({
+            event: 'availability_telegram_skipped',
+            pid: watch.productId,
+            seller,
+            buyUrl,
+            kind,
+            priceChange,
+            previousPrice,
+            price: nextPrice,
+            reason: 'reason' in result ? result.reason : undefined,
+          }));
+          notifyOutcome = {
+            sent: false,
+            reason: 'reason' in result ? result.reason ?? 'telegram_skipped' : 'telegram_skipped',
+          };
+        }
+      } catch (error) {
+        await rollbackNotified();
+        const message = error instanceof Error ? error.message : String(error);
+        console.log(JSON.stringify({
+          event: 'availability_telegram_failed',
+          pid: watch.productId,
+          seller,
+          buyUrl,
+          kind,
+          priceChange,
+          previousPrice,
+          price: nextPrice,
+          error: message.slice(0, 300),
+        }));
+        notifyOutcome = { sent: false, reason: 'telegram_throw' };
+      }
+    }
+  }
+
+  // Stock fields always after the Telegram attempt (never before).
+  // Cadence already claimed/re-stamped on success — do not clearNotified over it.
+  const stockClearNotified = (notifyOutcome.sent || claimedForNotify) ? false : clearNotified;
+  try {
+    await updateManualSupercoinStock({
+      productId: watch.productId,
+      inStock,
+      deliverableCount,
+      // Keep a real View-locations pin-pass count when still OOS / still in stock.
+      checked: Math.max(1, Number(watch.stockChecked ?? 0) || 1),
+      seller,
+      previouslyInStock,
+      markNotified: notifyOutcome.sent || claimedForNotify,
+      clearNotified: stockClearNotified,
+      error: null,
+    });
+    // Mirror Notify Me clear into memory only after DB accepted it.
+    if (stockClearNotified) {
+      watch.lastStockNotifiedAt = null;
+    }
+  } catch (stockError) {
+    if (notifyOutcome.sent) {
+      // Cadence stamp must survive stock-write failure (Bugbot High).
+      await markManualSupercoinStockNotified(watch.productId).catch(() => undefined);
+      console.log(JSON.stringify({
+        event: 'availability_stock_write_failed_after_telegram',
+        pid: watch.productId,
+        error: stockError instanceof Error ? stockError.message : String(stockError),
+      }));
+    } else {
+      throw stockError;
+    }
+  }
   watch.previouslyInStock = previouslyInStock;
   watch.inStock = inStock;
   if (seller) watch.seller = seller;
   watch.stockDeliverableCount = deliverableCount;
-  if (clearNotified) {
-    watch.lastStockNotifiedAt = null;
-  }
-
-  if (!telegramEnabled) {
-    return { sent: false as const, reason: 'telegram_flag_off' };
-  }
-  if (!shouldSendManualScanTelegram(watch)) {
-    return { sent: false as const, reason: 'scan_notify_disabled' };
-  }
-  if (isBrillareManualSupercoinWatch(watch)) {
-    return { sent: false as const, reason: 'brillare_digest_group' };
-  }
-  if (!eligible) {
-    return { sent: false as const, reason: 'not_eligible' };
-  }
-  if (!inStock) {
-    return { sent: false as const, reason: 'not_in_stock' };
-  }
-  if (watch.notifyDebounce === true && !notifyInStock) {
-    return { sent: false as const, reason: 'notify_debounced' };
-  }
-  if (!seller) {
-    return { sent: false as const, reason: 'no_seller' };
-  }
-  if (!wantNotify || !decision.kind) {
-    return { sent: false as const, reason: 'already_alerted' };
-  }
-
-  const kind = decision.kind;
-  // Atomic claim — only one pass posts. Soft-fail / throw rolls back for retry.
-  // Restock (wasInStock false → in stock) must beat a stale last_stock_notified_at:
-  // thin/no-banner OOS no longer clears cadence, so intervalMs=0 alone would miss
-  // the next buyable wave (Casio 3:32-style regression).
-  const claimed = await claimManualSupercoinStockNotify({
-    productId: watch.productId,
-    intervalMs: decision.shouldNotifyReminder || decision.shouldNotifyPriceChange
-      ? manualSupercoinReminderIntervalMs()
-      : 0,
-    allowRestock: decision.shouldNotifyNewStock,
-  });
-  if (!claimed) {
-    return { sent: false as const, reason: 'already_alerted' };
-  }
-  watch.lastStockNotifiedAt = new Date().toISOString();
-  if (claimed.lastTelegramMessageId != null) {
-    watch.lastTelegramMessageId = claimed.lastTelegramMessageId;
-  }
-  const rollbackNotified = async () => {
-    await clearManualSupercoinStockNotified(watch.productId).catch(() => undefined);
-    watch.lastStockNotifiedAt = null;
-  };
-
-  let buyUrl: string | null = null;
-  try {
-    const withAffiliate = await ensureManualSupercoinAffiliate(
-      watch.productId,
-      manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl,
-    );
-    const preferred = await getManualSupercoinAffiliateProvider();
-    buyUrl = buyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred);
-    const text = formatManualSupercoinStockTelegramMessage({
-      label: watch.label,
-      title: watch.title,
-      brand: watch.brand,
-      productId: watch.productId,
-      price: nextPrice,
-      previousPrice: decision.shouldNotifyPriceChange ? previousPrice : null,
-      coinAmount: offer.coinAmount ?? watch.coinAmount,
-      supercoinPercentage: watch.supercoinPercentage,
-      seller,
-      locationCount: deliverableCount,
-      buyUrl,
-      isRestock: kind === 'restock',
-      priceChange: decision.shouldNotifyPriceChange ? priceChange as ManualSupercoinPriceChange : null,
-    });
-    const result = await notifyManualSupercoinStockIfConfigured({
-      text,
-      buyUrl,
-      productId: watch.productId,
-      imageUrl: offer.imageUrl ?? watch.imageUrl,
-      previousMessageId: watch.lastTelegramMessageId,
-    });
-    if (result.sent) {
-      if (result.messageId != null) {
-        await setManualSupercoinTelegramMessageId(watch.productId, result.messageId).catch(() => undefined);
-      }
-      watch.lastTelegramMessageId = result.messageId;
-      armManualSupercoinFlickerConfirm({
-        productId: watch.productId,
-        messageId: result.messageId,
-        label: watch.title || watch.label,
-        buyUrl,
-      });
-      console.log(JSON.stringify({
-        event: 'availability_telegram_notified',
-        pid: watch.productId,
-        seller,
-        buyUrl,
-        kind,
-        priceChange,
-        previousPrice,
-        price: nextPrice,
-        messageId: result.messageId ?? undefined,
-        flickerConfirm: true,
-      }));
-      return { sent: true as const, kind, messageId: result.messageId };
+  if (notifyOutcome.sent) {
+    watch.lastStockNotifiedAt = new Date().toISOString();
+    if (notifyOutcome.messageId != null) {
+      await setManualSupercoinTelegramMessageId(watch.productId, notifyOutcome.messageId).catch(() => undefined);
+      watch.lastTelegramMessageId = notifyOutcome.messageId;
     }
-    await rollbackNotified();
-    console.log(JSON.stringify({
-      event: 'availability_telegram_skipped',
-      pid: watch.productId,
-      seller,
-      buyUrl,
-      kind,
-      priceChange,
-      previousPrice,
-      price: nextPrice,
-      reason: 'reason' in result ? result.reason : undefined,
-    }));
-    return {
-      sent: false as const,
-      reason: 'reason' in result ? result.reason ?? 'telegram_skipped' : 'telegram_skipped',
-    };
-  } catch (error) {
-    await rollbackNotified();
-    const message = error instanceof Error ? error.message : String(error);
-    console.log(JSON.stringify({
-      event: 'availability_telegram_failed',
-      pid: watch.productId,
-      seller,
-      buyUrl,
-      kind,
-      priceChange,
-      previousPrice,
-      price: nextPrice,
-      error: message.slice(0, 300),
-    }));
-    return { sent: false as const, reason: 'telegram_throw' };
   }
+
+  return notifyOutcome;
 }
 
 async function main() {
@@ -677,6 +732,7 @@ async function main() {
                   && notifyResult.reason !== 'not_in_stock'
                   && notifyResult.reason !== 'not_eligible'
                   && notifyResult.reason !== 'notify_debounced'
+                  && notifyResult.reason !== 'flicker_pending'
                 ) {
                   console.log(JSON.stringify({
                     event: 'availability_telegram_skipped',

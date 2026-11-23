@@ -40,10 +40,15 @@ export function availabilityProbeFlickerConfirmMs(env: NodeJS.ProcessEnv = proce
 }
 
 export function availabilityProbeFlickerDeleteMs(env: NodeJS.ProcessEnv = process.env) {
-  const raw = Number(env.AVAILABILITY_PROBE_FLICKER_DELETE_MS ?? '');
   const confirmMs = availabilityProbeFlickerConfirmMs(env);
-  if (Number.isFinite(raw) && raw >= 0) {
-    return Math.min(confirmMs, Math.trunc(raw));
+  // Important: Number('') === 0. Treat unset/blank as default — otherwise every
+  // OOS retract becomes "edit" (age < 0 never true), even at 2s blinks.
+  const rawStr = env.AVAILABILITY_PROBE_FLICKER_DELETE_MS;
+  if (rawStr != null && String(rawStr).trim() !== '') {
+    const raw = Number(rawStr);
+    if (Number.isFinite(raw) && raw >= 0) {
+      return Math.min(confirmMs, Math.trunc(raw));
+    }
   }
   return Math.min(confirmMs, AVAILABILITY_PROBE_FLICKER_DELETE_MS_DEFAULT);
 }
@@ -196,11 +201,11 @@ export async function deleteManualSupercoinFlickerMessage(input: { messageId: nu
  * Call each probe pass for a product.
  * - Still buyable inside window → keep pending.
  * - Past window still buyable → confirm (drop pending).
- * - Not buyable inside window:
+ * - Not buyable (inside or after window):
  *   - age < deleteMs (default 8s) → delete post
  *   - age ≥ deleteMs → edit to False alert
- * - Telegram fail → keep pending for retry while still inside window.
- * - Not buyable after window → ignore (normal OOS path owns cadence).
+ * - Telegram fail → keep pending for retry (even past confirm window) so cadence
+ *   is not cleared while the unretracted stock alert is still in the channel.
  */
 export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
   productId: string;
@@ -241,12 +246,8 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
     return { action: 'none' };
   }
 
-  // OOS / not buyable after confirm window — leave the post; normal OOS owns cadence.
-  if (age > windowMs) {
-    pendingByProduct.delete(input.productId);
-    return { action: 'none' };
-  }
-
+  // OOS: always attempt retract. Past confirm window still edits (not delete) and
+  // keeps pending on Telegram fail so Notify Me clear cannot open a duplicate send.
   const mode = age < deleteMs ? 'deleted' : 'edited';
 
   let ok = false;
@@ -268,7 +269,7 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
   }
 
   if (!ok) {
-    // Keep pending so a later pass inside the window can retry Telegram.
+    // Keep pending so a later pass can retry Telegram (inside or after window).
     return {
       action: 'retracted',
       mode,
