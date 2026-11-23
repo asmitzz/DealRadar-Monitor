@@ -348,6 +348,49 @@ const server = http.createServer(async (request, response) => {
     }
     return;
   }
+  if (request.method === 'GET' && url.pathname === '/auto-buy') {
+    if (!allowed(request)) {
+      send(response, 401, { error: 'Unauthorized' });
+      return;
+    }
+    const afterRaw = Number(url.searchParams.get('after') || '0');
+    const after = Number.isFinite(afterRaw) && afterRaw > 0 ? Math.trunc(afterRaw) : 0;
+    try {
+      const result = await pool.query(
+        `SELECT id,
+                action,
+                product_id AS "productId",
+                message_id AS "messageId",
+                buy_url AS "buyUrl",
+                label,
+                created_at AS "createdAt"
+         FROM extension_auto_buy_events
+         WHERE id > $1
+         ORDER BY id ASC
+         LIMIT 20`,
+        [after],
+      );
+      send(response, 200, {
+        events: result.rows.map((row) => ({
+          id: Number(row.id),
+          action: row.action === 'cancel' ? 'cancel' : 'buy',
+          productId: row.productId,
+          messageId: row.messageId == null ? null : Number(row.messageId),
+          buyUrl: row.buyUrl || '',
+          label: row.label || '',
+          createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
+        })),
+      });
+    } catch (error) {
+      const code = error && typeof error === 'object' ? error.code : '';
+      if (code === '42P01') {
+        send(response, 200, { events: [] });
+        return;
+      }
+      send(response, 500, { error: 'Could not read auto-buy events' });
+    }
+    return;
+  }
   if (url.pathname !== '/catalogue') {
     send(response, 404, { error: 'Not found' });
     return;

@@ -47,6 +47,7 @@ import {
   type ManualSupercoinWatch,
 } from '../src/lib/manual-supercoin-watches';
 import { query } from '../src/lib/db';
+import { publishExtensionAutoBuyEvent } from '../src/lib/extension-auto-buy';
 
 /**
  * Shard only via CLI `--worker=worker-1|worker-2` (pm2 args).
@@ -350,6 +351,21 @@ async function applyProbeStockAndMaybeNotify(input: {
       if (flicker.ok) {
         watch.lastStockNotifiedAt = null;
         if (flicker.mode === 'deleted') watch.lastTelegramMessageId = null;
+        try {
+          await publishExtensionAutoBuyEvent({
+            action: 'cancel',
+            productId: watch.productId,
+            messageId: flicker.messageId,
+            label: watch.title || watch.label,
+          });
+        } catch (error) {
+          console.log(JSON.stringify({
+            event: 'extension_auto_buy_cancel_failed',
+            pid: watch.productId,
+            messageId: flicker.messageId,
+            error: error instanceof Error ? error.message : String(error),
+          }));
+        }
       }
       console.log(JSON.stringify({
         event: 'availability_telegram_flicker_retracted',
@@ -470,6 +486,7 @@ async function applyProbeStockAndMaybeNotify(input: {
       };
 
       let buyUrl: string | null = null;
+      let telegramMessageId: number | null = null;
       try {
         const withAffiliate = await ensureManualSupercoinAffiliate(
           watch.productId,
@@ -501,6 +518,7 @@ async function applyProbeStockAndMaybeNotify(input: {
           previousMessageId: watch.lastTelegramMessageId,
         });
         if (result.sent) {
+          telegramMessageId = result.messageId ?? null;
           // Unconditional re-stamp ASAP so a later stock-write failure cannot re-alert.
           await markManualSupercoinStockNotified(watch.productId).catch(() => undefined);
           watch.lastStockNotifiedAt = new Date().toISOString();
@@ -556,6 +574,22 @@ async function applyProbeStockAndMaybeNotify(input: {
           error: message.slice(0, 300),
         }));
         notifyOutcome = { sent: false, reason: 'telegram_throw' };
+      }
+      // Telegram already finished (ok or not). Event is a separate call.
+      try {
+        await publishExtensionAutoBuyEvent({
+          action: 'buy',
+          productId: watch.productId,
+          messageId: telegramMessageId,
+          buyUrl,
+          label: watch.title || watch.label,
+        });
+      } catch (error) {
+        console.log(JSON.stringify({
+          event: 'extension_auto_buy_publish_failed',
+          pid: watch.productId,
+          error: error instanceof Error ? error.message : String(error),
+        }));
       }
     }
   }
