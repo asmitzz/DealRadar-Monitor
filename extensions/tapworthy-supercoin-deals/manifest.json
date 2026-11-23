@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Tapworthy SuperCoin Deals",
-  "version": "0.4.55",
-  "description": "Watch SuperCoin deals on your Flipkart wishlist. Optional auto-checkout opens payment; you enter OTP.",
+  "version": "0.4.26",
+  "description": "Watch SuperCoin deals on your Flipkart wishlist and checkout when they’re ready to buy.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -20,12 +20,18 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["storage", "debugger"],
+  "permissions": ["storage"],
   "host_permissions": [
     "https://www.flipkart.com/*",
     "https://rome.api.flipkart.com/*",
     "https://*.rome.api.flipkart.com/*",
-    "https://api.tapworthy.in/*"
+    "http://130.210.34.20/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
   ],
   "content_scripts": [
     {

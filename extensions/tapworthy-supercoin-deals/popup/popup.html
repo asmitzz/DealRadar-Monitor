@@ -42,30 +42,60 @@
         color: #e8eadf;
       }
       p {
-        margin: 0 0 10px;
+        margin: 0 0 14px;
         font: 500 12px/1.45 Manrope, system-ui, sans-serif;
         color: #8b9278;
       }
-      p:last-child {
-        margin-bottom: 0;
-      }
-      .steps {
-        margin: 12px 0 0;
-        padding: 10px 12px;
-        border: 1px solid #243018;
-        border-radius: 12px;
-        background: #12151f;
-      }
-      .steps p {
-        margin: 0 0 6px;
+      label {
+        display: block;
+        margin-bottom: 10px;
+        font: 700 11px Manrope, system-ui, sans-serif;
         color: #e8eadf;
-        font-weight: 600;
       }
-      .steps p:last-child {
-        margin-bottom: 0;
+      input {
+        display: block;
+        width: 100%;
+        height: 36px;
+        margin-top: 5px;
+        padding: 0 11px;
+        border: 1px solid #243018;
+        border-radius: 10px;
+        background: #12151f;
+        color: #e8eadf;
+        font: 500 12px/1 Manrope, system-ui, sans-serif;
+        box-sizing: border-box;
+      }
+      input::placeholder {
         color: #8b9278;
-        font-weight: 500;
       }
+      input:focus {
+        outline: 2px solid rgba(198, 255, 0, 0.35);
+        border-color: #2a3418;
+      }
+      button {
+        width: 100%;
+        height: 36px;
+        border: 0;
+        border-radius: 10px;
+        background: #c6ff00;
+        color: #0b0d17;
+        font: 700 12px Manrope, system-ui, sans-serif;
+        cursor: pointer;
+      }
+      button:hover {
+        filter: brightness(0.95);
+      }
+      button:focus-visible {
+        outline: 2px solid #c6ff00;
+        outline-offset: 2px;
+      }
+      #msg {
+        margin-top: 10px;
+        min-height: 16px;
+        font: 600 11px/1.4 Manrope, system-ui, sans-serif;
+        color: #c6ff00;
+      }
+      #msg.bad { color: #f0a0a0; }
     </style>
   </head>
   <body>
@@ -73,10 +103,17 @@
       <img class="mark" src="../icons/tapworthy-mark.svg" alt="" width="34" height="34" />
       <h1>Tapworthy SuperCoin Deals</h1>
     </div>
-    <p>Catches 100% SuperCoin deals on your Flipkart wishlist and tells you when a deal is ready to buy.</p>
-    <div class="steps">
-      <p>How to use</p>
-      <p>Open Flipkart → wishlist SuperCoin deals → turn the panel on → tap Buy when a deal is ready → pay yourself on Flipkart.</p>
-    </div>
+    <p>Add SuperCoin deals to your Flipkart wishlist, then turn this on. When ready, buy one deal at a time.</p>
+    <label>
+      App link
+      <input id="apiBaseUrl" type="url" placeholder="http://130.210.34.20:3000" />
+    </label>
+    <label>
+      Access key <span style="font-weight:500;color:#8b9278">(optional)</span>
+      <input id="extensionToken" type="password" placeholder="Only if your host requires one" autocomplete="off" />
+    </label>
+    <button id="save" type="button">Save settings</button>
+    <div id="msg"></div>
+    <script src="popup.js"></script>
   </body>
 </html>

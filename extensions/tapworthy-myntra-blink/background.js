@@ -1,50 +1,9 @@
-import {
-  BLINK_CODES,
-  chooseDeliverableCoin,
-  deliveryDecision,
-  extractMyxPayload,
-  packUsesUnknownSku,
-  piecesForCap,
-  rankCheapestDeals,
-  summarizeCatalogue,
-} from './lib/gold.js';
-
-function slimDeal(product) {
-  if (!product) return null;
-  const weightGrams = Number(product.weightGrams);
-  const price = Number(product.price);
-  return {
-    productId: Number(product.productId),
-    name: product.name || '',
-    brand: product.brand || '',
-    weightGrams,
-    price,
-    code: product.code || '',
-    url: product.url || '',
-    skuId: product.skuId ?? null,
-    rate: weightGrams > 0 ? price / weightGrams : null,
-  };
-}
-
-function packFromProduct(product, quantity = 1) {
-  const qty = Math.max(1, Number(quantity) || 1);
-  const line = { ...product, quantity: qty };
-  return {
-    lines: [line],
-    total: Number(product.price) * qty,
-    grams: Number(product.weightGrams) * qty,
-    capGrams: Number(product.weightGrams) * qty,
-    exact: true,
-    mixed: false,
-  };
-}
+import { BLINK_CODES, chooseDeliverableCoin, deliveryDecision, piecesForCap, summarizeCatalogue } from './lib/gold.js';
 
 const DEFAULT_API = 'https://api.tapworthy.in';
 const POLL_MS = 3000;
 let scanTail = Promise.resolve();
 let lastStarted = 0;
-let scanInFlight = false;
-let pendingScanHint = null;
 const trustedClickLocks = new Map();
 
 async function settings() {
@@ -100,85 +59,26 @@ async function checkServiceability(pincode, products, capGrams) {
   return entries;
 }
 
-// SSR listing pages (gateway pagination can 500). Weight queries cover coins
-// missing from the default first page — plain ?p=2 does not advance SSR.
-const HTML_CATALOGUE_URLS = [
-  'https://www.myntra.com/gold-coin',
-  'https://www.myntra.com/gold-coin?rawQuery=0.5%20g%20gold',
-  'https://www.myntra.com/gold-coin?rawQuery=1g%20gold%20coin',
-  'https://www.myntra.com/gold-coin?rawQuery=2g%20gold%20coin',
-  'https://www.myntra.com/gold-coin?rawQuery=4g%20gold',
-  'https://www.myntra.com/gold-coin?rawQuery=5%20gram%2024k',
-];
-
-async function loadCatalogueFromHtml() {
-  const settled = await Promise.allSettled(
-    HTML_CATALOGUE_URLS.map(async (url) => {
-      const response = await fetch(url, {
-        credentials: 'include',
-        cache: 'no-store',
-        headers: { accept: 'text/html' },
-      });
-      if (!response.ok) {
-        throw new Error(`Myntra gold page returned HTTP ${response.status}`);
-      }
-      return extractMyxPayload(await response.text());
-    }),
-  );
-  const payloads = settled
-    .filter((result) => result.status === 'fulfilled')
-    .map((result) => result.value);
-  if (!payloads.length) {
-    const firstReject = settled.find((result) => result.status === 'rejected');
-    const reason = firstReject && firstReject.status === 'rejected' ? firstReject.reason : null;
-    throw reason instanceof Error ? reason : new Error('Myntra gold HTML catalogue unavailable');
-  }
-  return payloads;
-}
-
 async function loadCatalogue({ requireBlink = true } = {}) {
   const payloads = [];
-  let gatewayError = null;
   for (let offset = 0; offset < 400; offset += 50) {
-    try {
-      const response = await fetch(
-        `https://www.myntra.com/gateway/v2/search/gold-coin?rows=50&o=${offset}`,
-        {
-          credentials: 'include',
-          cache: 'no-store',
-          headers: {
-            accept: 'application/json',
-            'x-myntra-public-endpoint': 'true',
-          },
-        },
-      );
-      if (!response.ok) {
-        gatewayError = new Error(`Myntra catalogue returned HTTP ${response.status}`);
-        break;
-      }
-      const payload = await response.json();
-      payloads.push(payload);
-      const list = payload?.products || payload?.searchData?.results?.products || [];
-      if (!Array.isArray(list) || list.length < 50) break;
-    } catch (caught) {
-      gatewayError = caught instanceof Error ? caught : new Error(String(caught));
-      break;
+    const response = await fetch(
+      `https://www.myntra.com/gateway/v2/search/gold-coin?rows=50&o=${offset}`,
+      {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { accept: 'application/json' },
+      },
+    );
+    if (!response.ok) {
+      throw new Error(`Myntra catalogue returned HTTP ${response.status}`);
     }
+    const payload = await response.json();
+    payloads.push(payload);
+    const list = payload?.products || payload?.searchData?.results?.products || [];
+    if (!Array.isArray(list) || list.length < 50) break;
   }
-  // Full gateway walk succeeded — trust it. On empty or mid-pagination failure,
-  // merge SSR slices so later weights / cheap 1g–2g fills are not dropped.
-  if (payloads.length && !gatewayError) {
-    return summarizeCatalogue(payloads, { requireBlink });
-  }
-  try {
-    const htmlPayloads = await loadCatalogueFromHtml();
-    return summarizeCatalogue([...payloads, ...htmlPayloads], { requireBlink });
-  } catch (fallbackError) {
-    if (payloads.length) {
-      return summarizeCatalogue(payloads, { requireBlink });
-    }
-    throw gatewayError || fallbackError;
-  }
+  return summarizeCatalogue(payloads, { requireBlink });
 }
 
 function couponFromPack(pack, { blinkActive = false, preferredCode = null } = {}) {
@@ -424,7 +324,7 @@ async function startCheckout(pack, {
  * Off  → listing pe jo coupon hai woh → ExtraPe → PhonePe
  * Koi coupon nahi → skip → ExtraPe → PhonePe
  */
-async function buyNowLive({ gramCap = null, deliveryPincode = null, productId = null } = {}) {
+async function buyNowLive({ gramCap = null, deliveryPincode = null } = {}) {
   if (/^\d{6}$/.test(String(deliveryPincode || ''))) {
     const pin = String(deliveryPincode);
     const stored = await settings();
@@ -439,7 +339,6 @@ async function buyNowLive({ gramCap = null, deliveryPincode = null, productId = 
   const pin = /^\d{6}$/.test(String(deliveryPincode || ''))
     ? String(deliveryPincode)
     : await readPincodeFromTabs();
-  const wantedId = Number(productId);
   const status = await runScan({
     deliveryPincode: pin || undefined,
     forBuy: true,
@@ -447,97 +346,28 @@ async function buyNowLive({ gramCap = null, deliveryPincode = null, productId = 
   if (!status.loggedIn) {
     throw new Error('Log in to Myntra first');
   }
-
-  let pack = status.pack;
-  if (Number.isFinite(wantedId) && wantedId > 0) {
-    const deal = status.topDeals?.find((row) => Number(row.productId) === wantedId)
-      || status.ranked?.find((row) => Number(row.productId) === wantedId);
-    const product = deal
-      ? {
-        ...deal,
-        quantity: 1,
-      }
-      : null;
-    // Prefer a live catalogue match so skuId / coupon stay current.
-    const fromScan = (status.pool || []).find((row) => Number(row.productId) === wantedId);
-    const picked = fromScan || product;
-    if (!picked?.productId) {
-      throw new Error('That deal is no longer in the Top 5. Refresh and try again.');
-    }
-    pack = packFromProduct(picked, 1);
-    if (status.blinkActive && status.preferredCode) {
-      pack = {
-        ...pack,
-        lines: pack.lines.map((line) => ({ ...line, code: status.preferredCode })),
-      };
-    }
-  }
-
-  if (!pack?.lines?.length) {
+  if (!status.pack?.lines?.length) {
     throw new Error(status.detail || 'No deliverable pack for your gram cap');
   }
-  const couponCode = couponFromPack(pack, {
+  const couponCode = couponFromPack(status.pack, {
     blinkActive: status.blinkActive,
     preferredCode: status.preferredCode,
   });
-  const primary = pack.lines[0];
+  const primary = status.pack.lines[0];
   const affiliateUrl = await fetchExtraPeBuyUrl(primary.productId);
-  await startCheckout(pack, {
+  await startCheckout(status.pack, {
     skipCoupon: !couponCode,
     couponCode,
     force: true,
     affiliateUrl,
   });
-  status.pack = pack;
-  status.detail = Number.isFinite(wantedId) && wantedId > 0
-    ? 'Opening your pick, then checkout.'
-    : 'Opening the best deal, then checkout.';
+  const couponNote = couponCode ? `Applying ${couponCode}` : 'No coupon on listing';
+  status.detail = `${status.detail} ${couponNote}. Opening ExtraPe → PhonePe.`;
   await chrome.storage.local.set({ lastStatus: status });
   return status;
 }
 
-async function runScan(input = {}) {
-  const opts = input && typeof input === 'object' ? input : {};
-  const {
-    testRun = false,
-    forBuy = false,
-    loggedIn: hintedLogin = null,
-    loginPrompt = false,
-    deliveryPincode: hintedPin = null,
-  } = opts;
-  await chrome.storage.local.set({
-    catalogueRefreshing: true,
-    catalogueRefreshStartedAt: Date.now(),
-  });
-  try {
-    return await runScanBody({
-      testRun,
-      forBuy,
-      loggedIn: hintedLogin,
-      loginPrompt,
-      deliveryPincode: hintedPin,
-    });
-  } catch (error) {
-    const prev = (await chrome.storage.local.get({ lastStatus: null })).lastStatus || {};
-    const detail = error instanceof Error ? error.message : 'Scan failed';
-    await chrome.storage.local.set({
-      lastStatus: {
-        ...prev,
-        at: Date.now(),
-        detail,
-        scanError: true,
-      },
-    });
-    throw error;
-  } finally {
-    await chrome.storage.local.set({
-      catalogueRefreshing: false,
-      catalogueRefreshStartedAt: 0,
-    });
-  }
-}
-
-async function runScanBody({
+async function runScan({
   testRun = false,
   forBuy = false,
   loggedIn: hintedLogin = null,
@@ -582,7 +412,6 @@ async function runScanBody({
 
   const pincode = String(stored.deliveryPincode || '');
   let pack = null;
-  let topPool = pool;
   let detail = !deal.ok && !testRun && !forBuy
     ? `Could not check Blinkdeal status (${deal.error || 'failed'}).`
     : `No combination up to ${stored.gramCap} g is in stock.`;
@@ -591,14 +420,11 @@ async function runScanBody({
   } else if (pool.length) {
     try {
       const entries = await checkServiceability(pincode, pool, stored.gramCap);
-      const requestedSkuIds = pool.map((product) => product.skuId).filter(Boolean);
-      const decision = deliveryDecision(entries, stored.blockedSkuIds, requestedSkuIds);
+      const decision = deliveryDecision(entries, stored.blockedSkuIds);
       const choice = chooseDeliverableCoin(pool, stored.gramCap, decision.allowed, {
         requireBlink: blinkActive && !testRun,
       });
       pack = choice.pack;
-      topPool = pool.filter((product) => product.skuId && decision.allowed.has(String(product.skuId)));
-      if (!topPool.length) topPool = pool;
       if (pack && blinkActive && deal.preferredCode && !testRun) {
         pack = {
           ...pack,
@@ -609,10 +435,9 @@ async function runScanBody({
         blinkActive: blinkActive && !testRun,
         preferredCode: deal.preferredCode,
       });
-      const packUncertain = packUsesUnknownSku(pack, decision.unknown);
       if (!pack) {
         detail = `No combination up to ${stored.gramCap} g delivers to ${pincode}.`;
-      } else if (packUncertain) {
+      } else if (decision.inconclusive) {
         detail = `${describePack(pack)} Delivery to ${pincode} will be verified on the bag${coupon ? ` · ${coupon}` : ' · no coupon'}.`;
       } else if (choice.skipped.length) {
         detail = `A cheaper coin does not deliver to ${pincode}. ${describePack(pack)}${coupon ? ` · ${coupon}` : ' · no coupon'}.`;
@@ -633,7 +458,6 @@ async function runScanBody({
     pack = null;
     detail = 'Skipped a pack without a live Blinkdeal coupon code.';
   }
-  const topDeals = rankCheapestDeals(topPool, 5).map(slimDeal).filter(Boolean);
   const lastStatus = {
     at: Date.now(),
     loggedIn: true,
@@ -646,9 +470,6 @@ async function runScanBody({
     preferredCode: deal.preferredCode,
     detail,
     pack,
-    topDeals,
-    // Slim pool for Top-5 Buy (avoid huge storage); enough fields for checkout.
-    pool: topPool.slice(0, 40).map(slimDeal).filter(Boolean),
   };
   await chrome.storage.local.set({ lastStatus });
 
@@ -667,30 +488,12 @@ async function runScanBody({
 }
 
 function voidScan(hint = {}) {
-  const opts = hint && typeof hint === 'object' ? hint : {};
-  // Single-flight: coalesce hints while a catalogue walk is already running.
-  if (scanInFlight) {
-    pendingScanHint = { ...(pendingScanHint || {}), ...opts };
-    return scanTail;
-  }
   const now = Date.now();
   if (now - lastStarted < POLL_MS - 200) return scanTail;
   lastStarted = now;
-  scanInFlight = true;
-  const runHint = { ...(pendingScanHint || {}), ...opts };
-  pendingScanHint = null;
-  scanTail = Promise.resolve()
-    .then(() => runScan(runHint))
-    .catch(() => null)
-    .finally(() => {
-      scanInFlight = false;
-      if (!pendingScanHint) return;
-      const next = pendingScanHint;
-      pendingScanHint = null;
-      // Allow the coalesced follow-up immediately after a slow scan.
-      lastStarted = Math.min(lastStarted, Date.now() - (POLL_MS - 200));
-      voidScan(next);
-    });
+  scanTail = scanTail
+    .catch(() => {})
+    .then(() => runScan(hint));
   return scanTail;
 }
 
@@ -771,7 +574,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }).then(async () => {
       if (armed) {
         await ensureWatchTab();
-        await voidScan({});
+        await queueScan(true, {});
       }
       sendResponse(await settings());
     });
@@ -784,17 +587,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         return;
       }
       const senderTabId = _sender?.tab?.id ?? null;
-      if (!stored.watchTabId && senderTabId) {
-        await assignWatchTab(senderTabId);
-        stored = await settings();
-      }
-      // Only the elected watch tab may poll — stop duplicate timers.
-      if (stored.watchTabId && senderTabId && stored.watchTabId !== senderTabId) {
-        sendResponse({ ok: true, skipped: true, watchTabId: stored.watchTabId });
+      if (!stored.watchTabId || (senderTabId && stored.watchTabId !== senderTabId)) {
+        // Only the elected watch tab may poll — stop duplicate timers.
+        if (!stored.watchTabId) await assignWatchTab(senderTabId);
+        sendResponse({ ok: true, skipped: true, watchTabId: (await settings()).watchTabId });
         return;
       }
       try {
-        const status = await voidScan({
+        const status = await queueScan(true, {
           loggedIn: message.loggedIn,
           loginPrompt: message.loginPrompt,
           deliveryPincode: message.deliveryPincode,
@@ -876,12 +676,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message?.type === 'SCAN') {
     const run = async () => {
-      const hinted = /^\d{6}$/.test(String(message.deliveryPincode || ''))
-        ? String(message.deliveryPincode)
-        : '';
-      const pin = hinted || (await readPincodeFromTabs());
-      // Shared throttle with TICK so panel + watch don't pile concurrent scans.
-      return voidScan({
+      const pin = await readPincodeFromTabs();
+      return runScan({
         deliveryPincode: pin || undefined,
       });
     };
@@ -897,36 +693,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     buyNowLive({
       gramCap: message.gramCap,
       deliveryPincode: message.deliveryPincode,
-      productId: message.productId,
     })
       .then((status) => sendResponse({ ok: true, status }))
       .catch((error) => sendResponse({
         ok: false,
         error: error instanceof Error ? error.message : 'Buy now failed',
-      }));
-    return true;
-  }
-  if (message?.type === 'OPEN_AFFILIATE_PRODUCT') {
-    const productId = Number(message.productId);
-    if (!Number.isFinite(productId) || productId <= 0) {
-      sendResponse({ ok: false, error: 'Missing product' });
-      return false;
-    }
-    (async () => {
-      const affiliateUrl = await fetchExtraPeBuyUrl(productId);
-      const tabs = await chrome.tabs.query({ url: 'https://www.myntra.com/*' });
-      const active = tabs.find((tab) => tab.active && tab.id) || tabs.find((tab) => tab.id);
-      if (active?.id) {
-        await chrome.tabs.update(active.id, { url: affiliateUrl, active: true });
-        return { ok: true, buyUrl: affiliateUrl };
-      }
-      const created = await chrome.tabs.create({ url: affiliateUrl, active: true });
-      return { ok: true, buyUrl: affiliateUrl, tabId: created?.id ?? null };
-    })()
-      .then((result) => sendResponse(result))
-      .catch((error) => sendResponse({
-        ok: false,
-        error: error instanceof Error ? error.message : 'Affiliate open failed',
       }));
     return true;
   }
@@ -1004,15 +775,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   });
 });
 
-function clearTransientScanFlags() {
-  void chrome.storage.local.set({
-    pendingCheckout: null,
-    watchTabId: null,
-    catalogueRefreshing: false,
-    catalogueRefreshStartedAt: 0,
-  });
-}
-chrome.runtime.onInstalled.addListener(clearTransientScanFlags);
-chrome.runtime.onStartup.addListener(clearTransientScanFlags);
-// MV3 SW wake: clear a stuck "Updating…" left by a killed worker.
-void chrome.storage.local.set({ catalogueRefreshing: false, catalogueRefreshStartedAt: 0 });
+chrome.runtime.onInstalled.addListener(() => {
+  void chrome.storage.local.set({ pendingCheckout: null, watchTabId: null });
+});
+chrome.runtime.onStartup.addListener(() => {
+  void chrome.storage.local.set({ pendingCheckout: null, watchTabId: null });
+});

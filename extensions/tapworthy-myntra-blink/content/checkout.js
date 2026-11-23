@@ -807,27 +807,9 @@ async function markPhaseRefresh() {
   await chrome.storage.local.set({ pendingCheckout: stored.pendingCheckout });
 }
 
-function readQtyFromCard(card) {
-  if (!card) return null;
-  const select = card.querySelector('select');
-  if (select) {
-    const fromSelect = Number(select.value);
-    if (Number.isFinite(fromSelect) && fromSelect > 0) return fromSelect;
-  }
-  for (const node of card.querySelectorAll('div, span, button, p, label')) {
-    if (node.closest('#tapworthy-blinkdeal, #tapworthy-blink-bar')) continue;
-    if (node.childElementCount > 2) continue;
-    const text = (node.innerText || '').replace(/\s+/g, ' ').trim();
-    const exact = text.match(/^Qty\s*:\s*(\d+)$/i);
-    if (exact) return Number(exact[1]);
-  }
-  const loose = (card.innerText || '').match(/\bQty\s*:\s*(\d+)/i);
-  return loose ? Number(loose[1]) : null;
-}
-
 async function setBagQuantities(job) {
   for (const line of job.lines) {
-    const wanted = Math.max(1, Math.floor(Number(line.quantity) || 1));
+    const wanted = Number(line.quantity) || 1;
     const card = lineCard(line.productId);
     if (!card) continue;
     const select = card.querySelector('select');
@@ -839,22 +821,17 @@ async function setBagQuantities(job) {
       continue;
     }
     for (let guard = 0; guard < 12; guard += 1) {
-      const current = readQtyFromCard(card);
+      const qtyText = (card.innerText || '').match(/qty\s*:?\s*(\d+)/i);
+      const current = qtyText ? Number(qtyText[1]) : null;
       if (current === wanted) break;
-      // After "Add to bag", Myntra defaults to Qty 1. If we can't read qty, never mash +.
-      // That was bumping 1 → 2 for a 5 g cap.
-      if (current == null) {
-        if (wanted === 1) break;
-        break;
-      }
-      if (current > wanted) {
+      if (current != null && current > wanted) {
         const minus = [...card.querySelectorAll('button, div, span')].find((node) => {
           const text = (node.innerText || '').trim();
           return text === '−' || text === '-';
         });
         if (!minus) break;
         press(minus);
-      } else if (current < wanted) {
+      } else {
         const plus = [...card.querySelectorAll('button, div, span')].find((node) => {
           const text = (node.innerText || '').trim();
           return text === '+' || text === '＋';
@@ -865,31 +842,6 @@ async function setBagQuantities(job) {
       await new Promise((resolve) => setTimeout(resolve, 400));
     }
   }
-}
-
-/** If clear was incomplete or qty UI glitched, force bag units down to the pack size. */
-async function ensurePackUnitCount(job) {
-  const expected = job.lines.reduce((sum, line) => sum + Math.max(1, Math.floor(Number(line.quantity) || 1)), 0);
-  for (let guard = 0; guard < 10; guard += 1) {
-    const units = bagUnitCount();
-    if (units == null || units <= expected) return units;
-    const line = job.lines.find((item) => coinPresent(item)) || job.lines[0];
-    const card = lineCard(line.productId);
-    if (!card) return units;
-    const current = readQtyFromCard(card);
-    if (current != null && current > 1) {
-      const minus = [...card.querySelectorAll('button, div, span')].find((node) => {
-        const text = (node.innerText || '').trim();
-        return text === '−' || text === '-';
-      });
-      if (!minus) return units;
-      press(minus);
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      continue;
-    }
-    return units;
-  }
-  return bagUnitCount();
 }
 
 async function cancelJob(message) {
@@ -937,15 +889,15 @@ async function run() {
     return;
   }
 
-  // Affiliate hop lands here after redirect — then clear bag and drive to PhonePe.
+  // ExtraPe hop lands here after redirect — then clear bag and drive to PhonePe.
   if (job.phase === 'affiliate') {
     const host = location.hostname.toLowerCase();
     const onMyntra = host === 'www.myntra.com' || host.endsWith('.myntra.com');
     if (!onMyntra) {
-      banner('Opening your deal…');
+      banner('Opening ExtraPe affiliate link…');
       return;
     }
-    banner('Deal opened. Clearing the bag…');
+    banner('Affiliate landed. Clearing the bag…');
     await markPhase(job, 'clear');
     location.assign(`https://www.myntra.com/checkout/cart?blinkclear=${Date.now()}`);
     return;
@@ -1039,7 +991,6 @@ async function run() {
   if (step === 'bag' && job.phase === 'bag' && !job.qtyFixed) {
     banner('Setting the gram quantity…');
     await setBagQuantities(job);
-    await ensurePackUnitCount(job);
     job.qtyFixed = true;
     await markPhase(job, 'bag');
   }
@@ -1157,20 +1108,10 @@ async function bagReady(job) {
     banner('A chosen coin is not in the bag. Nothing else was added.', true);
     return false;
   }
-  const expected = job.lines.reduce((sum, line) => sum + Math.max(1, Math.floor(Number(line.quantity) || 1)), 0);
-  const units = bagUnitCount();
-  if (units != null && units > expected) {
-    banner('Too many coins in the bag — fixing quantity…');
-    await ensurePackUnitCount(job);
-    const fixed = bagUnitCount();
-    if (fixed != null && fixed > expected) {
-      banner('The bag still has extra quantity. Empty extras, then try again.', true);
-      return false;
-    }
-  }
   const countMatch = pageText().match(/PRICE DETAILS\s*\((\d+)\s*Item/i);
   const count = countMatch ? Number(countMatch[1]) : null;
-  if (count != null && count > job.lines.length) {
+  const expected = job.lines.reduce((sum, line) => sum + Number(line.quantity || 1), 0);
+  if (count != null && count > expected) {
     banner('The bag has another item. Remove it before Place order.', true);
     return false;
   }

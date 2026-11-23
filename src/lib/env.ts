@@ -30,7 +30,7 @@ const schema = z.object({
   BLINKDEAL_ACTIVE_POLL_INTERVAL_MS: z.coerce.number().int().min(15_000).default(20_000),
   BLINKDEAL_ERROR_POLL_INTERVAL_MS: z.coerce.number().int().min(15_000).default(60_000),
   BLINKDEAL_MAX_BACKOFF_MS: z.coerce.number().int().min(15_000).default(900_000),
-  BLINKDEAL_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(60_000),
+  BLINKDEAL_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(20_000),
   WEALTHYDIMES_BEARER_TOKEN: optionalSecret(16),
   WEALTHYDIMES_API_URL: z.string().url().default('https://api.wealthydimes.com'),
   WEALTHYDIMES_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),

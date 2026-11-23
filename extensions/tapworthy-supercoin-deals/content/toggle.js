@@ -9,20 +9,11 @@
     }
   }
 
-  const VERSION = '0.4.55';
+  const VERSION = '0.4.26';
   const ENABLED_KEY = 'tapworthySupercoinEnabled';
-  const AUTO_CHECKOUT_KEY = 'tapworthyAutoCheckout';
-  /** Card details stay on this Flipkart tab only (localStorage). */
-  const CARD_LOCAL_KEY = 'tapworthyFkCardV1';
   const LAST_STATUS_KEY = 'tapworthyProbeScanLastStatus';
   const LEGACY_STATUS_KEY = 'tapworthyWishlistLastStatus';
   const LAYOUT_KEY = 'tapworthyPanelLayout';
-  /** Only one Flipkart tab should poll wishlist/probe at a time. */
-  const PROBE_LEADER_KEY = 'tapworthyProbeLeaderV1';
-  /** Must cover a slow wishlist+probe tick; renewed while poll is in flight. */
-  const PROBE_LEADER_TTL_MS = 12_000;
-  const PROBE_LEADER_HEARTBEAT_MS = 2_500;
-  const TAB_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
   const PENDING_CHECKOUT_KEY = 'tapworthyPendingCheckout';
   const CHECKOUT_ASSIST_KEY = 'tapworthyCheckoutAssist';
   const PAYMENT_OPENED_KEY = 'tapworthyPaymentOpened';
@@ -35,8 +26,7 @@
   const BUY_CART_PATH = '/api/5/cart';
   const BUY_CHECKOUT_PATH = '/api/5/checkout?infoLevel=order_summary';
   const VIEW_CHECKOUT_URL = 'https://www.flipkart.com/viewcheckout?loginFlow=false&checkoutInitiated=true';
-  /** Delay after each watch-scan finishes before the next (was 4000). */
-  const POLL_MS = 1000;
+  const POLL_MS = 4000;
   const HEARTBEAT_MS = 1500;
   const ADDRESS_CACHE_MS = 5 * 60 * 1000;
   const SERVICEABILITY_CONCURRENCY = 3;
@@ -45,42 +35,16 @@
   const BUY_ALERT_MS = 5000;
   // After ExtraPe/Earnly hop lands on Flipkart, open that deal's checkout.
   const AUTO_CHECKOUT_AFTER_AFFILIATE = true;
-  /**
-   * Auto Pay uses Chrome debugger trusted clicks (same approach as Blinkdeal).
-   * Synthetic DOM clicks are often blocked by Flipkart ("unable to place your order").
-   */
-  const AUTO_CLICK_PAY = true;
 
   let enabled = false;
-  /** When on, start checkout as soon as a ready deal has a deliverable saved address. */
-  let autoCheckout = false;
   let busy = false;
   let abortWork = false;
   let dead = false;
   let pollTimer = 0;
   let pollInFlight = false;
   let checkoutBusy = false;
-  /** Product ids already auto-started this session (avoid repeat fires). */
-  const autoCheckoutStartedFor = new Set();
-  /** First time each product became buyable this wave — earliest wins for wishlist multi. */
-  const autoCheckoutAvailableAt = new Map();
-  /** Keep toggle feedback visible briefly so the next poll doesn’t wipe it. */
-  let statusHoldUntil = 0;
-  let paymentCardFillBusy = false;
-  let paymentCardFillDone = false;
-  let paymentCardTimer = 0;
-  let paymentCardOptionClickedAt = 0;
-  let statusBusyTimer = 0;
-  let statusBusyBase = '';
-  let statusBusyPhase = 0;
-  let isProbeLeader = false;
-  let forceProbeClaim = false;
-  let probeLeaderHeartbeatTimer = 0;
   let statusEl = null;
   let switchEl = null;
-  let autoCheckoutEl = null;
-  let cardFormEl = null;
-  let cardFormEditing = false;
   let scanEl = null;
   let readyEl = null;
   let rootEl = null;
@@ -135,49 +99,10 @@
     return /Extension context invalidated|context invalidated/i.test(message);
   }
 
-  function stopStatusBusyAnim() {
-    if (statusBusyTimer) {
-      clearInterval(statusBusyTimer);
-      statusBusyTimer = 0;
-    }
-    statusBusyBase = '';
-    statusBusyPhase = 0;
-  }
-
-  function paintBusyStatus(text, phase) {
-    if (!statusEl) return;
-    const dots = '.'.repeat((phase % 3) + 1);
-    const body = escapeHtml(String(text || '')).replace(/\n/g, '<br>');
-    statusEl.className = 'tsc-status busy';
-    statusEl.innerHTML = `
-      <div class="tsc-busy-row">
-        <span class="tsc-spinner" aria-hidden="true"></span>
-        <div class="tsc-busy-copy">
-          <div class="tsc-busy-text">${body}</div>
-          <div class="tsc-busy-pulse">Working${dots} this can take a few seconds</div>
-        </div>
-      </div>
-    `;
-  }
-
   function setStatus(text, tone) {
     if (!statusEl) return;
-    stopStatusBusyAnim();
-    if (tone === 'busy') {
-      statusBusyBase = String(text || '');
-      paintBusyStatus(statusBusyBase, 0);
-      statusBusyTimer = window.setInterval(() => {
-        if (dead || !statusEl) {
-          stopStatusBusyAnim();
-          return;
-        }
-        statusBusyPhase = (statusBusyPhase + 1) % 3;
-        paintBusyStatus(statusBusyBase, statusBusyPhase);
-      }, 650);
-      return;
-    }
-    statusEl.className = tone ? `tsc-status ${tone}` : 'tsc-status';
     statusEl.textContent = text;
+    statusEl.className = tone ? `tsc-status ${tone}` : 'tsc-status';
   }
 
   function markDead(reason) {
@@ -188,8 +113,6 @@
     stopBuyAlertLoop();
     stopDeliverHereLoop();
     stopContinueLoop();
-    stopPaymentCardLoop();
-    stopStatusBusyAnim();
     stopProbeScanLoop();
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
@@ -284,920 +207,12 @@
     return syncOk || localOk;
   }
 
-  async function readAutoCheckoutPreference() {
-    const synced = await storageGet('sync', { [AUTO_CHECKOUT_KEY]: null });
-    if (typeof synced[AUTO_CHECKOUT_KEY] === 'boolean') return synced[AUTO_CHECKOUT_KEY];
-    const local = await storageGet('local', { [AUTO_CHECKOUT_KEY]: null });
-    if (typeof local[AUTO_CHECKOUT_KEY] === 'boolean') return local[AUTO_CHECKOUT_KEY];
-    return false;
-  }
-
-  async function writeAutoCheckoutPreference(value) {
-    const payload = { [AUTO_CHECKOUT_KEY]: value === true };
-    const [syncOk, localOk] = await Promise.all([
-      storageSet('sync', payload),
-      storageSet('local', payload),
-    ]);
-    return syncOk || localOk;
-  }
-
-  function autoCheckoutWatchStatus() {
-    const card = readSavedCard();
-    const cardNote = card && card.number
-      ? `\nCard ending ${card.number.slice(-4)} is ready on this device.`
-      : '\nSave a card below first — then turn auto-checkout on.';
-    if (!enabled) {
-      return `Auto-checkout is on.\nTurn watch on — we’ll open Flipkart payment with a saved address when a deal is available.${cardNote}`;
-    }
-    return `Auto-checkout is on.\nWe’ll open Flipkart payment with a saved address when a deal is available.${cardNote}`;
-  }
-
-  function readSavedCard() {
-    try {
-      const raw = localStorage.getItem(CARD_LOCAL_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return null;
-      const number = String(parsed.number || '').replace(/\D/g, '');
-      const expiry = String(parsed.expiry || '').trim();
-      const cvv = String(parsed.cvv || '').replace(/\D/g, '');
-      if (number.length < 12 || !expiry || cvv.length < 3) return null;
-      return { number, expiry, cvv };
-    } catch (_error) {
-      return null;
-    }
-  }
-
-  function writeSavedCard(card) {
-    const number = String(card && card.number || '').replace(/\D/g, '');
-    const expiry = String(card && card.expiry || '').trim();
-    const cvv = String(card && card.cvv || '').replace(/\D/g, '');
-    if (number.length < 12 || !expiry || cvv.length < 3) {
-      throw new Error('Enter a valid card number, expiry, and CVV.');
-    }
-    localStorage.setItem(CARD_LOCAL_KEY, JSON.stringify({ number, expiry, cvv, at: Date.now() }));
-    return { number, expiry, cvv };
-  }
-
-  function clearSavedCard() {
-    try {
-      localStorage.removeItem(CARD_LOCAL_KEY);
-    } catch (_error) {
-      /* ignore */
-    }
-  }
-
-  function maskCardNumber(number) {
-    const digits = String(number || '').replace(/\D/g, '');
-    if (digits.length < 4) return '••••';
-    return `•••• •••• •••• ${digits.slice(-4)}`;
-  }
-
-  function setNativeInputValue(input, value) {
-    if (!input) return;
-    const proto = input instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype;
-    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (desc && desc.set) desc.set.call(input, value);
-    else input.value = value;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-    input.dispatchEvent(new Event('blur', { bubbles: true }));
-  }
-
-  function visibleEl(el) {
-    if (!el || !(el instanceof Element)) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
-    const rect = el.getBoundingClientRect();
-    return rect.width > 2 && rect.height > 2;
-  }
-
-  function clickLikeUser(el) {
-    if (!el) return false;
-    try {
-      el.scrollIntoView({ block: 'center', inline: 'nearest' });
-    } catch (_error) {
-      /* ignore */
-    }
-    const rect = el.getBoundingClientRect();
-    const x = Math.round(rect.left + Math.min(Math.max(rect.width / 2, 8), 40));
-    const y = Math.round(rect.top + Math.min(Math.max(rect.height / 2, 8), 24));
-    const base = {
-      bubbles: true,
-      cancelable: true,
-      view: window,
-      clientX: x,
-      clientY: y,
-      screenX: x,
-      screenY: y,
-      button: 0,
-      buttons: 1,
-      pointerId: 1,
-      pointerType: 'mouse',
-      isPrimary: true,
-    };
-    try {
-      el.dispatchEvent(new PointerEvent('pointerdown', base));
-      el.dispatchEvent(new PointerEvent('pointerup', { ...base, buttons: 0 }));
-    } catch (_error) {
-      /* older engines */
-    }
-    el.dispatchEvent(new MouseEvent('mousedown', base));
-    el.dispatchEvent(new MouseEvent('mouseup', { ...base, buttons: 0 }));
-    el.dispatchEvent(new MouseEvent('click', { ...base, buttons: 0 }));
-    try {
-      const top = document.elementFromPoint(x, y);
-      if (top && top !== el && el.contains(top) && typeof top.click === 'function') {
-        top.click();
-      }
-    } catch (_error) {
-      /* ignore */
-    }
-    if (typeof el.click === 'function') el.click();
-    return true;
-  }
-
-  function paymentDocs() {
-    const docs = [document];
-    for (const frame of Array.from(document.querySelectorAll('iframe'))) {
-      try {
-        if (frame.contentDocument) docs.push(frame.contentDocument);
-      } catch (_error) {
-        /* cross-origin */
-      }
-    }
-    return docs;
-  }
-
-  function resolveClickablePaymentRow(node) {
-    let best = null;
-    let el = node;
-    for (let depth = 0; depth < 10 && el; depth += 1) {
-      const role = el.getAttribute && el.getAttribute('role');
-      const tag = el.tagName;
-      const rect = el.getBoundingClientRect();
-      if (tag === 'BUTTON' || tag === 'A' || tag === 'LABEL' || role === 'button' || role === 'radio' || role === 'tab') {
-        return el;
-      }
-      const radio = el.querySelector && el.querySelector('input[type="radio"]');
-      if (radio) {
-        return radio.closest('label') || radio;
-      }
-      // Left payment-method rail rows are usually mid-width / mid-height.
-      if (rect.width > 160 && rect.width < 560 && rect.height >= 40 && rect.height <= 160) {
-        best = el;
-      }
-      el = el.parentElement;
-    }
-    return best || node;
-  }
-
-  function firstLineText(node) {
-    const raw = String(node && node.innerText || '');
-    const line = raw.split('\n').map(s => s.trim()).find(Boolean) || '';
-    return line.replace(/\s+/g, ' ').trim();
-  }
-
-  function findCreditDebitOption() {
-    const titleRe = /^credit\s*\/\s*debit(?:\s*\/\s*atm)?(?:\s*card)?$/i;
-    const softRe = /credit\s*\/\s*debit(?:\s*\/\s*atm)?(?:\s*card)?/i;
-    const nodes = Array.from(document.querySelectorAll(
-      'button, [role="button"], label, div, span, li, a, p, h1, h2, h3, h4, section',
-    ));
-    const candidates = [];
-    for (const node of nodes) {
-      if (!visibleEl(node)) continue;
-      const first = firstLineText(node);
-      const full = String(node.innerText || '').replace(/\s+/g, ' ').trim();
-      if (!first || first.length > 80) continue;
-      if (!softRe.test(first) && !titleRe.test(first)) continue;
-      // Skip giant wrappers that also contain UPI / COD etc.
-      if (/upi|cash on delivery|gift card|recommended for you|price details/i.test(full)
-        && !titleRe.test(first)) {
-        continue;
-      }
-      const clickTarget = resolveClickablePaymentRow(node);
-      if (!clickTarget || !visibleEl(clickTarget)) continue;
-      const rect = clickTarget.getBoundingClientRect();
-      // Prefer left payment rail, not the center Recommended panel.
-      const leftBonus = rect.left < Math.min(520, window.innerWidth * 0.48) ? 50 : -30;
-      const titleBonus = titleRe.test(first) ? 60 : 10;
-      const shortBonus = Math.max(0, 60 - first.length);
-      const sizeBonus = rect.width > 180 && rect.height >= 40 && rect.height <= 150 ? 20 : 0;
-      candidates.push({
-        clickTarget,
-        score: leftBonus + titleBonus + shortBonus + sizeBonus,
-        first,
-      });
-    }
-    candidates.sort((a, b) => b.score - a.score);
-    return candidates[0] ? candidates[0].clickTarget : null;
-  }
-
-  function findAddNewCardControl() {
-    const nodes = Array.from(document.querySelectorAll('button, [role="button"], a, span, div, label, p'));
-    for (const node of nodes) {
-      if (!visibleEl(node)) continue;
-      const text = firstLineText(node);
-      if (!/^(add\s+(a\s+)?new\s+card|enter\s+card\s+details|add\s+card)$/i.test(text)) continue;
-      return resolveClickablePaymentRow(node);
-    }
-    return null;
-  }
-
-  function isRecommendedSavedCardMode() {
-    const body = String(document.body && document.body.innerText || '');
-    if (!/recommended for you/i.test(body)) return false;
-    const numberInput = findBestCardInput('number');
-    const expiryInput = findBestCardInput('expiry');
-    const cvvInput = findBestCardInput('cvv');
-    // Saved Flipkart card: CVV + Pay only, no number/expiry form.
-    return Boolean(cvvInput && (!numberInput || !expiryInput));
-  }
-
-  function cardLast4(number) {
-    const digits = String(number || '').replace(/\D/g, '');
-    return digits.length >= 4 ? digits.slice(-4) : '';
-  }
-
-  /** Flipkart shows saved cards like "Axis Bank Credit Card • 5808". */
-  function findFlipkartSavedCardLast4NearPay() {
-    const pay = findPayButton();
-    const roots = [];
-    if (pay) {
-      let el = pay.parentElement;
-      for (let i = 0; i < 8 && el; i += 1) {
-        roots.push(el);
-        el = el.parentElement;
-      }
-    }
-    roots.push(document.body);
-    const seen = new Set();
-    for (const root of roots) {
-      if (!root || seen.has(root)) continue;
-      seen.add(root);
-      const text = String(root.innerText || '');
-      const matches = text.match(/(?:••••?\s*|•\s*|card\s*[•·\-:]?\s*)(\d{4})\b/gi) || [];
-      for (const m of matches) {
-        const digits = String(m).replace(/\D/g, '');
-        if (digits.length === 4) return digits;
-      }
-      const loose = text.match(/\b(\d{4})\b/g) || [];
-      for (const m of loose) {
-        // Prefer digits next to "card" / bullet in the same chunk.
-        if (new RegExp(`(?:card|•|·).{0,12}${m}|${m}.{0,8}(?:cvv|pay)`, 'i').test(text)) {
-          return m;
-        }
-      }
-    }
-    return '';
-  }
-
-  function findSavedCardRowByLast4(last4) {
-    if (!last4) return null;
-    const re = new RegExp(`(?:card\\s*)?(?:•|·|-)?\\s*${last4}\\b`, 'i');
-    const nodes = Array.from(document.querySelectorAll('button, [role="button"], label, div, span, li, a'));
-    const candidates = [];
-    for (const node of nodes) {
-      if (!visibleEl(node)) continue;
-      const text = String(node.innerText || '').replace(/\s+/g, ' ').trim();
-      if (!text || text.length > 160 || !re.test(text)) continue;
-      if (/price details|total amount|upi|cash on delivery/i.test(text)) continue;
-      const clickTarget = resolveClickablePaymentRow(node);
-      if (!clickTarget) continue;
-      const rect = clickTarget.getBoundingClientRect();
-      candidates.push({
-        clickTarget,
-        score: Math.max(0, 120 - text.length) + (rect.width > 120 && rect.height >= 36 ? 20 : 0),
-      });
-    }
-    candidates.sort((a, b) => b.score - a.score);
-    return candidates[0] ? candidates[0].clickTarget : null;
-  }
-
-  async function tryPayWithRecommendedSavedCard(card) {
-    if (!isRecommendedSavedCardMode()) return false;
-    const want = cardLast4(card.number);
-    if (!want) return false;
-
-    const row = findSavedCardRowByLast4(want);
-    if (row) {
-      clickLikeUser(row);
-      await new Promise(resolve => setTimeout(resolve, 500));
-    }
-
-    const shown = findFlipkartSavedCardLast4NearPay();
-    if (shown && shown !== want) {
-      setStatus(
-        `Flipkart’s saved card • ${shown} ≠ your card • ${want}.\nOpening Credit / Debit to use your card…`,
-        'busy',
-      );
-      return false;
-    }
-    if (!shown) {
-      // Can't confirm last4 — don't risk paying the wrong saved card.
-      return false;
-    }
-
-    const cvvInput = findBestCardInput('cvv');
-    if (!cvvInput) return false;
-
-    setStatus(`Saved card • ${want} already on Flipkart.\nFilling CVV…`, 'busy');
-    setNativeInputValue(cvvInput, card.cvv);
-    await new Promise(resolve => setTimeout(resolve, 700));
-    return maybeClickPayAfterFill();
-  }
-
-  function scoreCardInput(input, kind) {
-    const blob = [
-      input.name,
-      input.id,
-      input.placeholder,
-      input.getAttribute('aria-label'),
-      input.getAttribute('autocomplete'),
-      input.className,
-      input.getAttribute('data-testid'),
-    ].join(' ').toLowerCase();
-    if (kind === 'number') {
-      if (/card.?number|cc-number|cardnumber|enter.?card|pan/.test(blob)) return 10;
-      if (input.autocomplete === 'cc-number') return 12;
-      if (input.inputMode === 'numeric' && (input.maxLength === 16 || input.maxLength === 19 || input.maxLength === 23)) return 4;
-      return 0;
-    }
-    if (kind === 'expiry') {
-      if (/expir|mm\s*\/\s*yy|valid.?thru|validity/.test(blob)) return 10;
-      if (input.autocomplete === 'cc-exp' || input.autocomplete === 'cc-exp-month') return 12;
-      if (/^(mm\s*\/\s*yy|mm\/yy)$/i.test(String(input.placeholder || '').trim())) return 9;
-      return 0;
-    }
-    if (kind === 'cvv') {
-      if (/cvv|cvc|security.?code|cc-csc/.test(blob)) return 10;
-      if (input.autocomplete === 'cc-csc') return 12;
-      if (input.maxLength === 3 || input.maxLength === 4) return 3;
-      return 0;
-    }
-    return 0;
-  }
-
-  function findBestCardInput(kind) {
-    const inputs = [];
-    for (const doc of paymentDocs()) {
-      inputs.push(...Array.from(doc.querySelectorAll('input, textarea')));
-    }
-    return inputs
-      .filter(visibleEl)
-      .map(input => ({ input, score: scoreCardInput(input, kind) }))
-      .filter(row => row.score > 0)
-      .sort((a, b) => b.score - a.score)[0]?.input || null;
-  }
-
-  function findPayButton() {
-    const buttons = [];
-    for (const doc of paymentDocs()) {
-      buttons.push(...Array.from(doc.querySelectorAll('button, [role="button"], a')));
-    }
-    for (const button of buttons) {
-      if (!visibleEl(button) || button.disabled) continue;
-      const text = String(button.innerText || button.textContent || '').replace(/\s+/g, ' ').trim();
-      if (/^pay(\s|$)|pay\s*₹|pay\s*rs|place order|pay now|complete payment/i.test(text)) {
-        return button;
-      }
-    }
-    return null;
-  }
-
-  /** Flipkart modal after blocked / failed Pay. */
-  function flipkartOrderBlockedModal() {
-    const body = String(document.body && document.body.innerText || '');
-    if (!/unable to place your order|try again later|retry payment/i.test(body)) return false;
-    const nodes = Array.from(document.querySelectorAll('button, [role="button"], div, span, p, h1, h2, h3'));
-    for (const node of nodes) {
-      if (!visibleEl(node)) continue;
-      const text = String(node.innerText || '').replace(/\s+/g, ' ').trim();
-      if (/unable to place your order|retry payment/i.test(text) && text.length < 120) {
-        return true;
-      }
-    }
-    return /unable to place your order/i.test(body);
-  }
-
-  function findSecureCardCheckbox() {
-    const inputs = [];
-    for (const doc of paymentDocs()) {
-      inputs.push(...Array.from(doc.querySelectorAll('input[type="checkbox"]')));
-    }
-    for (const input of inputs) {
-      if (!visibleEl(input) && !visibleEl(input.closest('label') || input)) continue;
-      const label = input.closest('label');
-      const blob = [
-        label && label.innerText,
-        input.getAttribute('aria-label'),
-        input.name,
-        input.id,
-        input.parentElement && input.parentElement.innerText,
-      ].join(' ').toLowerCase();
-      if (/secure\s+my\s+card|rbi\s+guidelines|secure.?card/i.test(blob)) {
-        return input;
-      }
-    }
-    // Label-first fallback (custom checkbox UI).
-    const labels = Array.from(document.querySelectorAll('label, div, span'));
-    for (const node of labels) {
-      if (!visibleEl(node)) continue;
-      const text = firstLineText(node);
-      if (!/^secure my card as per rbi/i.test(text) && !/secure my card as per rbi guidelines/i.test(text)) {
-        continue;
-      }
-      const box = (node.closest('label') || node).querySelector('input[type="checkbox"]')
-        || node.parentElement && node.parentElement.querySelector('input[type="checkbox"]');
-      if (box) return box;
-      return node.closest('label') || node;
-    }
-    return null;
-  }
-
-  function findSecureCardYesButton() {
-    const buttons = [];
-    for (const doc of paymentDocs()) {
-      buttons.push(...Array.from(doc.querySelectorAll('button, [role="button"], a, div, span')));
-    }
-    for (const button of buttons) {
-      if (!visibleEl(button)) continue;
-      const text = firstLineText(button);
-      if (/^yes,?\s*secure my card$/i.test(text)) return resolveClickablePaymentRow(button) || button;
-    }
-    return null;
-  }
-
-  async function ensureRbiSecureCardConsent() {
-    // New-card form: tick “Secure my card as per RBI guidelines”.
-    const box = findSecureCardCheckbox();
-    if (box) {
-      const alreadyOn = (box instanceof HTMLInputElement)
-        ? box.checked
-        : /checked|selected|aria-checked="true"/i.test(
-          `${box.getAttribute('aria-checked') || ''} ${box.className || ''}`,
-        );
-      if (!alreadyOn) {
-        setStatus('Securing card (RBI)…\nTicking “Secure my card”.', 'busy');
-        if (box instanceof HTMLInputElement) {
-          if (!box.checked) {
-            box.click();
-            if (!box.checked) {
-              box.checked = true;
-              box.dispatchEvent(new Event('input', { bubbles: true }));
-              box.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-          }
-        } else {
-          const trusted = await trustedClickEl(box);
-          if (!trusted) clickLikeUser(box);
-        }
-        await new Promise(resolve => setTimeout(resolve, 350));
-      }
-    }
-
-    // First-time modal after Pay / save: “Yes, secure my card”.
-    const yes = findSecureCardYesButton();
-    if (yes) {
-      setStatus('Securing card (RBI)…\nConfirming “Yes, secure my card”.', 'busy');
-      const trusted = await trustedClickEl(yes);
-      if (!trusted) clickLikeUser(yes);
-      await new Promise(resolve => setTimeout(resolve, 700));
-      return true;
-    }
-    return Boolean(box);
-  }
-
-  function markPaymentFillDone(statusText, tone) {
-    paymentCardFillDone = true;
-    stopPaymentCardLoop();
-    setStatus(statusText, tone || 'ok');
-  }
-
-  async function trustedClickEl(el) {
-    if (!el) return false;
-    try {
-      el.scrollIntoView({ block: 'center', inline: 'nearest' });
-    } catch (_error) {
-      /* ignore */
-    }
-    await new Promise(resolve => setTimeout(resolve, 120));
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 2 || rect.height < 2) return false;
-    const x = rect.left + Math.min(Math.max(rect.width / 2, 8), Math.max(rect.width - 8, 8));
-    const y = rect.top + Math.min(Math.max(rect.height / 2, 8), Math.max(rect.height - 8, 8));
-    const result = await askBackground('tapworthy.trustedClick', { x, y });
-    return Boolean(result && result.ok);
-  }
-
-  async function maybeClickPayAfterFill() {
-    if (flipkartOrderBlockedModal()) {
-      markPaymentFillDone(
-        'Flipkart blocked placing this order.\nClose the error, refresh payment, then tap Pay yourself.',
-        'bad',
-      );
-      return true;
-    }
-
-    // New card: tick RBI secure checkbox before Pay (and handle Yes modal if already open).
-    await ensureRbiSecureCardConsent();
-
-    if (!AUTO_CLICK_PAY) {
-      markPaymentFillDone(
-        'Card details filled (RBI secure ticked if shown).\nTap Pay on Flipkart, then enter OTP.',
-        'ok',
-      );
-      return true;
-    }
-    const pay = findPayButton();
-    if (!pay) {
-      setStatus('Card filled.\nTap Pay on Flipkart, then enter OTP.', 'busy');
-      return false;
-    }
-    if (pay.disabled) {
-      setStatus('Waiting for Pay to enable…\nFlipkart is validating the card.', 'busy');
-      return false;
-    }
-
-    setStatus('Tapping Pay (trusted click)…\nEnter OTP when Flipkart asks.', 'busy');
-    // Short pause so Flipkart can finish client-side validation.
-    await new Promise(resolve => setTimeout(resolve, 900));
-    if (flipkartOrderBlockedModal()) {
-      markPaymentFillDone(
-        'Flipkart blocked placing this order.\nTap Retry / Pay yourself — we stop here.',
-        'bad',
-      );
-      return true;
-    }
-
-    const trusted = await trustedClickEl(pay);
-    if (!trusted) {
-      // Fallback: synthetic click (often blocked — user can still tap Pay).
-      clickLikeUser(pay);
-    }
-    await new Promise(resolve => setTimeout(resolve, 900));
-
-    // First-time RBI modal often appears right after Pay.
-    await ensureRbiSecureCardConsent();
-    await new Promise(resolve => setTimeout(resolve, 500));
-
-    if (flipkartOrderBlockedModal()) {
-      markPaymentFillDone(
-        'Flipkart still blocked auto-Pay.\nTap Pay yourself on Flipkart, then enter OTP.',
-        'bad',
-      );
-      return true;
-    }
-
-    markPaymentFillDone(
-      'Pay clicked.\nEnter the OTP on Flipkart to finish — we stop here.',
-      'ok',
-    );
-    return true;
-  }
-
-  function stopPaymentCardLoop() {
-    if (paymentCardTimer) {
-      clearInterval(paymentCardTimer);
-      paymentCardTimer = 0;
-    }
-    paymentCardOptionClickedAt = 0;
-  }
-
-  async function openCreditDebitForm() {
-    const recommended = isRecommendedSavedCardMode();
-    if (recommended) {
-      setStatus('Leaving Recommended…\nOpening Credit / Debit / ATM Card.', 'busy');
-    } else {
-      setStatus('Opening Credit / Debit / ATM Card…', 'busy');
-    }
-
-    const option = findCreditDebitOption();
-    if (option) {
-      clickLikeUser(option);
-      paymentCardOptionClickedAt = Date.now();
-      await new Promise(resolve => setTimeout(resolve, 1100));
-    }
-
-    const addNew = findAddNewCardControl();
-    if (addNew) {
-      clickLikeUser(addNew);
-      await new Promise(resolve => setTimeout(resolve, 700));
-    }
-
-    return Boolean(findBestCardInput('number') && findBestCardInput('expiry') && findBestCardInput('cvv'));
-  }
-
-  async function tryFillPaymentCardOnce() {
-    if (dead || !autoCheckout || !onPaymentsPage() || paymentCardFillBusy || paymentCardFillDone) {
-      return false;
-    }
-    if (flipkartOrderBlockedModal()) {
-      markPaymentFillDone(
-        'Flipkart blocked placing this order.\nClose the popup, refresh payment if needed, then tap Pay yourself.',
-        'bad',
-      );
-      return true;
-    }
-    const card = readSavedCard();
-    if (!card) {
-      setStatus('Auto-checkout needs a saved card.\nAdd card details in the Tapworthy panel, then return here.', 'bad');
-      return false;
-    }
-
-    paymentCardFillBusy = true;
-    try {
-      // Edge case: Flipkart Recommended already has this card → only CVV (+ optional Pay).
-      if (isRecommendedSavedCardMode()) {
-        const paid = await tryPayWithRecommendedSavedCard(card);
-        if (paid) return true;
-      }
-
-      let numberInput = findBestCardInput('number');
-      let expiryInput = findBestCardInput('expiry');
-      let cvvInput = findBestCardInput('cvv');
-      const onRecommended = isRecommendedSavedCardMode();
-
-      // Different saved card (or unmatched) → open Credit / Debit and enter ours.
-      if (!numberInput || !expiryInput || !cvvInput || onRecommended) {
-        const retryMs = onRecommended ? 2200 : 4500;
-        const canClickOption = !paymentCardOptionClickedAt || (Date.now() - paymentCardOptionClickedAt > retryMs);
-        if (canClickOption) {
-          await openCreditDebitForm();
-          numberInput = findBestCardInput('number');
-          expiryInput = findBestCardInput('expiry');
-          cvvInput = findBestCardInput('cvv');
-        }
-      }
-
-      if (!numberInput || !expiryInput || !cvvInput || isRecommendedSavedCardMode()) {
-        setStatus(
-          onRecommended
-            ? 'Still on Recommended.\nSwitching to Credit / Debit to enter your saved card…'
-            : 'Open Credit / Debit / ATM Card on Flipkart.\nWaiting for card number, expiry, CVV…',
-          'busy',
-        );
-        return false;
-      }
-
-      setStatus('Filling card details…', 'busy');
-      setNativeInputValue(numberInput, card.number);
-      await new Promise(resolve => setTimeout(resolve, 250));
-      setNativeInputValue(expiryInput, card.expiry);
-      await new Promise(resolve => setTimeout(resolve, 250));
-      setNativeInputValue(cvvInput, card.cvv);
-      await new Promise(resolve => setTimeout(resolve, 900));
-
-      return maybeClickPayAfterFill();
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Could not fill the card.', 'bad');
-      return false;
-    } finally {
-      paymentCardFillBusy = false;
-    }
-  }
-
-  function startPaymentCardLoop() {
-    if (dead || !autoCheckout || !onPaymentsPage()) return;
-    if (paymentCardTimer) return;
-    paymentCardFillDone = false;
-    paymentCardOptionClickedAt = 0;
-    tryFillPaymentCardOnce().catch(() => undefined);
-    paymentCardTimer = window.setInterval(() => {
-      if (dead || !onPaymentsPage() || !autoCheckout || paymentCardFillDone) {
-        stopPaymentCardLoop();
-        return;
-      }
-      tryFillPaymentCardOnce().catch(() => undefined);
-    }, 1400);
-  }
-
-  function renderCardForm() {
-    if (!cardFormEl) return;
-    const show = !onCheckoutPage();
-    cardFormEl.hidden = !show;
-    if (!show) return;
-    const card = readSavedCard();
-    const saved = Boolean(card && card.number);
-    const editing = !saved || cardFormEditing;
-    cardFormEl.classList.toggle('is-saved', saved && !editing);
-    cardFormEl.classList.toggle('is-editing', editing);
-
-    const numberEl = cardFormEl.querySelector('#tsc-card-number');
-    const expiryEl = cardFormEl.querySelector('#tsc-card-expiry');
-    const cvvEl = cardFormEl.querySelector('#tsc-card-cvv');
-    const metaEl = cardFormEl.querySelector('#tsc-card-meta');
-    const savedEl = cardFormEl.querySelector('#tsc-card-saved');
-    const fieldsEl = cardFormEl.querySelector('#tsc-card-fields');
-    const saveBtn = cardFormEl.querySelector('#tsc-card-save');
-    const changeBtn = cardFormEl.querySelector('#tsc-card-change');
-    const clearBtn = cardFormEl.querySelector('#tsc-card-clear');
-
-    if (editing) {
-      if (numberEl && card && !numberEl.value) numberEl.value = card.number;
-      if (expiryEl && card && !expiryEl.value) expiryEl.value = card.expiry;
-      if (cvvEl && card && !cvvEl.value) cvvEl.value = card.cvv;
-    } else if (numberEl && expiryEl && cvvEl) {
-      numberEl.value = '';
-      expiryEl.value = '';
-      cvvEl.value = '';
-    }
-
-    if (fieldsEl) fieldsEl.hidden = !editing;
-    if (saveBtn) saveBtn.hidden = !editing;
-    if (changeBtn) changeBtn.hidden = editing || !saved;
-    if (clearBtn) clearBtn.hidden = false;
-    if (savedEl) {
-      savedEl.hidden = editing || !saved;
-      savedEl.textContent = saved
-        ? `${maskCardNumber(card.number)} · exp ${card.expiry}`
-        : '';
-    }
-    if (metaEl) {
-      metaEl.textContent = saved && !editing
-        ? 'Saved on this device · OTP still yours'
-        : 'Stays on this device only. We never upload it. OTP is always yours.';
-    }
-  }
-
-  function bindCardForm() {
-    if (!cardFormEl || cardFormEl.dataset.bound === '1') return;
-    cardFormEl.dataset.bound = '1';
-    const saveBtn = cardFormEl.querySelector('#tsc-card-save');
-    const clearBtn = cardFormEl.querySelector('#tsc-card-clear');
-    const changeBtn = cardFormEl.querySelector('#tsc-card-change');
-    if (saveBtn) {
-      saveBtn.addEventListener('click', () => {
-        unlockAudio();
-        try {
-          const number = cardFormEl.querySelector('#tsc-card-number')?.value || '';
-          const expiry = cardFormEl.querySelector('#tsc-card-expiry')?.value || '';
-          const cvv = cardFormEl.querySelector('#tsc-card-cvv')?.value || '';
-          const saved = writeSavedCard({ number, expiry, cvv });
-          cardFormEditing = false;
-          renderCardForm();
-          rememberStatus(
-            `Card saved (${maskCardNumber(saved.number)}).\nWhen auto-checkout is on, we’ll fill it on payment — you only enter OTP.`,
-            'ok',
-            { force: true },
-          ).catch(() => undefined);
-        } catch (error) {
-          setStatus(error instanceof Error ? error.message : 'Could not save card.', 'bad');
-        }
-      });
-    }
-    if (changeBtn) {
-      changeBtn.addEventListener('click', () => {
-        unlockAudio();
-        cardFormEditing = true;
-        const card = readSavedCard();
-        const numberEl = cardFormEl.querySelector('#tsc-card-number');
-        const expiryEl = cardFormEl.querySelector('#tsc-card-expiry');
-        const cvvEl = cardFormEl.querySelector('#tsc-card-cvv');
-        if (numberEl) numberEl.value = card ? card.number : '';
-        if (expiryEl) expiryEl.value = card ? card.expiry : '';
-        if (cvvEl) cvvEl.value = card ? card.cvv : '';
-        renderCardForm();
-      });
-    }
-    if (clearBtn) {
-      clearBtn.addEventListener('click', () => {
-        unlockAudio();
-        clearSavedCard();
-        cardFormEditing = true;
-        const numberEl = cardFormEl.querySelector('#tsc-card-number');
-        const expiryEl = cardFormEl.querySelector('#tsc-card-expiry');
-        const cvvEl = cardFormEl.querySelector('#tsc-card-cvv');
-        if (numberEl) numberEl.value = '';
-        if (expiryEl) expiryEl.value = '';
-        if (cvvEl) cvvEl.value = '';
-        renderCardForm();
-        rememberStatus('Card cleared from this device.', '', { force: true }).catch(() => undefined);
-      });
-    }
-  }
-
-  async function rememberStatus(text, tone, opts) {
-    const holdMs = opts && Number.isFinite(opts.holdMs) ? Math.max(0, opts.holdMs) : 0;
-    const force = Boolean(opts && opts.force);
-    if (!force && Date.now() < statusHoldUntil) return;
+  async function rememberStatus(text, tone) {
     setStatus(text, tone || '');
-    if (holdMs > 0) statusHoldUntil = Date.now() + holdMs;
     if (!extensionAlive()) return;
     await storageSet('local', {
       [LAST_STATUS_KEY]: { text, tone: tone || '', at: Date.now() },
     });
-  }
-
-  /** Watch/poll status. Auto-checkout adds a short reminder — never hides live poll text. */
-  async function rememberWatchStatus(text, tone) {
-    const body = String(text || '').trim();
-    if (
-      autoCheckout
-      && !checkoutBusy
-      && !navigatingToBuy
-      && !onCheckoutPage()
-    ) {
-      if (tone === 'busy' || tone === 'bad') {
-        await rememberStatus(body, tone);
-        return;
-      }
-      const combined = body
-        ? `${body}\n\nAuto-checkout on · card ready on this device · OTP still yours`
-        : autoCheckoutWatchStatus();
-      await rememberStatus(combined, tone || 'ok', { force: true });
-      return;
-    }
-    await rememberStatus(text, tone);
-  }
-
-  function stopProbeLeaderHeartbeat() {
-    if (probeLeaderHeartbeatTimer) {
-      clearInterval(probeLeaderHeartbeatTimer);
-      probeLeaderHeartbeatTimer = 0;
-    }
-  }
-
-  /** Refresh our own lease timestamp while a scan is in flight (does not steal). */
-  async function touchProbeLeadership() {
-    if (!extensionAlive() || !isProbeLeader) return false;
-    const now = Date.now();
-    try {
-      const cur = await storageGet('local', { [PROBE_LEADER_KEY]: null });
-      const leader = cur && cur[PROBE_LEADER_KEY];
-      const leaderId = leader && typeof leader.tabId === 'string' ? leader.tabId : '';
-      if (leaderId && leaderId !== TAB_ID) {
-        isProbeLeader = false;
-        stopProbeLeaderHeartbeat();
-        return false;
-      }
-      await storageSet('local', {
-        [PROBE_LEADER_KEY]: { tabId: TAB_ID, at: now },
-      });
-      return true;
-    } catch (_error) {
-      return isProbeLeader;
-    }
-  }
-
-  function startProbeLeaderHeartbeat() {
-    stopProbeLeaderHeartbeat();
-    probeLeaderHeartbeatTimer = window.setInterval(() => {
-      if (dead || !enabled || abortWork || !pollInFlight) {
-        stopProbeLeaderHeartbeat();
-        return;
-      }
-      touchProbeLeadership().catch(() => undefined);
-    }, PROBE_LEADER_HEARTBEAT_MS);
-  }
-
-  async function renewProbeLeadership(forceSteal) {
-    if (!extensionAlive()) return false;
-    const now = Date.now();
-    try {
-      const cur = await storageGet('local', { [PROBE_LEADER_KEY]: null });
-      const leader = cur && cur[PROBE_LEADER_KEY];
-      const leaderAt = leader ? Number(leader.at || 0) : 0;
-      const leaderId = leader && typeof leader.tabId === 'string' ? leader.tabId : '';
-      const alive = Boolean(leaderId && now - leaderAt < PROBE_LEADER_TTL_MS);
-      if (!forceSteal && alive && leaderId !== TAB_ID) {
-        isProbeLeader = false;
-        return false;
-      }
-      await storageSet('local', {
-        [PROBE_LEADER_KEY]: { tabId: TAB_ID, at: now },
-      });
-      const again = await storageGet('local', { [PROBE_LEADER_KEY]: null });
-      const won = again
-        && again[PROBE_LEADER_KEY]
-        && again[PROBE_LEADER_KEY].tabId === TAB_ID;
-      isProbeLeader = Boolean(won);
-      return isProbeLeader;
-    } catch (_error) {
-      // Avoid every tab becoming leader on storage errors.
-      return isProbeLeader;
-    }
-  }
-
-  async function releaseProbeLeadership() {
-    stopProbeLeaderHeartbeat();
-    if (!extensionAlive()) {
-      isProbeLeader = false;
-      return;
-    }
-    try {
-      const cur = await storageGet('local', { [PROBE_LEADER_KEY]: null });
-      const leader = cur && cur[PROBE_LEADER_KEY];
-      if (leader && leader.tabId === TAB_ID) {
-        await storageSet('local', { [PROBE_LEADER_KEY]: null });
-      }
-    } catch (_error) {
-      /* ignore */
-    }
-    isProbeLeader = false;
   }
 
   function flipkartUa() {
@@ -1922,22 +937,7 @@
       stopContinueLoop();
       stopDeliverHereLoop();
       stopPaymentHold();
-      if (autoCheckout && readSavedCard()) {
-        setStatus(
-          named
-            ? checkoutStatusText('Selecting card and filling details…\nEnter OTP when Flipkart asks.')
-            : 'Selecting card and filling details…\nEnter OTP when Flipkart asks.',
-          'busy',
-        );
-        startPaymentCardLoop();
-      } else if (autoCheckout) {
-        setStatus(
-          'Auto-checkout is on, but no card is saved.\nAdd card number, expiry, and CVV in the panel.',
-          'bad',
-        );
-      } else {
-        setStatus(named ? checkoutStatusText(paymentLine) : paymentLine, 'ok');
-      }
+      setStatus(named ? checkoutStatusText(paymentLine) : paymentLine, 'ok');
       return;
     }
     const hold = heldPaymentOrder();
@@ -2507,68 +1507,6 @@
     );
   }
 
-  function noteAutoCheckoutAvailability() {
-    const now = Date.now();
-    const buyableIds = new Set();
-    for (const item of lastReadyItems) {
-      if (!item || !item.productId) continue;
-      if (!watchCanBuy(item)) {
-        autoCheckoutAvailableAt.delete(item.productId);
-        continue;
-      }
-      buyableIds.add(item.productId);
-      if (!autoCheckoutAvailableAt.has(item.productId)) {
-        autoCheckoutAvailableAt.set(item.productId, now);
-      }
-    }
-    for (const pid of [...autoCheckoutAvailableAt.keys()]) {
-      if (!buyableIds.has(pid)) autoCheckoutAvailableAt.delete(pid);
-    }
-    for (const pid of [...autoCheckoutStartedFor]) {
-      if (!buyableIds.has(pid)) autoCheckoutStartedFor.delete(pid);
-    }
-  }
-
-  function pickAutoCheckoutWatch() {
-    noteAutoCheckoutAvailability();
-    const candidates = lastReadyItems.filter(
-      item => watchCanBuy(item) && !autoCheckoutStartedFor.has(item.productId),
-    );
-    if (!candidates.length) return null;
-
-    // On a product page, that deal wins if it itself is buyable.
-    const pagePid = currentPageProductId();
-    if (pagePid) {
-      const pageWatch = candidates.find(item => item.productId === pagePid);
-      if (pageWatch) return pageWatch;
-    }
-
-    // Wishlist / multi-ready: the one that became buyable first.
-    candidates.sort((a, b) => {
-      const ta = autoCheckoutAvailableAt.get(a.productId) ?? Number.MAX_SAFE_INTEGER;
-      const tb = autoCheckoutAvailableAt.get(b.productId) ?? Number.MAX_SAFE_INTEGER;
-      if (ta !== tb) return ta - tb;
-      return String(a.productId).localeCompare(String(b.productId));
-    });
-    return candidates[0] || null;
-  }
-
-  function maybeAutoCheckout() {
-    if (dead || !enabled || !autoCheckout) return;
-    if (checkoutBusy || navigatingToBuy || resumeInFlight) return;
-    if (onCheckoutPage() || onLoginPage()) return;
-    const watch = pickAutoCheckoutWatch();
-    if (!watch || !watch.productId) return;
-    autoCheckoutStartedFor.add(watch.productId);
-    const name = friendlyDealName(watch, 48);
-    rememberStatus(`Opening payment…\n${name}`, 'busy', { force: true }).catch(() => undefined);
-    startCheckout(watch).catch((error) => {
-      autoCheckoutStartedFor.delete(watch.productId);
-      if (isContextError(error)) markDead();
-      else setStatus(error instanceof Error ? error.message : String(error), 'bad');
-    });
-  }
-
   function ensureSelectedAddress(watch) {
     const addresses = Array.isArray(watch && watch.deliverableAddresses)
       ? watch.deliverableAddresses
@@ -2595,15 +1533,7 @@
 
   function addressSlotInnerHtml(watch) {
     if (!watch.addressResolved || !Array.isArray(watch.deliverableAddresses)) {
-      return `
-        <div class="tsc-addr-msg busy">
-          <span class="tsc-spinner tsc-spinner-sm" aria-hidden="true"></span>
-          <span>Checking which addresses can take this…</span>
-        </div>
-        <div class="tsc-addr-skel" aria-hidden="true">
-          <i></i><i></i><i></i>
-        </div>
-      `;
+      return `<div class="tsc-addr-msg busy">Checking your addresses…</div>`;
     }
     if (!watch.deliverableAddresses.length) {
       const message = watch.addressError
@@ -2685,27 +1615,21 @@
       const canBuy = watchCanBuy(watch);
       const enable = Boolean(canBuy && !checkoutBusy);
       const outOfStock = Boolean(watch && watch.inStock !== true);
-      const resolvingAddr = Boolean(watch && !watch.addressResolved);
       button.disabled = !enable;
-      if (checkoutBusy) {
-        button.textContent = 'Opening…';
-      } else if (button.classList.contains('solo')) {
-        button.textContent = outOfStock ? 'Out of stock' : (resolvingAddr ? 'Checking…' : 'Buy now');
+      if (button.classList.contains('solo')) {
+        button.textContent = outOfStock ? 'Out of stock' : 'Buy now';
       } else {
-        button.textContent = outOfStock ? 'Out of stock' : (resolvingAddr ? 'Checking…' : 'Buy');
+        button.textContent = outOfStock ? 'Out of stock' : 'Buy';
       }
       button.title = enable
-        ? (autoCheckout ? 'Opens Flipkart payment when ready' : 'Open Flipkart checkout')
-        : (checkoutBusy
-          ? 'Opening checkout — hang tight'
-          : (outOfStock
-            ? 'Out of stock'
-            : (resolvingAddr
-              ? 'Checking which addresses can take this…'
-              : 'Not deliverable to any of your saved addresses')));
+        ? 'Open Flipkart checkout'
+        : (outOfStock
+          ? 'Out of stock'
+          : (!watch || !watch.addressResolved
+            ? 'Checking your addresses…'
+            : 'Not deliverable to any of your saved addresses'));
     });
     syncBuyAlertLoop();
-    maybeAutoCheckout();
   }
 
   async function enrichReadyAddresses(readyItems, token) {
@@ -2716,16 +1640,6 @@
       paintAddressSlot(watch);
     }
     updateBuyButtons();
-
-    const pending = items.filter(item => !item.addressResolved);
-    if (pending.length && !checkoutBusy && !navigatingToBuy && !onCheckoutPage()) {
-      await rememberWatchStatus(
-        pending.length === 1
-          ? 'Checking which address can take this deal…'
-          : `Checking delivery for ${pending.length} deals…`,
-        'busy',
-      );
-    }
 
     for (const watch of items) {
       if (token !== addressResolveToken || dead || !extensionAlive()) return;
@@ -2773,7 +1687,6 @@
         updateBuyButtons();
       }
     }
-    maybeAutoCheckout();
   }
 
   function checkoutUrlFor(productId, listingId) {
@@ -2982,15 +1895,15 @@
       if (applied > 0) {
         setStatus(
           applied === 1
-            ? 'Applied 1 offer.\nOpening Flipkart checkout…'
-            : `Applied ${applied} offers.\nOpening Flipkart checkout…`,
+            ? 'Applied 1 offer.\nOpening checkout…'
+            : `Applied ${applied} offers.\nOpening checkout…`,
           'busy',
         );
       } else {
-        setStatus('Opening Flipkart checkout…\nMatching your delivery address next.', 'busy');
+        setStatus('Opening checkout…', 'busy');
       }
     } catch (_error) {
-      setStatus('Opening Flipkart checkout…\nMatching your delivery address next.', 'busy');
+      setStatus('Opening checkout…', 'busy');
     }
     const cartContext = {
       [lid]: {
@@ -3154,13 +2067,12 @@
 
   async function startCheckout(watch) {
     if (dead || checkoutBusy || navigatingToBuy || !watch || !watch.productId) return;
-    const statusOpts = { force: true };
     if (!enabled) {
-      await rememberStatus('Turn this on first.', '', statusOpts);
+      await rememberStatus('Turn this on first.', '');
       return;
     }
     if (watch.inStock !== true) {
-      await rememberStatus('Out of stock now.\nBuy stays off until it’s back.', 'bad', statusOpts);
+      await rememberStatus('Out of stock now.\nBuy stays off until it’s back.', 'bad');
       updateBuyButtons();
       return;
     }
@@ -3170,7 +2082,6 @@
           ? 'None of your saved addresses can take this deal.'
           : 'Still checking your addresses…',
         'bad',
-        statusOpts,
       );
       updateBuyButtons();
       return;
@@ -3186,7 +2097,7 @@
 
     try {
       if (onLoginPage()) {
-        await rememberStatus('Please log into Flipkart first, then try again.', 'bad', statusOpts);
+        await rememberStatus('Please log into Flipkart first, then try again.', 'bad');
         return;
       }
       const listingId = await resolveListingId(watch);
@@ -3195,7 +2106,6 @@
         await rememberStatus(
           `Could not open checkout for this deal yet.\n${name}`,
           'bad',
-          statusOpts,
         );
         return;
       }
@@ -3210,19 +2120,19 @@
       // Telegram affiliate click already tracked this visit. Skip a second hop.
       if (watch.skipAffiliate) {
         clearPendingCheckout();
-        await rememberStatus(`Opening Flipkart checkout…\n${name}`, 'busy', statusOpts);
+        await rememberStatus(`Opening checkout…\n${name}`, 'busy');
         await openBuyNowCheckout(watch.productId, listingId);
         navigatingToBuy = true;
         stopBuyAlertLoop();
         return;
       }
-      await rememberStatus(`Redirecting to the payment page…\n${name}`, 'busy', statusOpts);
+      await rememberStatus(`Redirecting to the payment page…\n${name}`, 'busy');
       const affiliate = await resolveAffiliateBuyUrl(watch);
       if (!extensionAlive()) return;
       const buyUrl = affiliate.buyUrl;
       if (!isAffiliateBuyUrl(buyUrl)) {
         clearPendingCheckout();
-        await rememberStatus(`Opening Flipkart checkout…\n${name}`, 'busy', statusOpts);
+        await rememberStatus(`Opening checkout…\n${name}`, 'busy');
         await openBuyNowCheckout(watch.productId, listingId);
         navigatingToBuy = true;
         stopBuyAlertLoop();
@@ -3247,7 +2157,7 @@
       } else {
         clearPendingCheckout();
       }
-      await rememberStatus(`Redirecting to the payment page…\n${name}`, 'busy', statusOpts);
+      await rememberStatus(`Redirecting to the payment page…\n${name}`, 'busy');
       navigatingToBuy = true;
       stopBuyAlertLoop();
       location.assign(buyUrl);
@@ -3256,7 +2166,7 @@
         markDead();
         return;
       }
-      await rememberStatus(error instanceof Error ? error.message : String(error), 'bad', statusOpts);
+      await rememberStatus(error instanceof Error ? error.message : String(error), 'bad');
     } finally {
       if (!navigatingToBuy) {
         checkoutBusy = false;
@@ -3272,8 +2182,6 @@
     stopBuyAlertLoop();
     lastReadyItems = [];
     lastReadyIds = [];
-    autoCheckoutStartedFor.clear();
-    autoCheckoutAvailableAt.clear();
     if (!readyEl) return;
     readyEl.hidden = true;
     readyEl.innerHTML = '';
@@ -3575,26 +2483,8 @@
       return;
     }
 
-    const forceClaim = forceProbeClaim;
-    forceProbeClaim = false;
-    const leader = await renewProbeLeadership(forceClaim);
-    if (!leader) {
-      // Another Flipkart tab owns the watch loop — avoid multi-tab API spam.
-      if (!checkoutBusy && !navigatingToBuy) {
-        await rememberStatus(
-          'Another Flipkart tab is watching your wishlist.\nKeep one tab open, or tap Check now here to take over.',
-          'busy',
-        );
-      }
-      renderSwitch();
-      renderScan();
-      scheduleProbeScan(Math.min(PROBE_LEADER_TTL_MS, 4000));
-      return;
-    }
-
     pollInFlight = true;
     busy = true;
-    startProbeLeaderHeartbeat();
     renderWatchModeChrome();
     renderSwitch();
     renderScan();
@@ -3611,7 +2501,6 @@
 
       const wishlist = await fetchWishlistProductIds();
       if (!extensionAlive() || !enabled || abortWork) return;
-      if (!isProbeLeader) return;
       if (!wishlist.ok) {
         if (!(landingWatch && landingWatch.inStock === true)) {
           await rememberStatus(wishlist.error || 'Could not read your wishlist. Try again.', 'bad');
@@ -3632,10 +2521,8 @@
         return;
       }
 
-      await touchProbeLeadership();
       const scan = await askBackground('tapworthy.probeScan', { productIds });
       if (!extensionAlive() || !enabled || abortWork) return;
-      if (!isProbeLeader) return;
       if (!scan.ok) {
         await rememberStatus(scan.error || 'Could not check your deals right now. Try again.', 'bad');
         return;
@@ -3701,7 +2588,7 @@
       const buyable = shown.filter(item => item.inStock === true);
       if (pagePid && !pageReady && !buyable.length) {
         clearReady();
-        await rememberWatchStatus(
+        await rememberStatus(
           pageFresh
             ? `${friendlyDealName(pageFresh, 64)} isn’t available to buy right now.`
             : 'Nothing to buy on this page.',
@@ -3711,7 +2598,7 @@
       }
       if (shown.length && !buyable.length) {
         renderReady(shown);
-        await rememberWatchStatus('Out of stock now.\nBuy stays off until it’s back.', 'bad');
+        await rememberStatus('Out of stock now.\nBuy stays off until it’s back.', 'bad');
         return;
       }
 
@@ -3721,24 +2608,24 @@
           const note = pageFresh
             ? `${friendlyDealName(pageFresh, 64)} isn’t available to buy right now.`
             : 'Nothing to buy on this page.';
-          await rememberWatchStatus(
+          await rememberStatus(
             buyable.length ? `${note}\nWishlist deals are below.` : note,
             '',
           );
           return;
         }
         if (landingWatch && landingWatch.inStock === true && (!pagePid || landingWatch.productId === pagePid)) {
-          await rememberWatchStatus(
+          await rememberStatus(
             `100% SuperCoin deal found\n${friendlyDealName(landingWatch)}`,
             'ok',
           );
         } else if (buyable.length === 1) {
-          await rememberWatchStatus(
+          await rememberStatus(
             `Ready to buy\n${friendlyDealName(buyable[0])}`,
             'ok',
           );
         } else {
-          await rememberWatchStatus(
+          await rememberStatus(
             `${buyable.length} deals ready — pick one to buy.`,
             'ok',
           );
@@ -3748,7 +2635,7 @@
 
       if (!shown.length && pagePid && !pageReady) {
         clearReady();
-        await rememberWatchStatus(
+        await rememberStatus(
           pageFresh
             ? `${friendlyDealName(pageFresh, 64)} isn’t available to buy right now.`
             : 'Nothing to buy on this page.',
@@ -3758,7 +2645,7 @@
       }
 
       clearReady();
-      await rememberWatchStatus(formatWatchingStatus(matches), 'busy');
+      await rememberStatus(formatWatchingStatus(matches), 'busy');
     } catch (error) {
       if (isContextError(error)) {
         markDead();
@@ -3766,10 +2653,6 @@
       }
       await rememberStatus(error instanceof Error ? error.message : String(error), 'bad');
     } finally {
-      stopProbeLeaderHeartbeat();
-      if (isProbeLeader) {
-        await touchProbeLeadership().catch(() => undefined);
-      }
       pollInFlight = false;
       busy = false;
       renderSwitch();
@@ -3824,68 +2707,11 @@
       } else if (pollInFlight) {
         hint.textContent = 'Checking…';
       } else if (enabled && lastReadyIds.length) {
-        hint.textContent = autoCheckout
-          ? `${lastReadyIds.length} ready · auto`
-          : `${lastReadyIds.length} ready`;
+        hint.textContent = `${lastReadyIds.length} ready`;
       } else if (enabled) {
-        hint.textContent = autoCheckout ? 'Watching · auto-checkout' : 'Watching wishlist';
+        hint.textContent = 'Watching wishlist';
       } else {
         hint.textContent = 'Ready when you are';
-      }
-    }
-    renderAutoCheckout();
-  }
-
-  function renderAutoCheckout() {
-    if (!autoCheckoutEl || dead) return;
-    if (onCheckoutPage()) {
-      autoCheckoutEl.disabled = true;
-      return;
-    }
-    autoCheckoutEl.classList.toggle('on', autoCheckout);
-    autoCheckoutEl.setAttribute('aria-checked', autoCheckout ? 'true' : 'false');
-    autoCheckoutEl.disabled = dead;
-    autoCheckoutEl.title = autoCheckout
-      ? 'Turn off auto-checkout'
-      : 'Turn on auto-checkout';
-    renderCardForm();
-  }
-
-  async function onAutoCheckoutToggle() {
-    if (dead || !extensionAlive()) {
-      markDead();
-      return;
-    }
-    const next = !autoCheckout;
-    const saved = await writeAutoCheckoutPreference(next);
-    if (!saved || dead) {
-      renderAutoCheckout();
-      if (!dead) setStatus('Could not save that. Try again.', 'bad');
-      return;
-    }
-    autoCheckout = next;
-    if (!autoCheckout) {
-      autoCheckoutStartedFor.clear();
-      autoCheckoutAvailableAt.clear();
-    }
-    renderAutoCheckout();
-    renderSwitch();
-    if (autoCheckout) {
-      statusHoldUntil = 0;
-      await rememberStatus(autoCheckoutWatchStatus(), 'ok', { force: true });
-      maybeAutoCheckout();
-    } else {
-      statusHoldUntil = 0;
-      // Resume normal poll copy on the next tick (or idle line if watch is off).
-      if (enabled) {
-        await rememberStatus('Auto-checkout off.\nTap Buy when a deal is ready.', '', { force: true });
-        startProbeScanLoop(true);
-      } else {
-        await rememberStatus(
-          'Add SuperCoin deals to your Flipkart wishlist, then turn this on. We’ll tell you when they’re ready to buy.',
-          '',
-          { force: true },
-        );
       }
     }
   }
@@ -3910,7 +2736,6 @@
       pollInFlight = false;
       landingOfferedPid = '';
       landingWatch = null;
-      await releaseProbeLeadership();
       clearReady();
       renderSwitch();
       renderScan();
@@ -3929,7 +2754,7 @@
     abortWork = false;
     renderSwitch();
     renderScan();
-    await rememberWatchStatus('Watching your wishlist…', 'busy');
+    await rememberStatus('Watching your wishlist…', 'busy');
     startProbeScanLoop(true);
     offerAffiliateLanding().catch(error => {
       if (isContextError(error)) markDead();
@@ -3947,8 +2772,7 @@
     }
     if (pollInFlight) return;
     stopProbeScanLoop();
-    forceProbeClaim = true;
-    await rememberWatchStatus('Checking your wishlist…', 'busy');
+    await rememberStatus('Checking your wishlist…', 'busy');
     startProbeScanLoop(true);
   }
 
@@ -4072,38 +2896,6 @@
           <span id="tsc-state-pill" class="tsc-pill">Off</span>
           <span id="tsc-state-hint" class="tsc-hint">Ready when you are</span>
         </div>
-        <div class="tsc-auto-row">
-          <div class="tsc-auto-copy">
-            <b>Auto-checkout</b>
-            <small>Takes you to payment when a deal is ready</small>
-          </div>
-          <button type="button" class="tsc-switch tsc-switch-mini" id="tsc-auto-checkout" role="switch" aria-checked="false" aria-label="Toggle auto-checkout">
-            <i></i>
-          </button>
-        </div>
-        <div class="tsc-card-form" id="tsc-card-form" hidden>
-          <div class="tsc-card-title">Card for checkout</div>
-          <p class="tsc-card-note" id="tsc-card-meta">Stays on this device only. We never upload it. OTP is always yours.</p>
-          <div class="tsc-card-saved" id="tsc-card-saved" hidden></div>
-          <div id="tsc-card-fields">
-            <label class="tsc-card-field">Card number
-              <input id="tsc-card-number" type="text" inputmode="numeric" autocomplete="cc-number" placeholder="1234 5678 9012 3456" maxlength="23" />
-            </label>
-            <div class="tsc-card-row">
-              <label class="tsc-card-field">Expiry
-                <input id="tsc-card-expiry" type="text" inputmode="numeric" autocomplete="cc-exp" placeholder="MM/YY" maxlength="7" />
-              </label>
-              <label class="tsc-card-field">CVV
-                <input id="tsc-card-cvv" type="password" inputmode="numeric" autocomplete="cc-csc" placeholder="CVV" maxlength="4" />
-              </label>
-            </div>
-          </div>
-          <div class="tsc-card-actions">
-            <button type="button" class="tsc-card-save" id="tsc-card-save">Save card</button>
-            <button type="button" class="tsc-card-change" id="tsc-card-change" hidden>Change</button>
-            <button type="button" class="tsc-card-clear" id="tsc-card-clear">Clear</button>
-          </div>
-        </div>
         <div class="tsc-status">Add SuperCoin deals to your Flipkart wishlist, then turn this on. We’ll tell you when they’re ready to buy.</div>
         <div class="tsc-ready" id="tsc-ready" hidden></div>
         <button type="button" class="tsc-clear" id="tsc-scan-btn">Check now</button>
@@ -4112,22 +2904,13 @@
     document.documentElement.appendChild(root);
     rootEl = root;
 
-    switchEl = root.querySelector('.tsc-row .tsc-switch');
-    autoCheckoutEl = root.querySelector('#tsc-auto-checkout');
-    cardFormEl = root.querySelector('#tsc-card-form');
+    switchEl = root.querySelector('.tsc-switch');
     statusEl = root.querySelector('.tsc-status');
     readyEl = root.querySelector('#tsc-ready');
     scanEl = root.querySelector('#tsc-scan-btn');
     switchEl.addEventListener('click', () => {
       unlockAudio();
       onToggle().catch(error => {
-        if (isContextError(error)) markDead();
-        else setStatus(error instanceof Error ? error.message : String(error), 'bad');
-      });
-    });
-    autoCheckoutEl.addEventListener('click', () => {
-      unlockAudio();
-      onAutoCheckoutToggle().catch(error => {
         if (isContextError(error)) markDead();
         else setStatus(error instanceof Error ? error.message : String(error), 'bad');
       });
@@ -4139,12 +2922,9 @@
         else setStatus(error instanceof Error ? error.message : String(error), 'bad');
       });
     });
-    bindCardForm();
     bindPanelChrome(root);
     applyLayout();
     renderSwitch();
-    renderAutoCheckout();
-    renderCardForm();
     renderScan();
     armAudioUnlock();
   }
@@ -4156,10 +2936,7 @@
     stopBuyAlertLoop();
     stopDeliverHereLoop();
     stopContinueLoop();
-    stopPaymentCardLoop();
-    stopStatusBusyAnim();
     stopProbeScanLoop();
-    releaseProbeLeadership().catch(() => undefined);
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = 0;
@@ -4176,15 +2953,11 @@
       if (existing) existing.remove();
     }
     switchEl = null;
-    autoCheckoutEl = null;
-    cardFormEl = null;
     statusEl = null;
     scanEl = null;
     readyEl = null;
     lastReadyItems = [];
     lastReadyIds = [];
-    autoCheckoutStartedFor.clear();
-    autoCheckoutAvailableAt.clear();
   }
 
   window.__tapworthySupercoinTeardown = teardown;
@@ -4198,12 +2971,6 @@
     addressSwitchTried = false;
     addressSwitchGen += 1;
     addressSwitchPromise = null;
-    if (!onPaymentsPage()) {
-      stopPaymentCardLoop();
-      paymentCardFillDone = false;
-      paymentCardFillBusy = false;
-      paymentCardOptionClickedAt = 0;
-    }
     const wasLogin = /\/login(?:\?|$)/i.test(lastSeenPath);
     const wasCheckout = /\/(?:viewcheckout|payments|checkout)(?:\/|\?|$)/i.test(lastSeenPath);
     const previousPid = currentPageProductId(`https://www.flipkart.com${lastSeenPath}`);
@@ -4375,7 +3142,6 @@
     startHeartbeat();
     try {
       const storedEnabled = await readEnabledPreference();
-      const storedAutoCheckout = await readAutoCheckoutPreference();
       const last = await storageGet('local', {
         [LAST_STATUS_KEY]: null,
         [LEGACY_STATUS_KEY]: null,
@@ -4391,10 +3157,8 @@
       applyLayout();
 
       enabled = storedEnabled;
-      autoCheckout = storedAutoCheckout === true;
       captureAffiliateReferrerOnce();
       if (!onCheckoutPage()) clearPaymentOpened();
-      renderAutoCheckout();
 
       // On Flipkart checkout, show assist only — no ready list / Buy.
       if (onCheckoutPage()) {
@@ -4460,8 +3224,6 @@
     dead = true;
     abortWork = true;
     stopProbeScanLoop();
-    stopProbeLeaderHeartbeat();
-    releaseProbeLeadership().catch(() => undefined);
   }, true);
 
   const start = () => {

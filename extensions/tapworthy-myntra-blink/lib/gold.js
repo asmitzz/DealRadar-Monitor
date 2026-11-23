@@ -71,22 +71,7 @@ function parseBlinkProduct(item, { requireBlink = true } = {}) {
   };
 }
 
-function hasRefusalSignal(entries) {
-  return (entries || []).some((entry) => {
-    if (!entry || typeof entry !== 'object') return false;
-    return Object.keys(entry).some((key) => {
-      const value = entry[key];
-      if (value == null || value === '') return false;
-      if (Array.isArray(value) && value.length === 0) return false;
-      if (typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0) {
-        return false;
-      }
-      return true;
-    });
-  });
-}
-
-export function deliveryDecision(entries, blockedSkuIds = [], requestedSkuIds = []) {
+export function deliveryDecision(entries, blockedSkuIds = []) {
   const deliverable = new Set();
   const refused = new Set();
   const unknown = new Set();
@@ -95,31 +80,19 @@ export function deliveryDecision(entries, blockedSkuIds = [], requestedSkuIds = 
     if (!id) continue;
     const promises = entry.serviceabilityEntries || [];
     if (entry.serviceable) deliverable.add(id);
-    else if (hasRefusalSignal(promises)) refused.add(id);
+    else if (promises.length) refused.add(id);
     else unknown.add(id);
-  }
-  // SKUs we asked about but Myntra omitted from the reply stay unknown (eligible).
-  const seen = new Set([...deliverable, ...refused, ...unknown]);
-  for (const raw of requestedSkuIds || []) {
-    const id = String(raw || '');
-    if (!id || seen.has(id)) continue;
-    unknown.add(id);
-    seen.add(id);
   }
   const blocked = new Set([...blockedSkuIds].map(String));
   const allowed = new Set();
-  // Keep unknowns even when some SKUs are deliverable. Myntra often answers
-  // serviceable:true for one bar and empty/false for a cheaper 1g coin; dropping
-  // unknowns then forced a single heavy bar instead of 1g×N.
-  for (const id of deliverable) if (!blocked.has(id)) allowed.add(id);
-  for (const id of unknown) if (!blocked.has(id)) allowed.add(id);
-  const inconclusive = [...allowed].some((id) => unknown.has(id));
-  return { allowed, unknown, inconclusive, refused: [...refused] };
-}
-
-export function packUsesUnknownSku(pack, unknownSkuIds) {
-  const unknown = new Set([...unknownSkuIds || []].map(String));
-  return (pack?.lines || []).some((line) => unknown.has(String(line.skuId)));
+  let inconclusive = false;
+  if (deliverable.size) {
+    for (const id of deliverable) if (!blocked.has(id)) allowed.add(id);
+  } else if (unknown.size) {
+    inconclusive = true;
+    for (const id of unknown) if (!blocked.has(id)) allowed.add(id);
+  }
+  return { allowed, inconclusive, refused: [...refused] };
 }
 
 export function piecesForCap(product, capGrams) {
@@ -156,45 +129,13 @@ export function rankCandidates(products, capGrams, limit = 5) {
   return chosen;
 }
 
-/** Top N cheapest 24K listings by ₹/g (panel Top 5 — not limited by gram cap). */
-export function rankCheapestDeals(products, limit = 5) {
-  const fitting = (products || []).filter((product) => {
-    const weight = Number(product?.weightGrams);
-    // 20g bars are rarely deliverable on Blinkdeal — skip so the next weights fill Top 5.
-    if (!(weight > 0) || unitsOfHalfGram(weight) === unitsOfHalfGram(20)) return false;
-    return product?.skuId && Number(product?.price) > 0 && Number.isFinite(Number(product?.productId));
-  });
-  const byRate = [...fitting].sort((left, right) => {
-    const rate = (product) => product.price / product.weightGrams;
-    return rate(left) - rate(right) || left.price - right.price || left.productId - right.productId;
-  });
-  const chosen = [];
-  const seenIds = new Set();
-  const seenWeights = new Set();
-  // One row per weight — same ₹/g Kalyan 10g designs used to fill Top 5 as lookalikes.
-  for (const product of byRate) {
-    const id = String(product.productId);
-    const weight = unitsOfHalfGram(product.weightGrams);
-    if (seenIds.has(id) || seenWeights.has(weight)) continue;
-    seenIds.add(id);
-    seenWeights.add(weight);
-    chosen.push(product);
-    if (chosen.length >= limit) break;
-  }
-  return chosen;
-}
-
 export function chooseDeliverableCoin(products, capGrams, serviceableSkuIds, { requireBlink = true } = {}) {
   const allowed = new Set([...serviceableSkuIds].map(String));
   const skipped = [];
   const pool = [];
   for (const product of products) {
     const weight = unitsOfHalfGram(product.weightGrams);
-    if (!(weight > 0) || weight > unitsOfHalfGram(capGrams)) continue;
-    if (!product.skuId) {
-      skipped.push(product);
-      continue;
-    }
+    if (!(weight > 0) || weight > unitsOfHalfGram(capGrams) || !product.skuId) continue;
     if (requireBlink && !BLINK.has(String(product.code || '').toUpperCase())) continue;
     if (!allowed.has(String(product.skuId))) {
       skipped.push(product);
@@ -203,8 +144,7 @@ export function chooseDeliverableCoin(products, capGrams, serviceableSkuIds, { r
     pool.push(product);
   }
   const ranked = rankCandidates(pool, capGrams, 5);
-  // Pick from the full deliverable/unknown pool — rankCandidates is UI/top-5 only.
-  return { pack: pickPack(pool, capGrams), ranked, skipped };
+  return { pack: pickPack(ranked, capGrams), ranked, skipped };
 }
 
 export function summarizeCatalogue(payloads, { requireBlink = true } = {}) {
@@ -243,17 +183,7 @@ export function pickPack(products, capGrams) {
     const key = unitsOfHalfGram(product.weightGrams);
     if (!(key > 0)) continue;
     const current = cheapest.get(key);
-    if (!current || product.price < current.price) {
-      cheapest.set(key, product);
-      continue;
-    }
-    // Same price: prefer the listing that can actually fill the exact pack qty.
-    if (product.price === current.price && cap % key === 0) {
-      const quantity = cap / key;
-      if (!covers(current, quantity) && covers(product, quantity)) {
-        cheapest.set(key, product);
-      }
-    }
+    if (!current || product.price < current.price) cheapest.set(key, product);
   }
 
   const exact = [];
@@ -315,31 +245,4 @@ export function couponApplied(payload, code) {
     if (found !== wanted) return false;
     return !coupon.status || !/ERROR|DISABLED|EXPIRED|INVALID/i.test(coupon.status);
   });
-}
-
-/** Parse SSR `window.__myx` from Myntra listing HTML (gateway search fallback). */
-export function extractMyxPayload(html) {
-  const marker = 'window.__myx = ';
-  const markerIndex = String(html).indexOf(marker);
-  if (markerIndex < 0) throw new Error('Myntra gold page missing __myx payload');
-  const start = String(html).indexOf('{', markerIndex + marker.length);
-  if (start < 0) throw new Error('Myntra __myx payload malformed');
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let index = start; index < html.length; index++) {
-    const char = html[index];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') inString = false;
-      continue;
-    }
-    if (char === '"') inString = true;
-    else if (char === '{') depth += 1;
-    else if (char === '}' && --depth === 0) {
-      return JSON.parse(html.slice(start, index + 1));
-    }
-  }
-  throw new Error('Myntra __myx payload incomplete');
 }
