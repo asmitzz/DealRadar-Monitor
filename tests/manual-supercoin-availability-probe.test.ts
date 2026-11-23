@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  collectProductListingIds,
+  hasBuyBoxPurchaseCta,
   isAvailableSomewhere,
   markStaleAvailabilityProbeReport,
   mergeAvailabilityProbeReports,
+  orderAlternateListingIds,
+  primaryListingIdFromProductHtml,
   readAvailabilitySignals,
   resolveAvailabilityProbeReports,
+  shouldProbeAlternateListings,
   type AvailabilityProbeReport,
   type AvailabilityProbeRow,
 } from '../src/lib/manual-supercoin-availability-probe';
@@ -260,4 +265,65 @@ test('buy-box NOTIFY_ME wins over recommendation BUY_NOW', () => {
   const signals = readAvailabilitySignals(html);
   assert.equal(signals.notify, true);
   assert.equal(isAvailableSomewhere(signals), false);
+});
+
+test('alternate-lid probe triggers only for buyable buy-box without high-SC banner', () => {
+  const buyNoBanner = `
+    "productActionButtonData_0":{"value":{"productActionButtonType":"BUY_NOW","text":"Buy Now"}}
+    10 SuperCoins cashback with Plus
+  `;
+  const signalsBuy = readAvailabilitySignals(buyNoBanner);
+  assert.equal(signalsBuy.banner, false);
+  assert.equal(signalsBuy.notify, false);
+  assert.equal(hasBuyBoxPurchaseCta(buyNoBanner), true);
+  assert.equal(shouldProbeAlternateListings(signalsBuy, buyNoBanner), true);
+
+  const cartAddNoBanner = `
+    "productActionButtonData_0":{"value":{"productActionButtonType":"CART_ADD","text":"Add to cart"}}
+    10 SuperCoins cashback with Plus
+  `;
+  assert.equal(hasBuyBoxPurchaseCta(cartAddNoBanner), true);
+  assert.equal(
+    shouldProbeAlternateListings(readAvailabilitySignals(cartAddNoBanner), cartAddNoBanner),
+    true,
+  );
+
+  const notifyNoBanner = `
+    "productActionButtonData_0":{"value":{"productActionButtonType":"NOTIFY_ME","text":"Notify Me"}}
+  `;
+  const signalsNotify = readAvailabilitySignals(notifyNoBanner);
+  assert.equal(shouldProbeAlternateListings(signalsNotify, notifyNoBanner), false);
+
+  const buyWithBanner = `
+    {"isLoggedIn":true}"ppd":{"finalPrice":1499}
+    1485 SuperCoins cashback on this product
+    "productActionButtonData_0":{"value":{"productActionButtonType":"BUY_NOW","text":"Buy Now"}}
+  `;
+  const signalsBanner = readAvailabilitySignals(buyWithBanner);
+  assert.equal(shouldProbeAlternateListings(signalsBanner, buyWithBanner), false);
+});
+
+test('collectProductListingIds finds LST lids for the pid only', () => {
+  const pid = 'WATHF4D5ZTD4RXBZ';
+  const blob = `lid=LSTWATHF4D5ZTD4RXBZA06OGC other LSTWATGUGYYH77J9YZ7AAAAAA and LSTWATHF4D5ZTD4RXBZ8VLAFQ`;
+  assert.deepEqual(
+    collectProductListingIds(blob, pid).sort(),
+    ['LSTWATHF4D5ZTD4RXBZ8VLAFQ', 'LSTWATHF4D5ZTD4RXBZA06OGC'].sort(),
+  );
+});
+
+test('orderAlternateListingIds skips seed buy-box lid already covered by pid-only', () => {
+  const pid = 'WATHF4D5ZTD4RXBZ';
+  const seedLid = 'LSTWATHF4D5ZTD4RXBZA06OGC';
+  const otherLid = 'LSTWATHF4D5ZTD4RXBZ8VLAFQ';
+  const seedHtml = `?pid=${pid}&lid=${seedLid} also ${otherLid}`;
+  assert.equal(primaryListingIdFromProductHtml(seedHtml, pid), seedLid);
+  assert.deepEqual(
+    orderAlternateListingIds({
+      productId: pid,
+      seedHtml,
+      sellerLids: [seedLid, otherLid, 'LSTWATHF4D5ZTD4RXBZSELLER'],
+    }),
+    [otherLid, 'LSTWATHF4D5ZTD4RXBZSELLER'],
+  );
 });

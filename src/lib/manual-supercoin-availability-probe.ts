@@ -374,3 +374,82 @@ export function isAvailableSomewhere(signals: {
 }) {
   return signals.banner && !signals.notify;
 }
+
+/** Buy-box shows a purchase CTA (not only Notify Me). */
+export function hasBuyBoxPurchaseCta(raw: string): boolean {
+  const actions = buyboxActionTypes(raw);
+  return [...actions].some(
+    (action) => action === 'BUY_NOW'
+      || action === 'ADD_TO_CART'
+      || action === 'CART_ADD'
+      || /^BUY_/i.test(action),
+  );
+}
+
+/**
+ * Pid-only buy-box is purchaseable but missing high-SC banner → try other lids
+ * for this pass only (do not persist lid / seller lock).
+ * Gate: buy CTA present + Notify Me absent + no high-SC banner.
+ */
+export function shouldProbeAlternateListings(
+  signals: { banner: boolean; notify: boolean },
+  raw: string,
+): boolean {
+  return !signals.banner && !signals.notify && hasBuyBoxPurchaseCta(raw);
+}
+
+/** Listing ids for this pid embedded in page/fetch or sellers HTML (`LST{pid}…`). */
+export function collectProductListingIds(blob: string, productId: string): string[] {
+  const pid = productId.trim().toUpperCase();
+  if (!/^[A-Z0-9]{16}$/.test(pid)) return [];
+  const found = new Set<string>();
+  const embedded = new RegExp(`LST${pid}[A-Z0-9]+`, 'gi');
+  for (const match of blob.matchAll(embedded)) {
+    found.add(match[0].toUpperCase());
+  }
+  const query = new RegExp(`[?&]lid=(LST${pid}[A-Z0-9]+)`, 'gi');
+  for (const match of blob.matchAll(query)) {
+    found.add(match[1].toUpperCase());
+  }
+  return [...found];
+}
+
+/**
+ * Current buy-box lid already shown on the pid-only seed page (first `lid=LST{pid}…`).
+ * Alt-lid probes should skip this — we already fetched that buy-box via pid-only.
+ */
+export function primaryListingIdFromProductHtml(blob: string, productId: string): string | null {
+  const pid = productId.trim().toUpperCase();
+  if (!/^[A-Z0-9]{16}$/.test(pid)) return null;
+  const match = blob.match(new RegExp(`[?&]lid=(LST${pid}[A-Z0-9]+)`, 'i'));
+  return match?.[1]?.toUpperCase() ?? null;
+}
+
+/**
+ * Deduped alt lids for this pass: seed + sellers, excluding the seed buy-box lid.
+ */
+export function orderAlternateListingIds(input: {
+  productId: string;
+  seedHtml: string;
+  sellerLids?: string[];
+}): string[] {
+  const exclude = primaryListingIdFromProductHtml(input.seedHtml, input.productId);
+  const seedLids = collectProductListingIds(input.seedHtml, input.productId);
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  for (const lid of [...seedLids, ...(input.sellerLids ?? [])]) {
+    const key = lid.trim().toUpperCase();
+    if (!key || seen.has(key)) continue;
+    if (exclude && key === exclude) continue;
+    seen.add(key);
+    ordered.push(key);
+  }
+  return ordered;
+}
+
+/** Default cap on alternate-lid PDP probes per SKU per pass. */
+export function availabilityProbeAlternateLidLimit(env: NodeJS.ProcessEnv = process.env) {
+  const raw = Number(env.AVAILABILITY_PROBE_ALT_LIDS ?? '4');
+  if (!Number.isFinite(raw) || raw <= 0) return 4;
+  return Math.max(1, Math.min(8, Math.trunc(raw)));
+}

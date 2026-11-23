@@ -2,15 +2,20 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
 import {
+  availabilityProbeAlternateLidLimit,
   availabilityProbePaths,
   availabilityProbeTelegramEnabled,
   availabilityProbeWorkerId,
+  collectProductListingIds,
   isAvailableSomewhere,
+  orderAlternateListingIds,
   readAvailabilitySignals,
+  shouldProbeAlternateListings,
   type AvailabilityProbeReport,
   type AvailabilityProbeRow,
 } from '../src/lib/manual-supercoin-availability-probe';
 import {
+  flipkartCanonicalProductUrl,
   matchSuperCoinBanner,
   readProductHtmlOffer,
   readProductPageSeller,
@@ -220,6 +225,68 @@ async function probeOne(
   }
 }
 
+async function fetchSellersListingIds(productId: string, cookie: string): Promise<string[]> {
+  try {
+    const response = await fetch(`https://www.flipkart.com/sellers?pid=${productId}`, {
+      headers: {
+        Accept: 'text/html',
+        'User-Agent': USER_AGENT,
+        Cookie: cookie,
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) return [];
+    return collectProductListingIds(await response.text(), productId);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * When pid-only is buyable without high-SC banner, probe other lids this pass only.
+ * Does not write listing_id — Flipkart buy-box can move next pass.
+ */
+async function probeAlternateListings(input: {
+  productId: string;
+  seedHtml: string;
+  cookie: string;
+  startedMs: number;
+}): Promise<{
+  html: string;
+  ms: number;
+  source: 'page_fetch' | 'html';
+  listingId: string;
+  signals: ReturnType<typeof readAvailabilitySignals>;
+} | null> {
+  const sellerLids = await fetchSellersListingIds(input.productId, input.cookie);
+  // Skip seed buy-box lid — pid-only fetch already covered that seller.
+  const ordered = orderAlternateListingIds({
+    productId: input.productId,
+    seedHtml: input.seedHtml,
+    sellerLids,
+  });
+  const limit = availabilityProbeAlternateLidLimit();
+  for (const listingId of ordered.slice(0, limit)) {
+    const url = flipkartCanonicalProductUrl(input.productId, listingId);
+    try {
+      const probed = await probeOne(url, input.cookie);
+      const signals = readAvailabilitySignals(probed.html);
+      if (!isAvailableSomewhere(signals)) continue;
+      return {
+        html: probed.html,
+        ms: Date.now() - input.startedMs,
+        source: probed.source,
+        listingId,
+        signals,
+      };
+    } catch {
+      // try next lid
+    }
+  }
+  return null;
+}
+
 async function loadReport(): Promise<AvailabilityProbeReport> {
   try {
     const parsed = JSON.parse(await readFile(reportPath, 'utf8')) as AvailabilityProbeReport;
@@ -321,10 +388,17 @@ async function applyProbeStockAndMaybeNotify(input: {
   /** Buy-box Notify Me — only this clears notify cadence on OOS. */
   notifyMe: boolean;
   telegramEnabled: boolean;
+  /**
+   * Alt-lid hit for this pass only — pin Telegram/extension buyUrl to that lid.
+   * Never persist; affiliate short links stay pid-only for the normal path.
+   */
+  alertListingId?: string | null;
 }) {
   const { watch, html, inStock, eligible, notifyMe, telegramEnabled } = input;
+  const alertListingId = String(input.alertListingId || '').trim().toUpperCase() || null;
   const offer = readProductHtmlOffer(html);
-  const seller = offer.seller || readProductPageSeller(html) || watch.seller?.trim() || null;
+  // Live buy-box seller only — never fall back to a stored seller lock (probe is pid-only).
+  const seller = offer.seller || readProductPageSeller(html) || null;
   const hasSeller = Boolean(seller);
   const previousPrice = watch.price;
   const nextPrice = offer.price ?? watch.price;
@@ -493,7 +567,12 @@ async function applyProbeStockAndMaybeNotify(input: {
           manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl,
         );
         const preferred = await getManualSupercoinAffiliateProvider();
-        buyUrl = buyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred);
+        // Alt-lid alert: lid-pinned Flipkart URL so Buy opens the high-SC seller.
+        // Pid-only affiliate shorts would reopen the default buy-box (wrong seller).
+        // Normal path (no alt): unchanged affiliate / pid-only buyUrl.
+        buyUrl = alertListingId
+          ? flipkartCanonicalProductUrl(watch.productId, alertListingId)
+          : buyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred);
         const text = formatManualSupercoinStockTelegramMessage({
           label: watch.label,
           title: watch.title,
@@ -575,7 +654,7 @@ async function applyProbeStockAndMaybeNotify(input: {
         }));
         notifyOutcome = { sent: false, reason: 'telegram_throw' };
       }
-      // Telegram already finished (ok or not). Event is a separate call.
+      // Stock notify path already decided this is a real alert — publish even if Telegram failed.
       try {
         await publishExtensionAutoBuyEvent({
           action: 'buy',
@@ -604,7 +683,9 @@ async function applyProbeStockAndMaybeNotify(input: {
       deliverableCount,
       // Keep a real View-locations pin-pass count when still OOS / still in stock.
       checked: Math.max(1, Number(watch.stockChecked ?? 0) || 1),
-      seller,
+      // Only persist seller when the SuperCoins banner is on — otherwise Titan/no-banner
+      // buy-box would overwrite the catalogue seller (probe must not seller-lock).
+      seller: eligible ? seller : null,
       previouslyInStock,
       markNotified: notifyOutcome.sent || claimedForNotify,
       clearNotified: stockClearNotified,
@@ -629,7 +710,7 @@ async function applyProbeStockAndMaybeNotify(input: {
   }
   watch.previouslyInStock = previouslyInStock;
   watch.inStock = inStock;
-  if (seller) watch.seller = seller;
+  if (eligible && seller) watch.seller = seller;
   watch.stockDeliverableCount = deliverableCount;
   if (notifyOutcome.sent) {
     watch.lastStockNotifiedAt = new Date().toISOString();
@@ -702,7 +783,9 @@ async function main() {
         const index = cursor;
         cursor += 1;
         const watch = watches[index];
-        const productUrl = manualSupercoinWatchPageUrl(watch) || watch.productUrl;
+        // Always pid-only — sticky affiliate/listing lids false-OOS the default buy box
+        // (f02c4b7). Probe workers must not seller-/lid-lock the PDP fetch.
+        const productUrl = flipkartCanonicalProductUrl(watch.productId);
         const row: AvailabilityProbeRow = {
           productId: watch.productId,
           label: watch.label,
@@ -710,7 +793,7 @@ async function main() {
           productUrl,
           extrapeUrl: watch.affiliateStatus === 'ready' ? watch.affiliateUrl : null,
           earnlyUrl: watch.earnlyAffiliateStatus === 'ready' ? watch.earnlyAffiliateUrl : null,
-          seller: watch.seller,
+          seller: null,
           banner: false,
           bannerText: null,
           notify: false,
@@ -725,19 +808,55 @@ async function main() {
         });
         let html = '';
         let probeSource: 'page_fetch' | 'html' | null = null;
+        /** Alt-lid win this pass only — never written to DB listing_id. */
+        let alertListingId: string | null = null;
         try {
+          const passStarted = Date.now();
           const probed = await probeOne(productUrl, cookie);
           html = probed.html;
           probeSource = probed.source;
-          const signals = readAvailabilitySignals(html);
+          let signals = readAvailabilitySignals(html);
           row.banner = signals.banner;
           row.bannerText = signals.bannerText;
           row.notify = signals.notify;
           row.changeAddress = signals.changeAddress;
           row.addressControl = signals.addressControl;
           row.availableSomewhere = isAvailableSomewhere(signals);
-          row.seller = readProductPageSeller(html) || watch.seller || null;
+          row.seller = readProductPageSeller(html) || null;
           row.ms = probed.ms;
+
+          // Buyable (BUY_NOW / ATC) + no high-SC banner → try other lids this pass only.
+          // Does not run on Notify Me / OOS buy-box.
+          if (shouldProbeAlternateListings(signals, html)) {
+            const alt = await probeAlternateListings({
+              productId: watch.productId,
+              seedHtml: html,
+              cookie,
+              startedMs: passStarted,
+            });
+            if (alt) {
+              html = alt.html;
+              probeSource = alt.source;
+              signals = alt.signals;
+              alertListingId = alt.listingId;
+              row.productUrl = flipkartCanonicalProductUrl(watch.productId, alt.listingId);
+              row.banner = signals.banner;
+              row.bannerText = signals.bannerText;
+              row.notify = signals.notify;
+              row.changeAddress = signals.changeAddress;
+              row.addressControl = signals.addressControl;
+              row.availableSomewhere = isAvailableSomewhere(signals);
+              row.seller = readProductPageSeller(html) || null;
+              row.ms = alt.ms;
+              console.log(JSON.stringify({
+                event: 'availability_alternate_lid_hit',
+                pid: watch.productId,
+                listingId: alt.listingId,
+                seller: row.seller,
+                banner: row.banner,
+              }));
+            }
+          }
         } catch (error) {
           row.error = error instanceof Error ? error.message : 'probe failed';
         }
@@ -747,6 +866,7 @@ async function main() {
         await postSem.acquire();
         const capturedHtml = html;
         const capturedSource = probeSource;
+        const capturedAlertListingId = alertListingId;
         const post = (async () => {
           try {
             if (!row.error && capturedHtml) {
@@ -758,6 +878,7 @@ async function main() {
                   eligible: row.banner,
                   notifyMe: row.notify,
                   telegramEnabled,
+                  alertListingId: capturedAlertListingId,
                 });
                 if (
                   telegramEnabled
