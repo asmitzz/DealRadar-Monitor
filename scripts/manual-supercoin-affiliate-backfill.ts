@@ -1,5 +1,6 @@
 import { convertWithExtraPe } from '../src/lib/extrape-provider';
 import { db } from '../src/lib/db';
+import { affiliateConversionSourceUrl } from '../src/lib/manual-supercoin-affiliate';
 import {
   listManualSupercoinWatches,
   updateManualSupercoinAffiliate,
@@ -29,7 +30,7 @@ async function main() {
   async function worker() {
     while (cursor < queue.length) {
       const watch = queue[cursor++];
-      const sourceUrl = watch.productUrl || watch.sourceShortUrl;
+      const sourceUrl = affiliateConversionSourceUrl(watch) || watch.productUrl || watch.sourceShortUrl;
       if (!sourceUrl) {
         await updateManualSupercoinAffiliate({
           productId: watch.productId,

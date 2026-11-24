@@ -1,6 +1,12 @@
 import { convertWithEarnly } from './earnly-provider';
 import { convertWithExtraPe } from './extrape-provider';
 import {
+  flipkartCanonicalProductUrl,
+  flipkartLidFromUrl,
+  normalizeFlipkartProductUrl,
+  withFlipkartListingId,
+} from './flipkart-supercoins';
+import {
   buyUrlForManualSupercoinWatch,
   getManualSupercoinAffiliateProvider,
   getManualSupercoinWatch,
@@ -15,6 +21,34 @@ export type EnsureManualSupercoinAffiliateOptions = {
   convertEarnly?: boolean;
 };
 
+/**
+ * Clean Flipkart PDP for affiliate conversion: `…/p/…?pid=XXXX[&lid=LST…]`.
+ * Prefer stored listing_id over any sticky lid already on product_url.
+ */
+export function affiliateConversionSourceUrl(
+  watch: Pick<ManualSupercoinWatch, 'productId' | 'productUrl' | 'sourceShortUrl'>
+    & Partial<Pick<ManualSupercoinWatch, 'listingId'>>,
+): string | null {
+  const pid = watch.productId?.trim().toUpperCase() || '';
+  const lid = watch.listingId?.trim()
+    || flipkartLidFromUrl(watch.productUrl)
+    || flipkartLidFromUrl(watch.sourceShortUrl)
+    || null;
+
+  const raw = (watch.productUrl || watch.sourceShortUrl || '').trim();
+  if (raw) {
+    const normalized = normalizeFlipkartProductUrl(raw) ?? raw;
+    if (normalized.includes('/p/') || /^https?:\/\//i.test(normalized)) {
+      return withFlipkartListingId(normalized, lid, { force: Boolean(lid) });
+    }
+  }
+
+  if (pid && /^[A-Z0-9]{16}$/.test(pid)) {
+    return flipkartCanonicalProductUrl(pid, lid);
+  }
+  return null;
+}
+
 export async function ensureManualSupercoinAffiliate(
   productId: string,
   sourceUrl?: string | null,
@@ -24,7 +58,7 @@ export async function ensureManualSupercoinAffiliate(
   let watch = await getManualSupercoinWatch(productId);
   if (!watch) return null;
 
-  const url = sourceUrl || watch.productUrl || watch.sourceShortUrl;
+  const url = sourceUrl || affiliateConversionSourceUrl(watch) || watch.productUrl || watch.sourceShortUrl;
   if (!url) {
     if (watch.affiliateStatus !== 'ready') {
       await updateManualSupercoinAffiliate({

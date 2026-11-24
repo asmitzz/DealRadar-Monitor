@@ -59,17 +59,17 @@ Verify each bullet against live behaviour.
 
 ### Per SKU fetch
 
-- Always fetch **pid-only** Flipkart URL (ignore stored `listing_id` / seller lock).
-- Prefer `page_fetch`; fallback `html` if needed.
+- Primary URL = `flipkartCanonicalProductUrl(pid, listing_id)` when DB `listing_id` is valid (`LST{pid}…`); else **pid-only**.
+- Prefer `page_fetch` only (no full-PDP HTML fallback).
 - Read signals: SuperCoins **banner** (>50% / cashback-with rules), **Notify Me**, Change address, seller, price.
 - **Buyable for alert** (`availableSomewhere` / `inStock`): `banner && !notify` (Change address does **not** block).
 
 ### Alternate lids (this pass only)
 
-- If pid-only buy-box has buy CTA (`BUY_NOW` / `ADD_TO_CART` / `CART_ADD` / …) + **no** high-SC banner + **no** Notify Me → probe other lids (max `AVAILABILITY_PROBE_ALT_LIDS`, default **4**).
-- Skip seed buy-box lid (already covered by pid-only fetch).
+- If seed buy-box has buy CTA (`BUY_NOW` / `ADD_TO_CART` / `CART_ADD` / …) + **no** high-SC banner + **no** Notify Me → probe other lids (max `AVAILABILITY_PROBE_ALT_LIDS`, default **4**).
+- Lid sources: DB `listing_id` (if not already seed) + lids embedded in seed page/fetch. **No** `/sellers?pid=` (Flipkart returns generic shell / cart noise).
+- Skip seed buy-box lid (already covered by primary fetch).
 - Alt hit → use that HTML/signals for this pass; pin **buyUrl** lid for Telegram + extension **this pass only**.
-- Never persist alt `listing_id` / seller lock to DB.
 
 ### Per SKU post (after fetch)
 
@@ -83,7 +83,7 @@ Verify each bullet against live behaviour.
 8. Publish extension **buy** (independent of Telegram).
 9. Send Telegram stock alert.
 10. On TG success → re-stamp cadence + **arm flicker**; on skip/fail → rollback claim only (no extension cancel).
-11. **Stock fields DB write last** (never before Telegram attempt): price, previously_in_stock, seller only if banner on, etc.
+11. **Stock fields DB write last** (never before Telegram attempt): price, previously_in_stock, seller only if banner on, etc. On alert/claim with buyable high-SC: also persist `listing_id` from alt-lid or page buy-box lid.
 
 ### Catalogue / ops around probe
 
@@ -96,4 +96,4 @@ Verify each bullet against live behaviour.
 - Extension does **not** depend on Telegram success to start checkout.
 - SSE is push-only (not full duplex WebSocket); client→server stays HTTP/poll.
 - Multi-tab: each Flipkart tab may listen (no Buy-on-Alert leader yet).
-- Probe does **not** seller-/lid-lock the default buy-box across passes.
+- Alt-lid wins are this-pass only (not written back as sticky `listing_id`).

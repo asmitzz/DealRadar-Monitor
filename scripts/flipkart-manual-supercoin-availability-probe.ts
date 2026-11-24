@@ -6,7 +6,6 @@ import {
   availabilityProbePaths,
   availabilityProbeTelegramEnabled,
   availabilityProbeWorkerId,
-  collectProductListingIds,
   isAvailableSomewhere,
   orderAlternateListingIds,
   primaryListingIdFromProductHtml,
@@ -202,37 +201,18 @@ async function probeOne(
   return { html, ms: Date.now() - started, source: 'page_fetch' };
 }
 
-async function fetchSellersListingIds(productId: string, cookie: string): Promise<string[]> {
-  try {
-    const response = await fetch(`https://www.flipkart.com/sellers?pid=${productId}`, {
-      headers: {
-        Accept: 'text/html',
-        'User-Agent': USER_AGENT,
-        Cookie: cookie,
-      },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok) return [];
-    return collectProductListingIds(await response.text(), productId);
-  } catch {
-    return [];
-  }
-}
-
 /**
- * When pid-only is buyable without high-SC banner, probe other lids this pass only.
- * Does not write listing_id — Flipkart buy-box can move next pass.
+ * Seed buy-box buyable without high-SC → try other lids this pass only.
+ * Sources: DB listing_id (if not already seed) + lids embedded in seed page/fetch.
+ * No /sellers?pid= fetch — Flipkart returns a generic shell (cart noise), not seller lids.
  */
 async function probeAlternateListings(input: {
   productId: string;
   seedHtml: string;
   cookie: string;
   startedMs: number;
-  /** DB listing_id — tried first (this pass only; not a sticky primary fetch). */
+  /** DB listing_id — tried first when not already the seed buy-box. */
   preferredListingId?: string | null;
-  /** When true, only try preferred lids (default buy-box was Notify Me / no buy CTA). */
-  preferredOnly?: boolean;
 }): Promise<{
   html: string;
   ms: number;
@@ -241,63 +221,31 @@ async function probeAlternateListings(input: {
   signals: ReturnType<typeof readAvailabilitySignals>;
 } | null> {
   const preferred = normalizeWatchListingId(input.productId, input.preferredListingId);
-  const limit = input.preferredOnly
-    ? 1
-    : availabilityProbeAlternateLidLimit();
-
-  const tryOrdered = async (ordered: string[]) => {
-    for (const listingId of ordered.slice(0, limit)) {
-      const url = flipkartCanonicalProductUrl(input.productId, listingId);
-      try {
-        const probed = await probeOne(url, input.cookie);
-        const signals = readAvailabilitySignals(probed.html);
-        if (!isAvailableSomewhere(signals)) continue;
-        return {
-          html: probed.html,
-          ms: Date.now() - input.startedMs,
-          source: probed.source,
-          listingId,
-          signals,
-        };
-      } catch {
-        // try next lid
-      }
-    }
-    return null;
-  };
-
-  // preferredOnly: validated stored lid only — never seed/seller leakage.
-  if (input.preferredOnly) {
-    if (!preferred) return null;
-    return tryOrdered(orderAlternateListingIds({
-      productId: input.productId,
-      seedHtml: input.seedHtml,
-      preferredListingIds: [preferred],
-      preferredOnly: true,
-    }));
-  }
-
-  // Full alt: preferred + seed first; sellers only if still under limit (lazy).
-  const seedOrdered = orderAlternateListingIds({
+  const limit = availabilityProbeAlternateLidLimit();
+  const ordered = orderAlternateListingIds({
     productId: input.productId,
     seedHtml: input.seedHtml,
-    sellerLids: [],
     preferredListingIds: preferred ? [preferred] : null,
   });
-  const seedHit = await tryOrdered(seedOrdered);
-  if (seedHit) return seedHit;
-  if (seedOrdered.length >= limit) return null;
 
-  const sellerLids = await fetchSellersListingIds(input.productId, input.cookie);
-  if (!sellerLids.length) return null;
-  const exclude = primaryListingIdFromProductHtml(input.seedHtml, input.productId);
-  const seen = new Set(seedOrdered);
-  if (exclude) seen.add(exclude);
-  const extra = sellerLids
-    .map((lid) => lid.trim().toUpperCase())
-    .filter((lid) => lid && !seen.has(lid));
-  const remaining = limit - seedOrdered.length;
-  return tryOrdered(extra.slice(0, remaining));
+  for (const listingId of ordered.slice(0, limit)) {
+    const url = flipkartCanonicalProductUrl(input.productId, listingId);
+    try {
+      const probed = await probeOne(url, input.cookie);
+      const signals = readAvailabilitySignals(probed.html);
+      if (!isAvailableSomewhere(signals)) continue;
+      return {
+        html: probed.html,
+        ms: Date.now() - input.startedMs,
+        source: probed.source,
+        listingId,
+        signals,
+      };
+    } catch {
+      // try next lid
+    }
+  }
+  return null;
 }
 
 async function loadReport(): Promise<AvailabilityProbeReport> {
@@ -690,6 +638,17 @@ async function applyProbeStockAndMaybeNotify(input: {
   // Stock fields always after the Telegram attempt (never before).
   // Cadence already claimed/re-stamped on success — do not clearNotified over it.
   const stockClearNotified = (notifyOutcome.sent || claimedForNotify) ? false : clearNotified;
+  // After a live high-SC + Buy Now alert (or claim), pin listing_id to that buy-box
+  // so the next seed fetch stays on the seller that actually had the deal.
+  const alertWent = notifyOutcome.sent || claimedForNotify;
+  const liveListingId = alertWent && inStock && eligible
+    ? normalizeWatchListingId(
+      watch.productId,
+      alertListingId
+        || primaryListingIdFromProductHtml(html, watch.productId)
+        || watch.listingId,
+    )
+    : null;
   try {
     await updateManualSupercoinStock({
       productId: watch.productId,
@@ -704,10 +663,20 @@ async function applyProbeStockAndMaybeNotify(input: {
       markNotified: notifyOutcome.sent || claimedForNotify,
       clearNotified: stockClearNotified,
       error: null,
+      listingId: liveListingId,
     });
     // Mirror Notify Me clear into memory only after DB accepted it.
     if (stockClearNotified) {
       watch.lastStockNotifiedAt = null;
+    }
+    if (liveListingId) {
+      watch.listingId = liveListingId;
+      console.log(JSON.stringify({
+        event: 'availability_listing_id_persisted',
+        pid: watch.productId,
+        listingId: liveListingId,
+        fromAlt: Boolean(alertListingId),
+      }));
     }
   } catch (stockError) {
     if (notifyOutcome.sent) {
@@ -798,9 +767,9 @@ async function main() {
         const index = cursor;
         cursor += 1;
         const watch = watches[index];
-        // Always pid-only — sticky affiliate/listing lids false-OOS the default buy box
-        // (f02c4b7). Probe workers must not seller-/lid-lock the PDP fetch.
-        const productUrl = flipkartCanonicalProductUrl(watch.productId);
+        // Prefer DB listing_id when valid (`LST{pid}…`); else pid-only.
+        const preferredListingId = normalizeWatchListingId(watch.productId, watch.listingId);
+        const productUrl = flipkartCanonicalProductUrl(watch.productId, preferredListingId);
         const row: AvailabilityProbeRow = {
           productId: watch.productId,
           label: watch.label,
@@ -840,20 +809,16 @@ async function main() {
           row.seller = readProductPageSeller(html) || null;
           row.ms = probed.ms;
 
-          // Pid-only missing high-SC buyable → try lids this pass only (never sticky-lock).
-          // 1) Buy CTA + no banner → preferred listing_id first, then seed, then sellers.
-          // 2) Else if DB has valid listing_id → try that lid once (default box may be Notify Me).
-          const preferredListingId = normalizeWatchListingId(watch.productId, watch.listingId);
+          // Seed already used DB lid when present. Full alt only when that buy-box is
+          // purchaseable but missing high-SC (other lids from seed HTML / DB; no /sellers).
           const runFullAlt = shouldProbeAlternateListings(signals, html);
-          const runPreferredOnly = Boolean(preferredListingId) && !row.availableSomewhere && !runFullAlt;
-          if (runFullAlt || runPreferredOnly) {
+          if (runFullAlt) {
             const alt = await probeAlternateListings({
               productId: watch.productId,
               seedHtml: html,
               cookie,
               startedMs: passStarted,
               preferredListingId,
-              preferredOnly: runPreferredOnly,
             });
             if (alt) {
               html = alt.html;
@@ -876,7 +841,6 @@ async function main() {
                 seller: row.seller,
                 banner: row.banner,
                 preferred: preferredListingId === alt.listingId,
-                preferredOnly: runPreferredOnly,
               }));
             }
           }

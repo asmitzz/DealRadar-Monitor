@@ -970,10 +970,15 @@ export async function updateManualSupercoinStock(input: {
    */
   clearNotified?: boolean;
   error?: string | null;
+  /**
+   * When set (validated LST{pid}…), refresh listing_id so the next probe seed
+   * hits the buy-box that just showed high-SC + Buy Now. Omit to leave unchanged.
+   */
+  listingId?: string | null;
 }) {
   const lease = scanLeaseBind();
   const guard = lease.token
-    ? `AND ${manualSupercoinScanLeaseGuardSql('$12', '$13')}`
+    ? `AND ${manualSupercoinScanLeaseGuardSql('$13', '$14')}`
     : '';
   // Restock / first in-stock without a fresh pin list: clear stock_pins so View
   // locations treats it as a miss (Fetching) instead of serving a stale [].
@@ -1031,6 +1036,10 @@ export async function updateManualSupercoinStock(input: {
            WHEN $9 THEN now()
            ELSE last_stock_notified_at
          END,
+         listing_id = CASE
+           WHEN $12::text IS NOT NULL AND btrim($12) <> '' THEN btrim($12)
+           ELSE listing_id
+         END,
          updated_at = now()
      WHERE product_id = $1
        ${guard}`,
@@ -1047,6 +1056,7 @@ export async function updateManualSupercoinStock(input: {
       input.pinsPartial ?? null,
       // Probe passes clearNotified explicitly; scan/post keep legacy "any OOS clears".
       Boolean(input.clearNotified ?? !input.inStock),
+      input.listingId?.trim() || null,
       ...(lease.token ? [lease.token, lease.workerId] : []),
     ],
   );

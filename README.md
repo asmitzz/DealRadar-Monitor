@@ -93,7 +93,9 @@ SQL migrations live in `db/migrations/` and are tracked in `schema_migrations`.
 | `npm run worker:blinkdeal` / `worker:blinkdeal:cart` / `worker:blinkdeal:status-notify` | Myntra Blinkdeal workers |
 | `npm run telegram:poll` | Telegram **View locations** long-poller (production) |
 | `npm run telegram:test` | Send a test Telegram message |
-| `npm run affiliate:manual-supercoins` | Backfill Earnly/ExtraPe links for Manual watches |
+| `npm run affiliate:manual-supercoins` | Backfill missing ExtraPe links for Manual watches |
+| `npm run affiliate:manual-supercoins:regen -- --force` | Force-regen Earnly + ExtraPe from clean `?pid=`/`&lid=` product URLs (optional `--provider=earnly\|extrape\|both`, `--dry-run`) |
+| `npm run affiliate:manual-supercoins:verify` | Resolve Earnly/ExtraPe shorts → Flipkart; assert pid (+ lid when `listing_id` set). `--provider=`, `--pid=`, `--limit=` |
 | `npm run probe:rebalance-workers` | Rebalance Manual watches across probe shards |
 | `npm run flipkart:export-cookie` | Export Flipkart cookie from local Chrome profile |
 | `npm run flipkart:sync-cookie-vm` | Push cookie to VM `.env` (restart probe shards after if buy-box signals look logged-out) |
