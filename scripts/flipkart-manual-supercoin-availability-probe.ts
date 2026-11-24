@@ -9,7 +9,9 @@ import {
   collectProductListingIds,
   isAvailableSomewhere,
   orderAlternateListingIds,
+  primaryListingIdFromProductHtml,
   readAvailabilitySignals,
+  normalizeWatchListingId,
   shouldProbeAlternateListings,
   type AvailabilityProbeReport,
   type AvailabilityProbeRow,
@@ -252,6 +254,10 @@ async function probeAlternateListings(input: {
   seedHtml: string;
   cookie: string;
   startedMs: number;
+  /** DB listing_id — tried first (this pass only; not a sticky primary fetch). */
+  preferredListingId?: string | null;
+  /** When true, only try preferred lids (default buy-box was Notify Me / no buy CTA). */
+  preferredOnly?: boolean;
 }): Promise<{
   html: string;
   ms: number;
@@ -259,32 +265,64 @@ async function probeAlternateListings(input: {
   listingId: string;
   signals: ReturnType<typeof readAvailabilitySignals>;
 } | null> {
-  const sellerLids = await fetchSellersListingIds(input.productId, input.cookie);
-  // Skip seed buy-box lid — pid-only fetch already covered that seller.
-  const ordered = orderAlternateListingIds({
+  const preferred = normalizeWatchListingId(input.productId, input.preferredListingId);
+  const limit = input.preferredOnly
+    ? 1
+    : availabilityProbeAlternateLidLimit();
+
+  const tryOrdered = async (ordered: string[]) => {
+    for (const listingId of ordered.slice(0, limit)) {
+      const url = flipkartCanonicalProductUrl(input.productId, listingId);
+      try {
+        const probed = await probeOne(url, input.cookie);
+        const signals = readAvailabilitySignals(probed.html);
+        if (!isAvailableSomewhere(signals)) continue;
+        return {
+          html: probed.html,
+          ms: Date.now() - input.startedMs,
+          source: probed.source,
+          listingId,
+          signals,
+        };
+      } catch {
+        // try next lid
+      }
+    }
+    return null;
+  };
+
+  // preferredOnly: validated stored lid only — never seed/seller leakage.
+  if (input.preferredOnly) {
+    if (!preferred) return null;
+    return tryOrdered(orderAlternateListingIds({
+      productId: input.productId,
+      seedHtml: input.seedHtml,
+      preferredListingIds: [preferred],
+      preferredOnly: true,
+    }));
+  }
+
+  // Full alt: preferred + seed first; sellers only if still under limit (lazy).
+  const seedOrdered = orderAlternateListingIds({
     productId: input.productId,
     seedHtml: input.seedHtml,
-    sellerLids,
+    sellerLids: [],
+    preferredListingIds: preferred ? [preferred] : null,
   });
-  const limit = availabilityProbeAlternateLidLimit();
-  for (const listingId of ordered.slice(0, limit)) {
-    const url = flipkartCanonicalProductUrl(input.productId, listingId);
-    try {
-      const probed = await probeOne(url, input.cookie);
-      const signals = readAvailabilitySignals(probed.html);
-      if (!isAvailableSomewhere(signals)) continue;
-      return {
-        html: probed.html,
-        ms: Date.now() - input.startedMs,
-        source: probed.source,
-        listingId,
-        signals,
-      };
-    } catch {
-      // try next lid
-    }
-  }
-  return null;
+  const seedHit = await tryOrdered(seedOrdered);
+  if (seedHit) return seedHit;
+  if (seedOrdered.length >= limit) return null;
+
+  const sellerLids = await fetchSellersListingIds(input.productId, input.cookie);
+  if (!sellerLids.length) return null;
+  const exclude = primaryListingIdFromProductHtml(input.seedHtml, input.productId);
+  const seen = new Set(seedOrdered);
+  if (exclude) seen.add(exclude);
+  const extra = sellerLids
+    .map((lid) => lid.trim().toUpperCase())
+    .filter((lid) => lid && !seen.has(lid));
+  const remaining = limit - seedOrdered.length;
+  return tryOrdered(extra.slice(0, remaining));
 }
 
 async function loadReport(): Promise<AvailabilityProbeReport> {
@@ -767,6 +805,7 @@ async function main() {
     console.log(
       `pass ${report.pass} probing ${watches.length} worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
     );
+    const passWallStarted = Date.now();
 
     let cursor = 0;
     // Post-fetch DB/Telegram runs in parallel with further fetches (bounded).
@@ -826,14 +865,20 @@ async function main() {
           row.seller = readProductPageSeller(html) || null;
           row.ms = probed.ms;
 
-          // Buyable (BUY_NOW / ATC) + no high-SC banner → try other lids this pass only.
-          // Does not run on Notify Me / OOS buy-box.
-          if (shouldProbeAlternateListings(signals, html)) {
+          // Pid-only missing high-SC buyable → try lids this pass only (never sticky-lock).
+          // 1) Buy CTA + no banner → preferred listing_id first, then seed, then sellers.
+          // 2) Else if DB has valid listing_id → try that lid once (default box may be Notify Me).
+          const preferredListingId = normalizeWatchListingId(watch.productId, watch.listingId);
+          const runFullAlt = shouldProbeAlternateListings(signals, html);
+          const runPreferredOnly = Boolean(preferredListingId) && !row.availableSomewhere && !runFullAlt;
+          if (runFullAlt || runPreferredOnly) {
             const alt = await probeAlternateListings({
               productId: watch.productId,
               seedHtml: html,
               cookie,
               startedMs: passStarted,
+              preferredListingId,
+              preferredOnly: runPreferredOnly,
             });
             if (alt) {
               html = alt.html;
@@ -855,6 +900,8 @@ async function main() {
                 listingId: alt.listingId,
                 seller: row.seller,
                 banner: row.banner,
+                preferred: preferredListingId === alt.listingId,
+                preferredOnly: runPreferredOnly,
               }));
             }
           }
@@ -932,7 +979,9 @@ async function main() {
       await save(report);
     });
     const somewhere = report.rows.filter(row => row.availableSomewhere).length;
-    console.log(`pass ${report.pass} done somewhere=${somewhere}`);
+    console.log(
+      `pass ${report.pass} done somewhere=${somewhere} ms=${Date.now() - passWallStarted}`,
+    );
   }
 }
 

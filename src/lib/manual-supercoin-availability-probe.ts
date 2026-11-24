@@ -426,18 +426,51 @@ export function primaryListingIdFromProductHtml(blob: string, productId: string)
 }
 
 /**
- * Deduped alt lids for this pass: seed + sellers, excluding the seed buy-box lid.
+ * DB/watch listing_id that belongs to this pid (`LST{pid}…`), else null.
+ */
+export function normalizeWatchListingId(
+  productId: string,
+  raw: string | null | undefined,
+): string | null {
+  const pid = productId.trim().toUpperCase();
+  if (!/^[A-Z0-9]{16}$/.test(pid)) return null;
+  const key = String(raw || '').trim().toUpperCase();
+  if (!key.startsWith(`LST${pid}`)) return null;
+  return key;
+}
+
+/**
+ * Deduped alt lids for this pass: preferred (stored) first, then seed + sellers,
+ * excluding the seed buy-box lid already covered by pid-only.
+ * Preferred lids are never persisted as a sticky primary fetch — this pass only.
+ *
+ * When `preferredOnly` is set, returns at most the validated preferred lids
+ * (still excluding the seed buy-box lid). No seed/seller leakage.
  */
 export function orderAlternateListingIds(input: {
   productId: string;
   seedHtml: string;
   sellerLids?: string[];
+  /** Stored watch listing_id — tried before page/sellers discovery. */
+  preferredListingIds?: string[] | null;
+  /** Only emit validated preferred lids (no seed/seller append). */
+  preferredOnly?: boolean;
 }): string[] {
+  const pid = input.productId.trim().toUpperCase();
   const exclude = primaryListingIdFromProductHtml(input.seedHtml, input.productId);
-  const seedLids = collectProductListingIds(input.seedHtml, input.productId);
+  const preferred: string[] = [];
+  for (const raw of input.preferredListingIds ?? []) {
+    const key = normalizeWatchListingId(pid, raw);
+    if (!key) continue;
+    preferred.push(key);
+  }
+  const seedLids = input.preferredOnly
+    ? []
+    : collectProductListingIds(input.seedHtml, input.productId);
+  const sellerLids = input.preferredOnly ? [] : (input.sellerLids ?? []);
   const ordered: string[] = [];
   const seen = new Set<string>();
-  for (const lid of [...seedLids, ...(input.sellerLids ?? [])]) {
+  for (const lid of [...preferred, ...seedLids, ...sellerLids]) {
     const key = lid.trim().toUpperCase();
     if (!key || seen.has(key)) continue;
     if (exclude && key === exclude) continue;

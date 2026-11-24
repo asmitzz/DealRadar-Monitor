@@ -6,6 +6,7 @@ import {
   isAvailableSomewhere,
   markStaleAvailabilityProbeReport,
   mergeAvailabilityProbeReports,
+  normalizeWatchListingId,
   orderAlternateListingIds,
   primaryListingIdFromProductHtml,
   readAvailabilitySignals,
@@ -325,5 +326,57 @@ test('orderAlternateListingIds skips seed buy-box lid already covered by pid-onl
       sellerLids: [seedLid, otherLid, 'LSTWATHF4D5ZTD4RXBZSELLER'],
     }),
     [otherLid, 'LSTWATHF4D5ZTD4RXBZSELLER'],
+  );
+});
+
+test('normalizeWatchListingId accepts only LST{pid}… lids', () => {
+  const pid = 'WATHGXZJWZNB5MTT';
+  assert.equal(
+    normalizeWatchListingId(pid, 'LSTWATHGXZJWZNB5MTTXLSTXN'),
+    'LSTWATHGXZJWZNB5MTTXLSTXN',
+  );
+  assert.equal(normalizeWatchListingId(pid, 'lstwathgxzjwznb5mttxlstxn'), 'LSTWATHGXZJWZNB5MTTXLSTXN');
+  assert.equal(normalizeWatchListingId(pid, 'LSTWATHF4CJNEAJCEHR9VDAY9'), null);
+  assert.equal(normalizeWatchListingId(pid, ''), null);
+  assert.equal(normalizeWatchListingId(pid, null), null);
+});
+
+test('orderAlternateListingIds preferred first; preferredOnly never leaks seed lids', () => {
+  const pid = 'WATHGXZJWZNB5MTT';
+  const seedLid = 'LSTWATHGXZJWZNB5MTTAAAAAA';
+  const preferred = 'LSTWATHGXZJWZNB5MTTXLSTXN';
+  const otherSeed = 'LSTWATHGXZJWZNB5MTTBBBBBB';
+  const seedHtml = `?pid=${pid}&lid=${seedLid} ${otherSeed}`;
+
+  assert.deepEqual(
+    orderAlternateListingIds({
+      productId: pid,
+      seedHtml,
+      sellerLids: ['LSTWATHGXZJWZNB5MTTSELLER'],
+      preferredListingIds: [preferred, 'LSTOTHERPRODUCTXXXX'],
+    }),
+    [preferred, otherSeed, 'LSTWATHGXZJWZNB5MTTSELLER'],
+  );
+
+  assert.deepEqual(
+    orderAlternateListingIds({
+      productId: pid,
+      seedHtml,
+      sellerLids: ['LSTWATHGXZJWZNB5MTTSELLER'],
+      preferredListingIds: [preferred],
+      preferredOnly: true,
+    }),
+    [preferred],
+  );
+
+  // preferred == seed buy-box → excluded even in preferredOnly
+  assert.deepEqual(
+    orderAlternateListingIds({
+      productId: pid,
+      seedHtml,
+      preferredListingIds: [seedLid],
+      preferredOnly: true,
+    }),
+    [],
   );
 });
