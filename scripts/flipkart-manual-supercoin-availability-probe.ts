@@ -18,7 +18,6 @@ import {
 } from '../src/lib/manual-supercoin-availability-probe';
 import {
   flipkartCanonicalProductUrl,
-  matchSuperCoinBanner,
   readProductHtmlOffer,
   readProductPageSeller,
 } from '../src/lib/flipkart-supercoins';
@@ -135,21 +134,11 @@ async function probePageFetch(url: string, cookie: string): Promise<string> {
   const payload = await response.json() as unknown;
   if (!payload || typeof payload !== 'object') throw new Error('empty page/fetch');
   const raw = JSON.stringify(payload);
-  // Require buy-box CTAs — SuperCoins text alone is not enough (HTML fallback otherwise).
+  // Require buy-box CTAs — empty/shell page/fetch is treated as probe failure this pass.
   if (!raw.includes('productActionButtonType')) {
     throw new Error('page/fetch missing buy-box signals');
   }
   return raw;
-}
-
-async function probeHtml(url: string, cookie: string): Promise<string> {
-  const response = await fetch(url, {
-    headers: { Accept: 'text/html', 'User-Agent': USER_AGENT, Cookie: cookie },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(25_000),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.text();
 }
 
 type ProbeWatch = ManualSupercoinWatch & {
@@ -200,31 +189,17 @@ function createSemaphore(permits: number) {
 }
 
 /**
- * Prefer Flipkart page/fetch (~2–3× faster); fall back to full PDP HTML.
- * page/fetch sometimes returns a full buy-box but omits SuperCoins cashback widgets
- * (~70KB thinner). That false "no banner" was clearing stock and restock-spamming.
- * When cashback text is missing, confirm with HTML before treating as OOS.
+ * Flipkart page/fetch only — no full-PDP HTML fallback.
+ * Missing SuperCoin text on page/fetch used to force HTML confirm; for OOS / no-loot
+ * SKUs that doubled latency every pass with the same banner=false result. Next pass retries.
  */
 async function probeOne(
   url: string,
   cookie: string,
 ): Promise<{ html: string; ms: number; source: 'page_fetch' | 'html' }> {
   const started = Date.now();
-  try {
-    let html = await probePageFetch(url, cookie);
-    if (!matchSuperCoinBanner(html)) {
-      try {
-        html = await probeHtml(url, cookie);
-        return { html, ms: Date.now() - started, source: 'html' };
-      } catch {
-        return { html, ms: Date.now() - started, source: 'page_fetch' };
-      }
-    }
-    return { html, ms: Date.now() - started, source: 'page_fetch' };
-  } catch {
-    const html = await probeHtml(url, cookie);
-    return { html, ms: Date.now() - started, source: 'html' };
-  }
+  const html = await probePageFetch(url, cookie);
+  return { html, ms: Date.now() - started, source: 'page_fetch' };
 }
 
 async function fetchSellersListingIds(productId: string, cookie: string): Promise<string[]> {
