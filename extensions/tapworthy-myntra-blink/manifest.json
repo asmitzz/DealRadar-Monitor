@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Tapworthy Blinkdeal",
-  "version": "0.1.24",
-  "description": "Buy now on Myntra gold — Blinkdeal coupon when live, else listing coupon, ExtraPe to PhonePe.",
+  "version": "0.1.45",
+  "description": "Tell us how many grams of 24K gold you want on Myntra. We find the cheapest deal and check you out.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -32,7 +32,7 @@
   "content_scripts": [
     {
       "matches": ["https://www.myntra.com/*"],
-      "js": ["content/panel.js", "content/checkout.js"],
+      "js": ["lib/flags.js", "content/panel.js", "content/checkout.js"],
       "css": ["content/checkout.css"],
       "run_at": "document_idle"
     }

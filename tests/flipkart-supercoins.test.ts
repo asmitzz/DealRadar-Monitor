@@ -48,6 +48,8 @@ test('reads the SuperCoins banner and price from logged-in product HTML', () => 
     coinAmount: 2567,
     bannerText: '2567 SuperCoins cashback on this product',
     price: 2592,
+    mrp: null,
+    nepPrice: null,
     imageUrl: 'https://rukminim1.flixcart.com/image/300/300/watch.jpeg',
     seller: null,
   });

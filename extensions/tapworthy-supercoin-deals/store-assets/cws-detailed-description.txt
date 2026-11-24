@@ -1,0 +1,47 @@
+Tapworthy SuperCoin Deals helps you catch 100% SuperCoin deals on Flipkart. Turn the panel on, then pick one mode: Auto-checkout (wishlist) or Buy on Alert (channel alerts). Optional on-device card fill opens Flipkart payment faster — you always enter the bank OTP yourself.
+
+How it works
+1. Add SuperCoin deals to your Flipkart wishlist (for Auto-checkout)
+2. Open Flipkart in Chrome and turn the Tapworthy panel on (top-right)
+3. Pick one mode:
+   • Auto-checkout — wishlist deal goes live → opens payment on this Flipkart login
+   • Buy on Alert — channel stock alert → opens payment for deals you tick (all selected by default on first install)
+4. (Optional) Save card details on this device so either mode can fill Flipkart’s payment form
+5. Review the order on Flipkart and enter OTP / complete payment yourself
+
+What this extension does
+• Auto-checkout: watches SuperCoin deals on your Flipkart wishlist and opens Flipkart checkout toward payment when one is ready
+• Buy on Alert: receives channel alert events over a live HTTPS stream (with a short poll backup) for the deals you selected and opens the same checkout path when a matching alert arrives
+• Live offer check: before payment, confirms high SuperCoin cashback (over 50%) on this Flipkart login — if missing, checkout stays off and the panel explains why
+• Floating panel: status + Buy on Alert picks on Flipkart pages
+• Delivery address: choose which saved Flipkart address to use before checkout
+• Optional on-device card save (number, expiry, CVV) to fill Flipkart’s payment form for Auto-checkout or Buy on Alert
+• Blink / false alert: cancels Buy on Alert checkout if the alert is retracted
+• Stale alerts: ignores Buy on Alert backlog after reload or toggle — only fresh alerts start checkout
+• Stops at OTP — bank confirmation stays with you
+
+What this extension does not do
+• Enter OTP, UPI PIN, or passwords
+• Finish payment without your bank confirmation
+• Change Flipkart prices by itself
+• Open payment when this Flipkart login has no high SuperCoin cashback (even if stock looks ready elsewhere)
+• Ask for your Flipkart password
+• Upload your payment card details to Tapworthy servers
+• Sell your personal data
+
+Affiliate disclosure
+When checkout starts, the extension may open Flipkart through an affiliate partner link (for example ExtraPe or Earnly). If you purchase, the publisher may earn a commission. Affiliate links do not themselves change the listed product price; final pricing and offers are determined by Flipkart for your account. You remain responsible for reviewing and confirming your purchase.
+
+Privacy
+For Auto-checkout, wishlist product IDs are sent over HTTPS to https://api.tapworthy.in so the extension can match ready deals. For Buy on Alert, the extension uses a live event stream at https://api.tapworthy.in/auto-buy/stream (with https://api.tapworthy.in/auto-buy as backup) for buy/cancel events for deals you selected. Before checkout, the extension reads the Flipkart product page in your signed-in Chrome session to confirm the high SuperCoin offer is present on this login. Panel preferences stay in Chrome storage on your device. Optional card details stay only in this browser on your device and are never uploaded to Tapworthy. Full details: https://api.tapworthy.in/privacy
+
+Support: tapworthyindia@gmail.com
+
+What’s new (version notes for 0.4.99)
+• Live SuperCoin offer check (over 50%) on this Flipkart login before Auto-checkout or Buy on Alert payment
+• Clear panel message when this account has no SuperCoin deal (switch login or wait)
+• Buy on Alert: skips stale backlog after reload / toggle — only fresh alerts open checkout
+• Buy on Alert: live HTTPS event stream + short poll backup; independent of Telegram post success
+• Same checkout path for both modes; picks default all deals; Clear = none
+• Optional on-device card fill; you always enter OTP yourself
+• Privacy: https://api.tapworthy.in/privacy

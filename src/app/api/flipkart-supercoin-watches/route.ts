@@ -21,7 +21,7 @@ export async function GET() {
     const snapshot = await readFlipkartSupercoinWatchSnapshot();
     if (!snapshot) return NextResponse.json({
       status: 'not_started', query: 'watches', thresholdPercentage: 50, items: [],
-      message: 'Run npm run scan:flipkart-supercoins:scrapling to collect verified watch offers.',
+      message: 'Run .venv/bin/python scripts/flipkart-supercoin-watches.py to collect verified watch offers.',
     }, { headers: { 'Cache-Control': 'no-store' } });
     return NextResponse.json(snapshot, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {

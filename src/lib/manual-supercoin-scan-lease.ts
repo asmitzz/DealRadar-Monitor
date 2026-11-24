@@ -27,19 +27,10 @@ export function isManualSupercoinScanLeaseLost(error: unknown): error is ManualS
 }
 
 /**
- * Appended to watch UPDATEs. Null token (classic scan) matches every row.
- * A queue scan writes only while this claim still owns an unexpired lease.
+ * Appended to watch UPDATEs. Scan-queue lease table is dropped (migration 027);
+ * live probe / classic paths bind a null token and always pass.
+ * Params are still referenced so callers can keep binding token + workerId.
  */
 export function manualSupercoinScanLeaseGuardSql(tokenParam: string, workerParam: string) {
-  return `(
-    ${tokenParam}::uuid IS NULL
-    OR EXISTS (
-      SELECT 1 FROM manual_supercoin_scan_jobs j
-      WHERE j.product_id = flipkart_manual_supercoin_watches.product_id
-        AND j.status = 'leased'
-        AND j.claim_token = ${tokenParam}::uuid
-        AND j.lease_expires_at > now()
-        AND (${workerParam}::text IS NULL OR j.leased_by = ${workerParam})
-    )
-  )`;
+  return `(${tokenParam}::uuid IS NULL AND (${workerParam}::text IS NULL OR true))`;
 }

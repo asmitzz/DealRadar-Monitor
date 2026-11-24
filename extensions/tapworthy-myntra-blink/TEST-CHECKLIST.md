@@ -2,7 +2,7 @@
 
 Use this file on every test of `extensions/tapworthy-myntra-blink`. Do not mark a change tested until the boxes for the behavior you touched are checked, plus the safety boxes at the bottom.
 
-Extension version in `manifest.json` must match the reloaded extension. Current feature version: **0.1.24**.
+Extension version in `manifest.json` must match the reloaded extension. Current feature version: **0.1.36**.
 
 ## Buy now (canonical)
 

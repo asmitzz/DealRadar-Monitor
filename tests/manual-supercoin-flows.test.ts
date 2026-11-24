@@ -28,10 +28,10 @@ test('Pincode Check / Deep / Minutes paste keeps listing id', () => {
   assert.equal(normalizePincodeStockProductUrl('https://example.com/not-flipkart'), null);
 });
 
-test('Manual SuperCoins card Open/Post fallback URL reattaches stored listing id', () => {
+test('Manual SuperCoins card Open/Post fallback URL is pid-only', () => {
   assert.equal(
     manualSupercoinWatchPageUrl(SONATA),
-    `https://www.flipkart.com/sonata-verve/p/itm8eb8f533ce0b6?pid=${SONATA.productId}&lid=${SONATA.listingId}`,
+    `https://www.flipkart.com/product/p/itmwathgwhzwxthndhp?pid=${SONATA.productId}`,
   );
 });
 
@@ -49,7 +49,7 @@ test('Product scan skips scan_notify=false and Brillare digest watches', () => {
   assert.equal(shouldRunManualSupercoinProductScan({ scanNotify: false, title: 'Brillare oil' }), false);
 });
 
-test('Buy link prefers Earnly then ExtraPe then lid-bearing Flipkart URL', () => {
+test('Buy link prefers Earnly then ExtraPe then pid-only Flipkart URL', () => {
   assert.equal(
     buyUrlForManualSupercoinWatch({
       ...SONATA,
@@ -78,7 +78,7 @@ test('Buy link prefers Earnly then ExtraPe then lid-bearing Flipkart URL', () =>
       earnlyAffiliateUrl: null,
       earnlyAffiliateStatus: 'pending',
     }, 'earnly'),
-    `https://www.flipkart.com/sonata-verve/p/itm8eb8f533ce0b6?pid=${SONATA.productId}&lid=${SONATA.listingId}`,
+    `https://www.flipkart.com/product/p/itmwathgwhzwxthndhp?pid=${SONATA.productId}`,
   );
 });
 
@@ -109,14 +109,13 @@ test('eligibility matches Manual SuperCoins card rules', () => {
   }), false);
 });
 
-test('View locations / scan share the same page URL builder as Post to Telegram', () => {
+test('MSC watch page URL is always pid-only (ignores stored / pasted lid)', () => {
   const fromWatch = manualSupercoinWatchPageUrl(SONATA);
-  const fromPaste = resolveFlipkartWatchPageUrl({
-    url: `${SONATA.productUrl}&lid=${SONATA.listingId}`,
-    productId: SONATA.productId,
-    listingId: SONATA.listingId,
-  });
-  assert.equal(fromWatch, fromPaste);
+  assert.equal(
+    fromWatch,
+    `https://www.flipkart.com/product/p/itmwathgwhzwxthndhp?pid=${SONATA.productId}`,
+  );
+  assert.equal(fromWatch?.includes('lid='), false);
 });
 
 test('stock early-exit flag drives View locations full refresh, not pin count', () => {

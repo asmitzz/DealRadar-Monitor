@@ -366,47 +366,36 @@ export async function checkManualSupercoinUrl(input: {
   url: string;
   cookie: string;
 }): Promise<ManualSupercoinCheck> {
-  const requestedListingId = lidFromProductUrl(input.url) ?? lidFromProductUrl(input.fallbackUrl);
   const resolved = await resolveShortOrProductUrl(input.url, input.fallbackUrl);
-  let fetchUrl = resolveFlipkartWatchPageUrl({
-    productUrl: resolved.productUrl,
-    url: input.url,
-    listingId: requestedListingId,
-  }) ?? withFlipkartListingId(resolved.productUrl, requestedListingId);
+  // Resolve pid first (paste may include a sticky affiliate lid — ignore it for fetch/store).
+  let productId = pidFromProductUrl(resolved.productUrl)
+    ?? pidFromProductUrl(input.url)
+    ?? pidFromProductUrl(input.fallbackUrl);
+  let fetchUrl = productId
+    ? flipkartCanonicalProductUrl(productId)
+    : (normalizeFlipkartProductUrl(resolved.productUrl) ?? resolved.productUrl);
   let { html, finalUrl } = await fetchProductHtml(fetchUrl, input.cookie);
   let offer = readProductHtmlOffer(html);
   let normalized = normalizeFlipkartProductUrl(finalUrl) ?? resolved.productUrl;
-  let productId = pidFromProductUrl(normalized)
+  productId = pidFromProductUrl(normalized)
     ?? pidFromProductUrl(resolved.productUrl)
-    ?? pidFromProductHtml(html);
+    ?? pidFromProductHtml(html)
+    ?? productId;
   if (!productId) throw new Error(`Missing pid for ${input.url}`);
-  let listingId = lidFromProductUrl(normalized)
-    ?? lidFromProductUrl(resolved.productUrl)
-    ?? requestedListingId;
   let title = pickFlipkartProductTitle(html, input.label);
 
-  // Stub shells (/a/p/i, /x/p/x) often have no real <title>; retry canonical PDP.
+  // Stub shells (/a/p/i, /x/p/x) often have no real <title>; retry canonical PDP (pid-only).
   if (isStubFlipkartProductUrl(normalized) || isStubFlipkartProductTitle(title)) {
-    fetchUrl = flipkartCanonicalProductUrl(productId, listingId);
+    fetchUrl = flipkartCanonicalProductUrl(productId);
     ({ html, finalUrl } = await fetchProductHtml(fetchUrl, input.cookie));
     offer = readProductHtmlOffer(html);
     normalized = normalizeFlipkartProductUrl(finalUrl) ?? fetchUrl;
     productId = pidFromProductUrl(normalized) ?? productId;
-    listingId = lidFromProductUrl(normalized) ?? listingId ?? requestedListingId;
     title = pickFlipkartProductTitle(html, title ?? input.label) ?? title;
   }
 
-  // Always persist the listing that produced the banner — never write a pid-only URL back.
-  let productUrl = resolveFlipkartWatchPageUrl({
-    productUrl: pidFromProductUrl(normalized) ? normalized : withFlipkartProductPid(normalized, productId),
-    productId,
-    listingId: requestedListingId ?? listingId,
-  }) ?? withFlipkartListingId(
-    pidFromProductUrl(normalized) ? normalized : withFlipkartProductPid(normalized, productId),
-    requestedListingId ?? listingId,
-    { force: true },
-  );
-  listingId = lidFromProductUrl(productUrl) ?? requestedListingId ?? listingId;
+  // Always store pid-only — Flipkart picks the live buy-box; sticky lids hide banner sellers.
+  const productUrl = flipkartCanonicalProductUrl(productId);
   const price = offer.price;
   const percentage = deriveSuperCoinPercentage(offer.coinAmount, price);
   const hasBanner = Boolean(offer.bannerText);
@@ -418,11 +407,9 @@ export async function checkManualSupercoinUrl(input: {
   return {
     label: !isStubFlipkartProductTitle(input.label) ? input.label : resolvedTitle,
     sourceShortUrl: input.sourceShortUrl ?? null,
-    productUrl: isStubFlipkartProductUrl(productUrl)
-      ? flipkartCanonicalProductUrl(productId, listingId)
-      : productUrl,
+    productUrl,
     productId,
-    listingId: listingId ?? lidFromProductUrl(resolved.productUrl),
+    listingId: null,
     title: resolvedTitle,
     brand: brandMatch?.[1] ?? null,
     imageUrl: offer.imageUrl,
@@ -438,7 +425,7 @@ export async function checkManualSupercoinUrl(input: {
       percentage,
     }),
     session: offer.session,
-    // Lock to the buy-box / "Fulfilled by" seller when the yellow banner is on the page.
+    // Snapshot buy-box seller when banner is on (display only — not a fetch lock).
     seller: hasBanner ? (offer.seller ?? null) : null,
   };
 }
@@ -729,11 +716,18 @@ export function manualSupercoinWatchPageUrl(
   watch: Pick<ManualSupercoinWatch, 'productUrl' | 'sourceShortUrl'>
     & Partial<Pick<ManualSupercoinWatch, 'listingId' | 'productId'>>,
 ) {
+  // Pid-only — never re-attach stored lid (wrong seller / no banner).
+  const productId = watch.productId?.trim().toUpperCase()
+    || pidFromProductUrl(watch.productUrl)
+    || pidFromProductUrl(watch.sourceShortUrl);
+  if (productId && /^[A-Z0-9]{16}$/.test(productId)) {
+    return flipkartCanonicalProductUrl(productId);
+  }
   return resolveFlipkartWatchPageUrl({
     productUrl: watch.productUrl,
     sourceShortUrl: watch.sourceShortUrl,
     productId: watch.productId ?? null,
-    listingId: watch.listingId ?? null,
+    listingId: null,
   });
 }
 
@@ -822,7 +816,7 @@ export async function upsertManualSupercoinWatch(check: ManualSupercoinCheck, ac
         THEN COALESCE(NULLIF(flipkart_manual_supercoin_watches.product_url, ''), EXCLUDED.product_url)
         ELSE EXCLUDED.product_url
       END,
-      listing_id = COALESCE(EXCLUDED.listing_id, flipkart_manual_supercoin_watches.listing_id),
+      listing_id = EXCLUDED.listing_id,
       title = CASE
         WHEN EXCLUDED.title IS NULL THEN flipkart_manual_supercoin_watches.title
         WHEN EXCLUDED.title ~* '^(?:[AXI]|Item)[[:space:]]+Store[[:space:]]+Online'

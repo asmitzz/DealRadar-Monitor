@@ -93,7 +93,8 @@ export async function POST(request: Request) {
   const directory = path.join(process.cwd(), '.dealradar');
   mkdirSync(directory, { recursive: true });
   const log = openSync(path.join(directory, 'flipkart-supercoin-scan.log'), 'a');
-  const child = spawn('npm', ['run', 'scan:flipkart-supercoins:http', '--', '--targets', 'data/flipkart-watch-targets.json'], {
+  const tsx = path.join(process.cwd(), 'node_modules', '.bin', 'tsx');
+  const child = spawn(tsx, ['--env-file=.env', 'scripts/flipkart-supercoin-refresh.ts', '--targets', 'data/flipkart-watch-targets.json'], {
     cwd: process.cwd(),
     detached: true,
     stdio: ['ignore', log, log],

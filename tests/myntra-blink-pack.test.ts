@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chooseDeliverableCoin, couponApplied, deliveryDecision, pickPack, rankCandidates, summarizeCatalogue } from '../extensions/tapworthy-myntra-blink/lib/gold.js';
+import {
+  chooseDeliverableCoin,
+  couponApplied,
+  deliveryDecision,
+  extractMyxPayload,
+  packUsesUnknownSku,
+  pickPack,
+  rankCandidates,
+  rankCheapestDeals,
+  summarizeCatalogue,
+} from '../extensions/tapworthy-myntra-blink/lib/gold.js';
 
 function coin(
   weight: number,
@@ -70,6 +80,107 @@ test('an empty delivery reply is not treated as undeliverable', () => {
   ], []);
   assert.equal(refused.inconclusive, false);
   assert.deepEqual([...refused.allowed], ['2']);
+});
+
+test('unknown SKUs stay eligible when another coin is deliverable', () => {
+  const decision = deliveryDecision([
+    { skuId: 'bhima', serviceable: true, serviceabilityEntries: [{ shippingMethod: 'NORMAL' }] },
+    { skuId: 'gadgil', serviceable: false, serviceabilityEntries: [] },
+  ], []);
+  assert.equal(decision.allowed.has('bhima'), true);
+  assert.equal(decision.allowed.has('gadgil'), true);
+  assert.equal(decision.unknown.has('gadgil'), true);
+  assert.equal(decision.inconclusive, true);
+  assert.deepEqual(decision.refused, []);
+});
+
+test('requested SKUs missing from the reply stay unknown', () => {
+  const decision = deliveryDecision(
+    [{ skuId: 'bhima', serviceable: true, serviceabilityEntries: [{ shippingMethod: 'NORMAL' }] }],
+    [],
+    ['bhima', 'gadgil'],
+  );
+  assert.equal(decision.allowed.has('bhima'), true);
+  assert.equal(decision.allowed.has('gadgil'), true);
+  assert.equal(decision.unknown.has('gadgil'), true);
+  assert.deepEqual(decision.refused, []);
+});
+
+test('empty placeholder serviceability entries are unknown, not refused', () => {
+  const decision = deliveryDecision([
+    { skuId: 'bhima', serviceable: true, serviceabilityEntries: [{ shippingMethod: 'NORMAL' }] },
+    { skuId: 'gadgil', serviceable: false, serviceabilityEntries: [{}] },
+  ], []);
+  assert.equal(decision.allowed.has('gadgil'), true);
+  assert.equal(decision.unknown.has('gadgil'), true);
+  assert.deepEqual(decision.refused, []);
+});
+
+test('bag copy is uncertain only when the chosen pack uses an unknown SKU', () => {
+  const decision = deliveryDecision([
+    { skuId: 'bhima', serviceable: true, serviceabilityEntries: [{ shippingMethod: 'NORMAL' }] },
+    { skuId: 'gadgil', serviceable: false, serviceabilityEntries: [] },
+  ], []);
+  const barPack = { lines: [{ skuId: 'bhima', weightGrams: 5, quantity: 1 }] };
+  const gramPack = { lines: [{ skuId: 'gadgil', weightGrams: 1, quantity: 5 }] };
+  assert.equal(packUsesUnknownSku(barPack, decision.unknown), false);
+  assert.equal(packUsesUnknownSku(gramPack, decision.unknown), true);
+});
+
+test('cheaper 1g packs beat a single 4g or 5g bar', () => {
+  const four = pickPack([
+    coin(4, 53185, 'BLINKDEAL60', 40),
+    coin(2, 26668, 'BLINKDEAL60', 20),
+    coin(1, 13293, 'BLINKDEAL60', 10),
+  ], 4);
+  assert.equal(four?.lines[0].weightGrams, 1);
+  assert.equal(four?.lines[0].quantity, 4);
+  assert.equal(four?.total, 53172);
+
+  const five = pickPack([
+    coin(5, 66474, 'BLINKDEAL60', 50),
+    coin(1, 13293, 'BLINKDEAL60', 10),
+  ], 5);
+  assert.equal(five?.lines[0].weightGrams, 1);
+  assert.equal(five?.lines[0].quantity, 5);
+  assert.equal(five?.total, 66465);
+});
+
+test('chooseDeliverable keeps a cheaper unknown 1g over a deliverable bar', () => {
+  const bar = { ...coin(5, 66474, 'BLINKDEAL60', 50), skuId: 74070448 };
+  const gram = { ...coin(1, 13293, 'BLINKDEAL60', 10), skuId: 103823981 };
+  const decision = deliveryDecision([
+    { skuId: '74070448', serviceable: true, serviceabilityEntries: [{ shippingMethod: 'NORMAL' }] },
+    { skuId: '103823981', serviceable: false, serviceabilityEntries: [] },
+  ], []);
+  const choice = chooseDeliverableCoin([bar, gram], 5, decision.allowed, { requireBlink: true });
+  assert.equal(choice.pack?.lines[0].productId, 10);
+  assert.equal(choice.pack?.lines[0].quantity, 5);
+});
+
+test('cheapest 1g outside the ranked five still wins via the full pool', () => {
+  const products = [
+    { ...coin(0.5, 40, 'BLINKDEAL60', 1), skuId: 1, inventory: 1 },
+    { ...coin(2, 160, 'BLINKDEAL60', 2), skuId: 2 },
+    { ...coin(3, 240, 'BLINKDEAL60', 3), skuId: 3 },
+    { ...coin(4, 320, 'BLINKDEAL60', 4), skuId: 4 },
+    { ...coin(5, 400, 'BLINKDEAL60', 5), skuId: 5, inventory: 0 },
+    { ...coin(1, 100, 'BLINKDEAL60', 6), skuId: 6 },
+  ];
+  const ranked = rankCandidates(products, 5, 5);
+  assert.equal(ranked.some((product) => product.productId === 6), false);
+  assert.notEqual(pickPack(ranked, 5)?.lines[0].productId, 6);
+  const choice = chooseDeliverableCoin(products, 5, products.map((product) => String(product.skuId)));
+  assert.equal(choice.pack?.lines[0].productId, 6);
+  assert.equal(choice.pack?.lines[0].quantity, 5);
+});
+
+test('listings without a skuId are reported in skipped', () => {
+  const bare = coin(1, 100, 'BLINKDEAL60', 9);
+  const ready = { ...coin(5, 500, 'BLINKDEAL60', 5), skuId: 5 };
+  const choice = chooseDeliverableCoin([bare, ready], 5, ['5']);
+  assert.equal(choice.skipped.some((product) => product.productId === 9), true);
+  assert.equal(choice.pack?.lines[0].productId, 5);
 });
 
 test('an undeliverable 5g coin falls forward by pack price', () => {
@@ -166,4 +277,86 @@ test('coupon apply accepts only a live Blink code', () => {
   assert.equal(couponApplied({
     coupons: [{ code: 'BLINKDEAL8', status: 'ERROR' }],
   }, 'BLINKDEAL8'), false);
+});
+
+test('extractMyxPayload reads SSR gold listing products', () => {
+  const html = `<html><script>window.__myx = ${JSON.stringify({
+    searchData: {
+      results: {
+        products: [{
+          productId: 23250684,
+          productName: 'BHIMA 24K 5g gold coin',
+          price: 70000,
+          couponData: { couponDescription: { couponCode: 'BLINKDEAL60', bestPrice: 65000 } },
+          inventoryInfo: [{ available: true, inventory: 2 }],
+        }],
+      },
+    },
+  })};</script></html>`;
+  const payload = extractMyxPayload(html) as {
+    searchData: { results: { products: Array<{ productId: number }> } };
+  };
+  assert.equal(payload.searchData.results.products[0].productId, 23250684);
+  const summary = summarizeCatalogue([payload]);
+  assert.equal(summary.blinkActive, true);
+  assert.equal(summary.blink[0].productId, 23250684);
+});
+
+test('same-price 2g prefers inventory that can fill 2g×2', () => {
+  const pack = pickPack([
+    { ...coin(2, 26668, 'BLINKDEAL60', 1001, 1), skuId: 1001 },
+    { ...coin(2, 26668, 'BLINKDEAL60', 1002, 3), skuId: 1002 },
+    { ...coin(4, 54000, 'BLINKDEAL60', 1003, 5), skuId: 1003 },
+  ], 4);
+  assert.equal(pack?.lines.length, 1);
+  assert.equal(pack?.lines[0].weightGrams, 2);
+  assert.equal(pack?.lines[0].quantity, 2);
+  assert.equal(pack?.lines[0].productId, 1002);
+  assert.equal(pack?.total, 53336);
+});
+
+test('rankCheapestDeals sorts by ₹/g and prefers one product per weight', () => {
+  const deals = rankCheapestDeals([
+    { ...coin(5, 70000, 'BLINKDEAL60', 1), skuId: 1 },
+    { ...coin(1, 13200, 'BLINKDEAL60', 2), skuId: 2 },
+    { ...coin(2, 27000, 'BLINKDEAL60', 3), skuId: 3 },
+    { ...coin(1, 13100, 'BLINKDEAL60', 4), skuId: 4 },
+    { ...coin(0.5, 6600, 'BLINKDEAL60', 5), skuId: 5 },
+    { ...coin(4, 54000, 'BLINKDEAL60', 6), skuId: 6 },
+    { ...coin(1, 14000, 'BLINKDEAL60', 7), skuId: 7 },
+  ], 5);
+  assert.equal(deals.length, 5);
+  // Unique weights by ₹/g: 1g@13100, 0.5g, 2g, 4g, 5g (extra 1g SKUs skipped)
+  assert.deepEqual(deals.map((row) => row.productId), [4, 5, 3, 6, 1]);
+});
+
+test('rankCheapestDeals keeps only the cheapest of many same-weight Kalyan 10g', () => {
+  const deals = rankCheapestDeals([
+    { ...coin(10, 131721, 'X', 101, 5), skuId: 101, brand: 'Kalyan', name: 'Om 10g' },
+    { ...coin(10, 131721, 'X', 102, 5), skuId: 102, brand: 'Kalyan', name: 'Ram 10g' },
+    { ...coin(10, 131721, 'X', 103, 5), skuId: 103, brand: 'Kalyan', name: 'Lakshmi 10g' },
+    { ...coin(20, 262911, 'X', 104, 5), skuId: 104, brand: 'Kalyan', name: 'Bar 20g' },
+    { ...coin(1, 13200, 'X', 105, 5), skuId: 105, brand: 'BHIMA', name: '1g' },
+  ], 5);
+  assert.equal(deals.filter((row) => row.weightGrams === 10).length, 1);
+  assert.equal(deals.find((row) => row.weightGrams === 10)?.productId, 101);
+  // 20g never appears in Top 5 (not deliverable on Blinkdeal) — next weights fill instead.
+  assert.equal(deals.some((row) => row.weightGrams === 20), false);
+  assert.ok(deals.some((row) => row.productId === 105));
+});
+
+test('rankCheapestDeals skips 20g so the next weight fills Top 5', () => {
+  const deals = rankCheapestDeals([
+    { ...coin(20, 250000, 'X', 1), skuId: 1 }, // would win ₹/g but excluded
+    { ...coin(10, 131000, 'X', 2), skuId: 2 },
+    { ...coin(5, 66000, 'X', 3), skuId: 3 },
+    { ...coin(2, 27000, 'X', 4), skuId: 4 },
+    { ...coin(1, 13600, 'X', 5), skuId: 5 },
+    { ...coin(0.5, 6900, 'X', 6), skuId: 6 },
+    { ...coin(4, 54000, 'X', 7), skuId: 7 },
+  ], 5);
+  assert.equal(deals.length, 5);
+  assert.equal(deals.some((row) => row.weightGrams === 20), false);
+  // ₹/g after dropping 20g: 10 → 5 → 2 → 4 → 1 (0.5 is 6th)
+  assert.deepEqual(deals.map((row) => row.productId), [2, 3, 4, 7, 5]);
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # When Flipkart cookie fails on the VM: run this on your Mac.
-# Exports cookies from the local Chrome profile → updates VM .env → restarts scan loop.
+# Exports cookies from the local Chrome profile → updates VM .env → restarts probe shards.
 #
 #   ./scripts/sync-flipkart-cookie-to-vm.sh
 #   VM_HOST=ubuntu@1.2.3.4 SSH_KEY=~/.ssh/id_ed25519 ./scripts/sync-flipkart-cookie-to-vm.sh
@@ -53,16 +53,12 @@ Path("/tmp/flipkart_cookie_raw.txt").unlink(missing_ok=True)
 print("remote_cookie_updated", len(cookie))
 PY
 
-echo "→ Restarting Manual SuperCoins scan loop..."
+echo "→ Stopping leftover MSC scan (if any); restarting probe shards..."
 cd "$REMOTE_DIR"
 ps aux | grep -E '[m]anual-supercoin-scan-loop|[f]lipkart-manual-supercoin-scan' | awk '{print $2}' | xargs -r kill || true
-sleep 1
-nohup ./node_modules/.bin/tsx --env-file=.env scripts/manual-supercoin-scan-loop.ts > /tmp/manual-scan-loop.log 2>&1 &
-echo $! > /tmp/manual-scan-loop.pid
-sleep 2
-ps -p "$(cat /tmp/manual-scan-loop.pid)" -o pid,cmd=
-echo "--- log ---"
-tail -n 8 /tmp/manual-scan-loop.log
+pm2 delete dealradar-scan 2>/dev/null || true
+pm2 restart dealradar-probe-1 dealradar-probe-2 --update-env
+pm2 list | grep -E 'dealradar-probe|dealradar-scan' || true
 REMOTE
 
-echo "✓ Cookie synced + scan loop restarted on ${VM_HOST}"
+echo "✓ Cookie synced + probe shards restarted on ${VM_HOST}"

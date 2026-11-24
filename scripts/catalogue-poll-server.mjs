@@ -5,14 +5,18 @@
 import http from 'node:http';
 import pg from 'pg';
 
-const { Pool } = pg;
+const { Pool, Client } = pg;
 const port = Number(process.env.CATALOGUE_POLL_PORT || 8092);
 const token = String(process.env.EXTENSION_API_TOKEN || '').trim();
+const AUTO_BUY_NOTIFY_CHANNEL = 'extension_auto_buy';
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   max: 4,
   idleTimeoutMillis: 30_000,
 });
+
+/** @type {Set<import('node:http').ServerResponse>} */
+const autoBuySseClients = new Set();
 
 const LID = /[?&]lid=([^&#]+)/i;
 
@@ -73,6 +77,7 @@ async function loadMatches(productIds) {
               supercoin_percentage::float AS "supercoinPercentage",
               COALESCE(has_banner, false) AS "hasBanner",
               stock_checked_at AS "stockCheckedAt",
+              COALESCE(scan_notify, true) AS "scanNotify",
               affiliate_url AS "affiliateUrl",
               affiliate_status AS "affiliateStatus",
               earnly_affiliate_url AS "earnlyAffiliateUrl",
@@ -103,6 +108,7 @@ async function loadMatches(productIds) {
       inStock: row.inStock,
       supercoinPercentage: row.supercoinPercentage == null ? null : Number(row.supercoinPercentage),
       hasBanner: Boolean(row.hasBanner),
+      scanNotify: row.scanNotify !== false,
       stockCheckedAt: row.stockCheckedAt ? new Date(row.stockCheckedAt).toISOString() : null,
       buyUrl: link.buyUrl,
       affiliateProvider: link.affiliateProvider,
@@ -110,16 +116,160 @@ async function loadMatches(productIds) {
   });
 }
 
+function corsHeaders(extra = {}) {
+  return {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Content-Type, x-dealradar-extension-token, x-extension-token',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    ...extra,
+  };
+}
+
 function send(response, status, body) {
   const json = JSON.stringify(body);
   response.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, x-dealradar-extension-token, x-extension-token',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    ...corsHeaders(),
   });
   response.end(json);
+}
+
+/** Keep in sync with src/lib/extension-auto-buy-format.ts `mapAutoBuyEventRow`. */
+function mapAutoBuyRow(row) {
+  return {
+    id: Number(row.id),
+    action: row.action === 'cancel' ? 'cancel' : 'buy',
+    productId: row.productId || '',
+    messageId: row.messageId == null ? null : Number(row.messageId),
+    buyUrl: row.buyUrl || '',
+    label: row.label || '',
+    createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
+  };
+}
+
+function sseEncodeEvent(event) {
+  return `id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;
+}
+
+async function loadAutoBuyEventsAfter(after, limit = 20) {
+  const result = await pool.query(
+    `SELECT id,
+            action,
+            product_id AS "productId",
+            message_id AS "messageId",
+            buy_url AS "buyUrl",
+            label,
+            created_at AS "createdAt"
+     FROM extension_auto_buy_events
+     WHERE id > $1
+     ORDER BY id ASC
+     LIMIT $2`,
+    [after, limit],
+  );
+  return result.rows.map(mapAutoBuyRow);
+}
+
+async function loadAutoBuyEventById(id) {
+  const result = await pool.query(
+    `SELECT id,
+            action,
+            product_id AS "productId",
+            message_id AS "messageId",
+            buy_url AS "buyUrl",
+            label,
+            created_at AS "createdAt"
+     FROM extension_auto_buy_events
+     WHERE id = $1
+     LIMIT 1`,
+    [id],
+  );
+  return result.rows[0] ? mapAutoBuyRow(result.rows[0]) : null;
+}
+
+function sseWrite(response, event) {
+  if (response.writableEnded) return;
+  response.write(sseEncodeEvent(event));
+}
+
+function broadcastAutoBuyEvent(event) {
+  for (const client of [...autoBuySseClients]) {
+    try {
+      sseWrite(client, event);
+    } catch {
+      autoBuySseClients.delete(client);
+      try { client.end(); } catch { /* ignore */ }
+    }
+  }
+}
+
+/** Single LISTEN client — error→end must not schedule two reconnects. */
+let autoBuyListenClient = null;
+let autoBuyListenTimer = null;
+let autoBuyListenGen = 0;
+
+async function startAutoBuyListen() {
+  if (!process.env.DATABASE_URL) return;
+  const gen = ++autoBuyListenGen;
+  if (autoBuyListenTimer) {
+    clearTimeout(autoBuyListenTimer);
+    autoBuyListenTimer = null;
+  }
+  if (autoBuyListenClient) {
+    const prev = autoBuyListenClient;
+    autoBuyListenClient = null;
+    try {
+      prev.removeAllListeners();
+      await prev.end();
+    } catch { /* ignore */ }
+  }
+  const client = new Client({ connectionString: process.env.DATABASE_URL });
+  const scheduleReconnect = () => {
+    if (gen !== autoBuyListenGen) return;
+    if (autoBuyListenTimer) return;
+    autoBuyListenTimer = setTimeout(() => {
+      autoBuyListenTimer = null;
+      startAutoBuyListen().catch(() => undefined);
+    }, 2000);
+  };
+  try {
+    await client.connect();
+    if (gen !== autoBuyListenGen) {
+      try { await client.end(); } catch { /* ignore */ }
+      return;
+    }
+    autoBuyListenClient = client;
+    await client.query(`LISTEN ${AUTO_BUY_NOTIFY_CHANNEL}`);
+    client.on('notification', async (msg) => {
+      if (!msg || msg.channel !== AUTO_BUY_NOTIFY_CHANNEL) return;
+      const id = Number(msg.payload);
+      if (!Number.isFinite(id) || id <= 0) return;
+      try {
+        const event = await loadAutoBuyEventById(id);
+        if (event) broadcastAutoBuyEvent(event);
+      } catch {
+        // ignore single notify failures
+      }
+    });
+    let closed = false;
+    const onClose = () => {
+      if (closed) return;
+      closed = true;
+      if (autoBuyListenClient === client) autoBuyListenClient = null;
+      scheduleReconnect();
+    };
+    client.on('error', () => {
+      try { client.end(); } catch { /* ignore */ }
+      onClose();
+    });
+    client.on('end', onClose);
+    process.stdout.write(`auto-buy LISTEN on ${AUTO_BUY_NOTIFY_CHANNEL}\n`);
+  } catch (error) {
+    process.stderr.write(`auto-buy LISTEN failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    if (autoBuyListenClient === client) autoBuyListenClient = null;
+    try { await client.end(); } catch { /* ignore */ }
+    scheduleReconnect();
+  }
 }
 
 function allowed(request) {
@@ -348,6 +498,64 @@ const server = http.createServer(async (request, response) => {
     }
     return;
   }
+  // Legacy poll — keep for older extension builds.
+  if (request.method === 'GET' && url.pathname === '/auto-buy') {
+    if (!allowed(request)) {
+      send(response, 401, { error: 'Unauthorized' });
+      return;
+    }
+    const afterRaw = Number(url.searchParams.get('after') || '0');
+    const after = Number.isFinite(afterRaw) && afterRaw > 0 ? Math.trunc(afterRaw) : 0;
+    try {
+      const events = await loadAutoBuyEventsAfter(after, 20);
+      send(response, 200, { events });
+    } catch (error) {
+      const code = error && typeof error === 'object' ? error.code : '';
+      if (code === '42P01') {
+        send(response, 200, { events: [] });
+        return;
+      }
+      send(response, 500, { error: 'Could not read auto-buy events' });
+    }
+    return;
+  }
+  // Instant push for current extension (EventSource). Legacy clients keep /auto-buy.
+  if (request.method === 'GET' && url.pathname === '/auto-buy/stream') {
+    if (!allowed(request)) {
+      send(response, 401, { error: 'Unauthorized' });
+      return;
+    }
+    const afterRaw = Number(url.searchParams.get('after') || '0');
+    let after = Number.isFinite(afterRaw) && afterRaw > 0 ? Math.trunc(afterRaw) : 0;
+    response.writeHead(200, corsHeaders({
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    }));
+    response.write(': ok\n\n');
+    autoBuySseClients.add(response);
+    const heartbeat = setInterval(() => {
+      if (response.writableEnded) return;
+      try { response.write(`: ping ${Date.now()}\n\n`); } catch { /* ignore */ }
+    }, 15000);
+    const onClose = () => {
+      clearInterval(heartbeat);
+      autoBuySseClients.delete(response);
+    };
+    request.on('close', onClose);
+    response.on('close', onClose);
+    try {
+      const missed = await loadAutoBuyEventsAfter(after, 50);
+      for (const event of missed) {
+        sseWrite(response, event);
+        after = Math.max(after, event.id);
+      }
+    } catch {
+      // table missing / transient — live NOTIFY still works
+    }
+    return;
+  }
   if (url.pathname !== '/catalogue') {
     send(response, 404, { error: 'Not found' });
     return;
@@ -382,4 +590,5 @@ const server = http.createServer(async (request, response) => {
 
 server.listen(port, '0.0.0.0', () => {
   process.stdout.write(`catalogue poll listening on ${port}\n`);
+  startAutoBuyListen().catch(() => undefined);
 });

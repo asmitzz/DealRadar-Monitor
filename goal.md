@@ -217,7 +217,7 @@ Example:
 
 ```bash
 npm run dev
-npm run worker
+npx tsx --env-file=.env src/worker/index.ts
 ```
 
 The initial monitoring configuration:

@@ -43,18 +43,12 @@ cp .env.example .env
 docker compose up -d
 npm install
 npm run db:migrate
-npm run db:seed       # optional demo records
 npm run dev
 ```
 
 Open http://localhost:3000.
 
-For live X collection (optional):
-
-```bash
-# Install/authenticate Agent Reach Twitter, then:
-npm run worker
-```
+Optional demo seed / `t.co` resolve / X worker remain as scripts under `scripts/` and `src/worker/` — invoke with `npx tsx --env-file=.env …` if needed (no npm aliases).
 
 ## Configuration
 
@@ -95,10 +89,8 @@ SQL migrations live in `db/migrations/` and are tracked in `schema_migrations`.
 | Script | Purpose |
 | --- | --- |
 | `npm run dev` / `build` / `start` | Next.js app |
-| `npm run db:migrate` / `db:seed` / `db:resolve-links` | Schema + optional demo + `t.co` backfill |
-| `npm run worker` | X timeline poller (Agent Reach) |
+| `npm run db:migrate` | Schema migrations |
 | `npm run worker:blinkdeal` / `worker:blinkdeal:cart` / `worker:blinkdeal:status-notify` | Myntra Blinkdeal workers |
-| `npm run scan:flipkart-supercoins:http` | Assured SuperCoins HTTP refresh → `.dealradar/flipkart-target-supercoins.json` |
 | `npm run telegram:poll` | Telegram **View locations** long-poller (production) |
 | `npm run telegram:test` | Send a test Telegram message |
 | `npm run affiliate:manual-supercoins` | Backfill Earnly/ExtraPe links for Manual watches |
@@ -106,11 +98,8 @@ SQL migrations live in `db/migrations/` and are tracked in `schema_migrations`.
 | `npm run flipkart:export-cookie` | Export Flipkart cookie from local Chrome profile |
 | `npm run flipkart:sync-cookie-vm` | Push cookie to VM `.env` (restart probe shards after if buy-box signals look logged-out) |
 | `npm run oci:vm:start` / `stop` / `status` | Soft-start / soft-stop / status the Oracle Compute VM (`scripts/oci-vm-ctl.sh`) |
-| `npm run oci:workers:start` / `stop` / `status` | Legacy Mac ↔ VM cutover helper (poll only on VM start; MSC scan not started) |
 | `npm run scan:flipkart-pincodes` | CLI pincode stock (`scripts/flipkart-pincode-stock.py`) |
 | `npm run scan:gold-catalogue-watch` | Gold catalogue watcher |
-| `npm run scan:multistore-gold` | Independent multi-store 24K gold POC |
-| `npm run backend:flipkart-supercoins` | Python Scrapling API on `:8091` |
 | `npm run lint` / `typecheck` / `test` / `test:python` | Checks |
 
 ---
@@ -177,19 +166,7 @@ Same script: `./scripts/oci-vm-ctl.sh start|stop|status`.
 
 Optional overrides (env or `.env`): `OCI_INSTANCE_ID`, `OCI_REGION` (default `ap-mumbai-1`), `OCI_WAIT_SECONDS` (default `300`). The script defaults to the current Mumbai E3.Flex box (`130.210.34.20`). Soft-stop keeps the boot volume and public IP association; billing for OCPU/memory pauses while STOPPED.
 
-Power the box with `oci:vm:*`, then cut workers over with `oci:workers:*` (below).
-
-### Worker cutover Mac ↔ VM (legacy helper)
-
-`oci:workers:*` is a cutover helper for Telegram poll (and historically MSC scan). **VM start no longer starts `dealradar-scan`.** Prefer keeping dual probe shards + poll on the VM as documented above; use `scripts/vm-health-check.sh` to verify.
-
-| Command | Effect |
-| --- | --- |
-| `npm run oci:workers:start` | **→ VM:** stop Mac helpers, start `dealradar-poll` on VM (does **not** start MSC scan) |
-| `npm run oci:workers:stop` | **→ Mac:** stop VM poll/scan leftovers, start Mac helpers |
-| `npm run oci:workers:status` | Short host status line |
-
-Same script: `./scripts/oci-vm-workers.sh start|stop|status`. Override host/key via `VM_HOST` / `SSH_KEY` (or `.env`).
+Power the box with `oci:vm:*`. Keep dual probe shards + poll + affiliate on the VM as documented above; verify with `scripts/vm-health-check.sh`. Legacy Mac ↔ VM cutover helper remains at `./scripts/oci-vm-workers.sh` (no npm alias).
 
 ### Cookie refresh (Mac → VM)
 
@@ -202,23 +179,28 @@ Exports cookie and updates VM `FLIPKART_COOKIE`. After sync, restart probe shard
 
 ### Key code
 
-- UI: `src/components/manual-supercoins-panel.tsx`, `src/components/availability-probe-panel.tsx`
+- UI: `src/components/availability-probe-panel.tsx`, `src/components/gold-catalogue-panel.tsx`, `src/components/flipkart-pincode-stock-panel.tsx`
 - API: `/api/flipkart-manual-supercoins`, `/api/flipkart-availability-probe`, `/api/flipkart-availability-probe/vm`, `/api/vm-logs`
 - Lib: `src/lib/manual-supercoin-watches.ts`, `manual-supercoin-availability-probe.ts`, `manual-supercoin-notify.ts`, `manual-supercoin-telegram-pins.ts`, `manual-supercoin-affiliate.ts`, `vm-logs.ts`
-- Scripts: `scripts/flipkart-manual-supercoin-availability-probe.ts`, `pm2-probe-shards.example.sh`, `rebalance-probe-workers.ts`, `telegram-bot-poll.ts`, `vm-health-check.sh`
+- Scripts: `scripts/flipkart-manual-supercoin-availability-probe.ts`, `pm2-probe-shards.example.sh`, `rebalance-probe-workers.ts`, `telegram-bot-poll.ts`, `vm-health-check.sh`, `clear-extension-auto-buy-events.ts`
+
+### Buy on Alert event log (`extension_auto_buy_events`)
+
+Probe writes buy/cancel rows; the SuperCoin extension polls `GET /auto-buy?after=`. To keep the table small, delete rows **older than** 24 hours (keep the last day — those are the useful recent events):
+
+```bash
+npx tsx --env-file=.env scripts/clear-extension-auto-buy-events.ts --dry-run
+npx tsx --env-file=.env scripts/clear-extension-auto-buy-events.ts
+npx tsx --env-file=.env scripts/clear-extension-auto-buy-events.ts --hours=48
+```
+
+Uses `.env` `DATABASE_URL` (on Mac, VM Postgres via SSH tunnel `:5433` when that tunnel is up).
 
 ---
 
-## Assured SuperCoins
+## Assured SuperCoins (legacy APIs)
 
-Saved watch targets (e.g. `data/flipkart-watch-targets.json`) are scanned over HTTP with an authenticated Flipkart cookie/session. Results land in `.dealradar/flipkart-target-supercoins.json`. The dashboard reads `/api/flipkart-target-supercoins`. Only deals with cashback **> 50%** are shown as Assured deals.
-
-```bash
-npm run scan:flipkart-supercoins:http -- --targets data/flipkart-watch-targets.json
-# or brand / --all modes — see scripts/flipkart-supercoin-refresh.ts
-```
-
-Related: Scrapling catalogue crawler + Python API (`npm run backend:flipkart-supercoins`, `/api/flipkart-supercoin-watches`, `/api/flipkart-catalog`) persist broader product state in `flipkart_catalog_*` tables.
+HTTP refresh + Scrapling catalogue paths still exist under `scripts/` / `services/` and `/api/flipkart-target-supercoins`, `/api/flipkart-supercoin-watches`, `/api/flipkart-catalog` — no npm aliases. Prefer the availability probe + Manual SuperCoins watches for live production.
 
 ---
 
@@ -228,24 +210,21 @@ Dashboard **Pincode stock** calls `/api/flipkart-pincode-stock` (and `/stop`). C
 
 ```bash
 npm run scan:flipkart-pincodes -- "<flipkart-product-url>" --channel flipkart
-npm run scan:flipkart-minutes-qcm -- "<url>"   # Minutes / QCM places
 ```
 
 Optional proxies: `FLIPKART_HTTP_PROXIES` / `FLIPKART_HTTP_PROXIES_FILE`. Eligibility helper: `/api/flipkart-supercoin-eligibility`.
 
 ---
 
-## Gold catalogue & multi-store gold
+## Gold catalogue
 
-**Gold catalogue** UI drives `/api/gold-catalogue-watch` and related gold deal proxies. Threshold/rate env: `GOLD_CATALOGUE_*`.
-
-Independent multi-store 24K POC (no Postgres writes):
+**Gold catalogue** UI drives `/api/gold-catalogue-watch` and related gold deal proxies. Threshold/rate env: `GOLD_CATALOGUE_*`. Watcher:
 
 ```bash
-npm run scan:multistore-gold
+npm run scan:gold-catalogue-watch
 ```
 
-Sites include Flipkart, Amazon.in, Tata CLiQ, Myntra, AJIO, Blinkit, Instamart, Zepto, Shopsy. Output: `.dealradar/multistore-24k-gold.json`.
+Independent multi-store 24K POC scripts remain under `scripts/` (no npm alias).
 
 ---
 
@@ -294,12 +273,7 @@ Reads logged-out gold-coin catalogue metadata; optional anonymous cart coupon si
 
 ## Flipkart SuperCoins Playwright POCs
 
-```bash
-npm run poc:flipkart-supercoins          # single product, persistent Chrome profile
-npm run scan:flipkart-supercoins -- "watches for men"
-```
-
-Profile: `.playwright/flipkart-profile` (gitignored). Sanitized samples under `samples/`. Cookies/headers/raw bodies are never stored.
+Legacy Playwright helpers: `scripts/flipkart-supercoins-poc.ts` and `scripts/flipkart-supercoins-scan.ts` (run via `npx tsx`). Profile: `.playwright/flipkart-profile` (gitignored). Sanitized samples under `samples/`. Cookies/headers/raw bodies are never stored.
 
 ---
 
@@ -362,7 +336,7 @@ Cold start can take a while (~4 GB). Warm generation is much faster. Lower-memor
 
 ### Agent Reach not found / no X posts
 
-Set `AGENT_REACH_COMMAND` to the absolute binary path. Confirm sources are enabled and `npm run worker` is running separately from Next.js.
+Set `AGENT_REACH_COMMAND` to the absolute binary path. Confirm sources are enabled and `npx tsx --env-file=.env src/worker/index.ts` is running separately from Next.js.
 
 ### Port 3000 already in use
 

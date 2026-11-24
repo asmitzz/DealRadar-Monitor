@@ -13,7 +13,7 @@
       <img class="mark" src="../icons/tapworthy-mark.svg" alt="" width="32" height="32" />
       <div>
         <h1>Tapworthy Blinkdeal</h1>
-        <p class="lede">Myntra gold, from this browser.</p>
+        <p class="lede">Cheapest 24K gold on Myntra — set your grams, we check you out.</p>
       </div>
     </header>
 
@@ -21,34 +21,39 @@
       <div id="dealSignal" class="signal" data-state="unknown">
         <span class="dot" aria-hidden="true"></span>
         <div>
-          <strong id="dealTitle">Deal status</strong>
-          <p id="dealMeta">Not checked yet</p>
+          <strong id="dealTitle">Today’s gold deals</strong>
+          <p id="dealMeta">Open Myntra to start</p>
         </div>
       </div>
       <div id="watchSignal" class="signal" data-state="off">
         <span class="dot" aria-hidden="true"></span>
         <div>
-          <strong id="watchTitle">Background check</strong>
+          <strong id="watchTitle">Deal watch</strong>
           <p id="watchMeta">Off</p>
         </div>
       </div>
     </div>
 
-    <label>
-      Grams
-      <span class="gram-field">
-        <input id="gramCap" type="number" min="0.5" step="0.5" placeholder="5" inputmode="decimal" aria-label="Grams to buy" />
-        <span class="unit">g</span>
-      </span>
-    </label>
-    <div class="row">
-      <span>Keep checking</span>
-      <button id="arm" class="switch" type="button" role="switch" aria-checked="false" aria-label="Keep checking"><i></i></button>
+    <div id="gramsOnly">
+      <label>
+        How much gold do you want?
+        <span class="gram-field">
+          <input id="gramCap" type="number" min="0.5" step="0.5" placeholder="5" inputmode="decimal" aria-label="Grams of gold to buy" />
+          <span class="unit">g</span>
+        </span>
+      </label>
     </div>
-    <button id="buy" type="button">Buy now</button>
-    <p class="hint">Finds gold for your grams, applies the best available coupon, and opens payment. You enter the PIN yourself.</p>
+    <div class="row">
+      <span>Watch for a live deal</span>
+      <button id="arm" class="switch" type="button" role="switch" aria-checked="false" aria-label="Watch for a live deal"><i></i></button>
+    </div>
+    <div id="buyOnly">
+      <button id="buy" type="button">Find cheapest &amp; checkout</button>
+      <p class="hint">We pick the cheapest 24K gold for your grams, add it to your bag, and take you to payment. You enter the PIN yourself.</p>
+    </div>
+    <p id="gramsCheckoutOffHint" class="hint" hidden>Open Myntra and tap Buy on a Top 5 pick. We stop at payment — you enter the PIN.</p>
     <details class="api">
-      <summary>DealRadar API</summary>
+      <summary>Advanced</summary>
       <label>
         API base URL
         <input id="apiBaseUrl" type="url" placeholder="https://api.tapworthy.in" autocomplete="off" />
@@ -57,10 +62,11 @@
         Extension token
         <input id="extensionToken" type="password" placeholder="Optional · required in production" autocomplete="off" />
       </label>
-      <button id="saveApi" type="button">Save API settings</button>
+      <button id="saveApi" type="button">Save settings</button>
     </details>
     <p id="status"></p>
     <p id="detail"></p>
+    <script src="../lib/flags.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

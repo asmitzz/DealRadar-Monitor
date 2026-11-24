@@ -10,7 +10,7 @@ import {
 } from '../src/lib/flipkart-supercoins';
 
 const searchQuery = process.argv.slice(2).join(' ').trim();
-if (!searchQuery) throw new Error('Provide a Flipkart search, for example: npm run scan:flipkart-supercoins -- "watches for men"');
+if (!searchQuery) throw new Error('Provide a Flipkart search, for example: npx tsx scripts/flipkart-supercoins-scan.ts -- "watches for men"');
 
 const profileDir = path.resolve(process.env.FLIPKART_PLAYWRIGHT_PROFILE_DIR ?? '.playwright/flipkart-profile');
 const outputPath = path.resolve(process.env.FLIPKART_SUPERCOINS_OUTPUT ?? 'samples/flipkart-supercoins-scan.sanitized.json');

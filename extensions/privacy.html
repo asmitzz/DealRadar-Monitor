@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy · Tapworthy</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: Georgia, "Times New Roman", serif;
+        background: #f7f4ee;
+        color: #1a1a1a;
+      }
+      body {
+        max-width: 40rem;
+        margin: 0 auto;
+        padding: 2.5rem 1.25rem 4rem;
+        line-height: 1.55;
+      }
+      h1 {
+        font-size: 1.75rem;
+        letter-spacing: -0.02em;
+        margin: 0 0 0.35rem;
+      }
+      .meta {
+        color: #555;
+        font-size: 0.95rem;
+        margin-bottom: 1.75rem;
+      }
+      h2 {
+        font-size: 1.15rem;
+        margin: 1.75rem 0 0.5rem;
+      }
+      p, li {
+        margin: 0 0 0.75rem;
+      }
+      ul {
+        padding-left: 1.2rem;
+      }
+      a {
+        color: #0b4f2f;
+      }
+      code {
+        font-size: 0.92em;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Privacy Policy</h1>
+    <p class="meta">
+      Tapworthy Chrome extensions · Last updated 24 Nov 2026<br />
+      Covers <strong>Tapworthy SuperCoin Deals</strong> (Flipkart) and
+      <strong>Tapworthy Blinkdeal</strong> (Myntra).<br />
+      Published by an individual (not a registered company). “Tapworthy” is the name of these
+      extensions and the related deals channel.
+    </p>
+
+    <p>
+      These extensions help you find deal-ready products and open checkout more quickly.
+      They do not sell your personal data. Bank OTP and final purchase confirmation always stay
+      with you — the extensions never enter OTP, UPI PIN, or passwords.
+    </p>
+
+    <h2>Which extension this covers</h2>
+    <ul>
+      <li>
+        <strong>Tapworthy SuperCoin Deals</strong> — helps with SuperCoin deals on Flipkart.
+        After you turn the panel on (top-right), you pick <strong>one mode at a time</strong>:
+        <ul>
+          <li><strong>Auto-checkout</strong> — reads SuperCoin deals on your Flipkart wishlist, and when one is ready with a deliverable saved address, opens the same Flipkart checkout path toward payment; you enter OTP.</li>
+          <li><strong>Buy on Alert</strong> — receives channel stock-alert events for deals you selected in “Buy on Alert picks” (by default all catalogue deals are selected on first install), primarily over a live HTTPS event stream with a short poll fallback. When a matching alert arrives, it opens the <strong>same checkout path</strong> as Auto-checkout; you enter OTP. Buy on Alert checkout does not wait for a Telegram channel post to succeed. If a blink alert is retracted, checkout for that alert is cancelled. Clearing all picks means no alert-driven checkout.</li>
+        </ul>
+        There is no separate “wishlist watch only” mode — wishlist listening is part of Auto-checkout.
+        If you optionally save card details on your device, either mode can fill Flipkart’s card payment fields up to the OTP step.
+      </li>
+      <li>
+        <strong>Tapworthy Blinkdeal</strong> — shows the cheapest 24K gold deals by ₹/g on Myntra
+        and can open ExtraPe affiliate checkout toward PhonePe for a deal you choose.
+      </li>
+    </ul>
+
+    <h2>Affiliate links (how the publisher earns)</h2>
+    <p>
+      When you tap Buy, the extension may open the retailer through an affiliate partner link
+      (for example ExtraPe or Earnly) after that related action. The benefit to you is discovering
+      ready deals and a faster path to checkout for the deal you chose. If you buy, the partner may
+      pay a commission to the publisher. Using an affiliate link does not itself change the listed
+      product price; applicable offers and final pricing are determined by Flipkart or Myntra.
+    </p>
+
+    <h2>What we process</h2>
+    <ul>
+      <li>
+        <strong>SuperCoin Deals:</strong> product IDs from your Flipkart wishlist (used only in
+        Auto-checkout to match catalogue deals), and on-device panel preferences (for example
+        master power on/off, Auto-checkout or Buy on Alert mode, which Buy on Alert picks you
+        selected — or “all” / “none”, and panel position).
+      </li>
+      <li>
+        <strong>SuperCoin Deals — Buy on Alert events:</strong> when Buy on Alert is on, the
+        extension opens a live HTTPS event stream to
+        <code>https://api.tapworthy.in/auto-buy/stream</code> and may also briefly poll
+        <code>https://api.tapworthy.in/auto-buy</code> as a backup for recent buy or cancel events
+        (product id, optional label, buy URL, optional related message id). Those events are created
+        when our stock probe decides a deal is buyable (or after a false-alert retract). The
+        extension only starts checkout for events whose product id is allowed by your Buy on Alert
+        picks. No Flipkart cookies, card details, or addresses are sent on that stream or poll.
+      </li>
+      <li>
+        <strong>SuperCoin Deals — optional card details (on-device only):</strong> if you choose to
+        save them in the panel, card number, expiry, and CVV are stored only in this browser on your
+        device (Flipkart-page local storage for that site). They are used only to fill Flipkart’s
+        payment form when Auto-checkout or Buy on Alert needs them. They are never uploaded to
+        Tapworthy servers, never synced through Chrome extension sync, and never sent to affiliate
+        partners. You can clear them anytime in the panel, or by clearing site data / removing the
+        extension. Saving card details is optional; checkout can still open payment without them.
+      </li>
+      <li>
+        <strong>Blinkdeal:</strong> on-device preferences (for example Watch on/off, panel position,
+        sound, optional access key for Tapworthy API features), Myntra page context needed to list
+        gold deals and drive checkout after you tap Buy, and a login/session check via Myntra
+        cookies in the browser (cookies stay in Chrome — they are not uploaded to our servers).
+      </li>
+      <li>
+        On retailer checkout pages, the extension may use your existing logged-in browser session
+        to help navigate bag / address / coupon / payment UI (for example selecting a delivery
+        address you already picked, opening Credit/Debit card, filling saved card fields, or tapping
+        Pay). The extension does not enter OTP, UPI PIN, or passwords, and does not independently
+        authorize a bank payment. You remain responsible for reviewing the order and completing
+        OTP or other bank confirmation. SuperCoin Deals and Blinkdeal may briefly use Chrome’s
+        debugger API only to synthesize a trusted click on retailer UI that otherwise ignores
+        synthetic clicks (for example Flipkart Pay, or Myntra bag remove confirm). The debugger
+        session is attached only for that click and then detached.
+      </li>
+    </ul>
+
+    <h2>Information we do not transmit to our servers</h2>
+    <ul>
+      <li>
+        We do not send your Flipkart or Myntra cookie values, passwords, payment card details
+        (including number, expiry, or CVV), UPI PIN, OTP, or full street address to our servers.
+      </li>
+      <li>We do not sell or rent personal data.</li>
+    </ul>
+
+    <h2>Where data goes</h2>
+    <p>
+      When an extension feature needs our catalogue or status API, it calls
+      <code>https://api.tapworthy.in</code> over HTTPS (for example ready SuperCoin deals, preferred
+      affiliate buy links, Buy on Alert live event stream / backup poll, or Blinkdeal live/off status).
+      Blinkdeal may also ask that API to convert a Myntra product URL into an ExtraPe affiliate link
+      after you choose Buy.
+    </p>
+    <p>
+      Opening Buy may also send your browser to the affiliate partner and then to Flipkart or
+      Myntra. The retailer receives the usual browser traffic for pages you open (including payment
+      fields you or the extension type into Flipkart’s own form). Gold catalogue browsing for
+      Blinkdeal’s Top 5 list is fetched from Myntra in your browser.
+    </p>
+
+    <h2>Retention and deletion</h2>
+    <p>
+      API requests are used to match or convert what you asked for and return a response. We do not
+      create a user account from these extensions. Request details may appear in short-lived server
+      or process logs used for reliability and debugging. Those logs are not used for advertising
+      and are rotated as part of normal server maintenance. Buy on Alert event rows used for the live
+      stream and backup poll are short-lived operational data tied to stock alerts, not a user profile.
+    </p>
+    <p>
+      Panel preferences and any optional access key stay in Chrome extension storage until you clear
+      them or remove the extension. Optional SuperCoin card details stay only in Flipkart-site
+      storage in this browser until you clear them in the panel, clear Flipkart site data, or remove
+      the extension. To stop network checks, turn the extension off or uninstall it. For questions
+      about logs or deletion, use the contact email below.
+    </p>
+
+    <h2>Storage</h2>
+    <p>
+      Preferences are stored with Chrome’s extension storage on your device (and may sync with your
+      signed-in Chrome profile if sync is enabled for extensions). Optional SuperCoin card details
+      are stored separately in Flipkart’s origin storage in this browser only — they do not use
+      Chrome extension sync and are not uploaded to Tapworthy.
+    </p>
+
+    <h2>Limited Use</h2>
+    <p>
+      Our use of information received through these extensions adheres to the Chrome Web Store User
+      Data Policy, including the Limited Use requirements. We use that information only to provide
+      and maintain the disclosed functionality of each extension.
+    </p>
+
+    <h2>Contact</h2>
+    <p>
+      Questions about privacy or deletion: use the developer contact email shown on the Chrome Web
+      Store listing for the relevant Tapworthy extension (SuperCoin Deals or Blinkdeal). This policy
+      is published at
+      <a href="https://api.tapworthy.in/privacy">https://api.tapworthy.in/privacy</a>.
+    </p>
+  </body>
+</html>

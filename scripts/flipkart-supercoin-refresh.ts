@@ -43,9 +43,9 @@ function argValue(flag: string) {
 }
 
 function usage() {
-  console.log('Usage: npm run scan:flipkart-supercoins:http -- --brand Titan [--limit 20] [--workers 4]');
-  console.log('       npm run scan:flipkart-supercoins:http -- --all [--limit 20] [--workers 4]');
-  console.log('       npm run scan:flipkart-supercoins:http -- --targets data/flipkart-watch-targets.json [--workers 4]');
+  console.log('Usage: npx tsx --env-file=.env scripts/flipkart-supercoin-refresh.ts --brand Titan [--limit 20] [--workers 4]');
+  console.log('       npx tsx --env-file=.env scripts/flipkart-supercoin-refresh.ts --all [--limit 20] [--workers 4]');
+  console.log('       npx tsx --env-file=.env scripts/flipkart-supercoin-refresh.ts --targets data/flipkart-watch-targets.json [--workers 4]');
 }
 
 function productUrl(canonical: string, productId: string) {

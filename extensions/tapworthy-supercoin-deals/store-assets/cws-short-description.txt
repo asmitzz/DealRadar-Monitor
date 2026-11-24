@@ -1,0 +1,10 @@
+No Tapworthy login. Sign into Flipkart in Chrome, open any Flipkart page.
+
+Turn the Tapworthy panel ON (top-right).
+Pick one mode: Auto-checkout (wishlist deals) or Buy on Alert (tick deals in Buy on Alert picks — all selected by default).
+Opens payment only when high SuperCoin cashback shows on this Flipkart login.
+Optional: save a card on-device for Flipkart payment fill. You always enter OTP yourself.
+Checkout opens on Flipkart — pay or cancel manually.
+Buy may use an affiliate link.
+
+Privacy: https://api.tapworthy.in/privacy
