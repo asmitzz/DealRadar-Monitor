@@ -350,8 +350,8 @@ async function applyProbeStockAndMaybeNotify(input: {
   notifyMe: boolean;
   telegramEnabled: boolean;
   /**
-   * Alt-lid hit for this pass only — pin Telegram/extension buyUrl to that lid.
-   * Never persist; affiliate short links stay pid-only for the normal path.
+   * Alt-lid / preferred-lid for this pass — used to convert/ensure affiliate from
+   * that seller URL. buyUrl still prefers Earnly/ExtraPe shorts when ready.
    */
   alertListingId?: string | null;
 }) {
@@ -523,17 +523,22 @@ async function applyProbeStockAndMaybeNotify(input: {
       let buyUrl: string | null = null;
       let telegramMessageId: number | null = null;
       try {
+        // Prefer lid-pinned Flipkart as conversion source when this pass has a lid,
+        // so new ExtraPe/Earnly shorts land on the high-SC seller. Never skip
+        // ready affiliate shorts in the channel / Buy on Alert URL.
+        const affiliateSource = alertListingId
+          ? flipkartCanonicalProductUrl(watch.productId, alertListingId)
+          : (manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl);
         const withAffiliate = await ensureManualSupercoinAffiliate(
           watch.productId,
-          manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl,
+          affiliateSource,
         );
         const preferred = await getManualSupercoinAffiliateProvider();
-        // Alt-lid alert: lid-pinned Flipkart URL so Buy opens the high-SC seller.
-        // Pid-only affiliate shorts would reopen the default buy-box (wrong seller).
-        // Normal path (no alt): unchanged affiliate / pid-only buyUrl.
-        buyUrl = alertListingId
-          ? flipkartCanonicalProductUrl(watch.productId, alertListingId)
-          : buyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred);
+        buyUrl = buyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred)
+          || affiliateSource
+          || watch.productUrl
+          || watch.sourceShortUrl
+          || '';
         // Buy on Alert is independent of Telegram — publish first; TG fail must
         // not cancel/retract the extension event (only real flicker OOS does).
         try {
