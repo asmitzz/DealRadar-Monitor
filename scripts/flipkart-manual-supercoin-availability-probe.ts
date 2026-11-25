@@ -38,7 +38,7 @@ import {
   type ManualSupercoinPriceChange,
 } from '../src/lib/manual-supercoin-notify';
 import {
-  buyUrlForManualSupercoinWatch,
+  readyAffiliateBuyUrlForManualSupercoinWatch,
   claimManualSupercoinStockNotify,
   clearManualSupercoinStockNotified,
   flipkartCookieHeader,
@@ -523,22 +523,29 @@ async function applyProbeStockAndMaybeNotify(input: {
       let buyUrl: string | null = null;
       let telegramMessageId: number | null = null;
       try {
-        // Prefer lid-pinned Flipkart as conversion source when this pass has a lid,
-        // so new ExtraPe/Earnly shorts land on the high-SC seller. Never skip
-        // ready affiliate shorts in the channel / Buy on Alert URL.
+        // Conversion source may be lid-pinned Flipkart, but the posted buyUrl must
+        // always be a ready Earnly/ExtraPe short — never flipkart.com.
         const affiliateSource = alertListingId
           ? flipkartCanonicalProductUrl(watch.productId, alertListingId)
           : (manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl);
         const withAffiliate = await ensureManualSupercoinAffiliate(
           watch.productId,
           affiliateSource,
+          { convertEarnly: true },
         );
         const preferred = await getManualSupercoinAffiliateProvider();
-        buyUrl = buyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred)
-          || affiliateSource
-          || watch.productUrl
-          || watch.sourceShortUrl
-          || '';
+        buyUrl = readyAffiliateBuyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred);
+        if (!buyUrl) {
+          await rollbackNotified();
+          console.log(JSON.stringify({
+            event: 'availability_telegram_skipped',
+            pid: watch.productId,
+            seller,
+            kind,
+            reason: 'affiliate_not_ready',
+          }));
+          notifyOutcome = { sent: false, reason: 'affiliate_not_ready' };
+        } else {
         // Buy on Alert is independent of Telegram — publish first; TG fail must
         // not cancel/retract the extension event (only real flicker OOS does).
         try {
@@ -620,6 +627,7 @@ async function applyProbeStockAndMaybeNotify(input: {
             sent: false,
             reason: 'reason' in result ? result.reason ?? 'telegram_skipped' : 'telegram_skipped',
           };
+        }
         }
       } catch (error) {
         await rollbackNotified();

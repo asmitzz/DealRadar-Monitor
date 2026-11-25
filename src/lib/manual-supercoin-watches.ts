@@ -731,6 +731,29 @@ export function manualSupercoinWatchPageUrl(
   });
 }
 
+/** Earnly/ExtraPe short only — never Flipkart. Null when neither affiliate is ready. */
+export function readyAffiliateBuyUrlForManualSupercoinWatch(
+  watch: Pick<
+    ManualSupercoinWatch,
+    | 'affiliateUrl'
+    | 'affiliateStatus'
+    | 'earnlyAffiliateUrl'
+    | 'earnlyAffiliateStatus'
+  >,
+  preferred: ManualSupercoinAffiliateProvider = 'earnly',
+): string | null {
+  const earnlyReady = watch.earnlyAffiliateStatus === 'ready' && Boolean(watch.earnlyAffiliateUrl);
+  const extrapeReady = watch.affiliateStatus === 'ready' && Boolean(watch.affiliateUrl);
+  if (preferred === 'earnly') {
+    if (earnlyReady) return watch.earnlyAffiliateUrl as string;
+    if (extrapeReady) return watch.affiliateUrl as string;
+  } else {
+    if (extrapeReady) return watch.affiliateUrl as string;
+    if (earnlyReady) return watch.earnlyAffiliateUrl as string;
+  }
+  return null;
+}
+
 export function buyUrlForManualSupercoinWatch(
   watch: Pick<
     ManualSupercoinWatch,
@@ -743,16 +766,11 @@ export function buyUrlForManualSupercoinWatch(
   > & Partial<Pick<ManualSupercoinWatch, 'listingId' | 'productId'>>,
   preferred: ManualSupercoinAffiliateProvider = 'earnly',
 ) {
-  const earnlyReady = watch.earnlyAffiliateStatus === 'ready' && Boolean(watch.earnlyAffiliateUrl);
-  const extrapeReady = watch.affiliateStatus === 'ready' && Boolean(watch.affiliateUrl);
-  if (preferred === 'earnly') {
-    if (earnlyReady) return watch.earnlyAffiliateUrl as string;
-    if (extrapeReady) return watch.affiliateUrl as string;
-  } else {
-    if (extrapeReady) return watch.affiliateUrl as string;
-    if (earnlyReady) return watch.earnlyAffiliateUrl as string;
-  }
-  return manualSupercoinWatchPageUrl(watch) || watch.productUrl || watch.sourceShortUrl || '';
+  return readyAffiliateBuyUrlForManualSupercoinWatch(watch, preferred)
+    || manualSupercoinWatchPageUrl(watch)
+    || watch.productUrl
+    || watch.sourceShortUrl
+    || '';
 }
 
 /** Scanner Telegram only — UI / pincode Post to Telegram ignore this. */
