@@ -11,6 +11,7 @@ import type {
 function workerLabel(worker: AvailabilityProbeWorkerProgress['worker']) {
   if (worker === 'worker-1') return 'Worker 1';
   if (worker === 'worker-2') return 'Worker 2';
+  if (worker === 'worker-3') return 'Worker 3';
   return 'Probe';
 }
 

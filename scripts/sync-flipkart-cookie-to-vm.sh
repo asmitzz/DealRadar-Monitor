@@ -57,7 +57,7 @@ echo "→ Stopping leftover MSC scan (if any); restarting probe shards..."
 cd "$REMOTE_DIR"
 ps aux | grep -E '[m]anual-supercoin-scan-loop|[f]lipkart-manual-supercoin-scan' | awk '{print $2}' | xargs -r kill || true
 pm2 delete dealradar-scan 2>/dev/null || true
-pm2 restart dealradar-probe-1 dealradar-probe-2 --update-env
+pm2 restart dealradar-probe-1 dealradar-probe-2 dealradar-probe-3 --update-env
 pm2 list | grep -E 'dealradar-probe|dealradar-scan' || true
 REMOTE
 

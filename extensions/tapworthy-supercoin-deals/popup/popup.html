@@ -27,7 +27,7 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        margin-bottom: 10px;
+        margin-bottom: 12px;
       }
       .mark {
         width: 34px;
@@ -39,44 +39,82 @@
         margin: 0;
         font: 800 15px/1.2 Manrope, system-ui, sans-serif;
         letter-spacing: -0.02em;
-        color: #e8eadf;
       }
-      p {
-        margin: 0 0 10px;
-        font: 500 12px/1.45 Manrope, system-ui, sans-serif;
-        color: #8b9278;
-      }
-      p:last-child {
-        margin-bottom: 0;
-      }
-      .steps {
-        margin: 12px 0 0;
-        padding: 10px 12px;
+      .status-card {
         border: 1px solid #243018;
         border-radius: 12px;
         background: #12151f;
+        padding: 12px;
+        margin-bottom: 10px;
       }
-      .steps p {
-        margin: 0 0 6px;
+      .pill {
+        display: inline-block;
+        border-radius: 999px;
+        padding: 3px 8px;
+        font: 700 10px/1 Manrope, system-ui, sans-serif;
+        background: #243018;
         color: #e8eadf;
-        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
       }
-      .steps p:last-child {
-        margin-bottom: 0;
+      .pill.on { background: #c6ff00; color: #0b0d17; }
+      .pill.warn { background: #3a3218; color: #f0d878; }
+      .watching {
+        margin: 8px 0 0;
+        font: 600 13px/1.35 Manrope, system-ui, sans-serif;
+        color: #e8eadf;
+      }
+      .detail {
+        margin: 4px 0 0;
+        font: 500 11px/1.4 Manrope, system-ui, sans-serif;
         color: #8b9278;
-        font-weight: 500;
+      }
+      .actions {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      a.btn, button.btn {
+        display: block;
+        text-align: center;
+        text-decoration: none;
+        border-radius: 10px;
+        border: 1px solid #c6ff00;
+        background: #c6ff00;
+        color: #0b0d17;
+        font: 700 12px/1 Manrope, system-ui, sans-serif;
+        padding: 11px 12px;
+        cursor: pointer;
+      }
+      a.btn.secondary, button.btn.secondary {
+        background: transparent;
+        color: #e8eadf;
+        border-color: #243018;
+      }
+      .hint {
+        margin: 10px 0 0;
+        font: 500 11px/1.4 Manrope, system-ui, sans-serif;
+        color: #8b9278;
       }
     </style>
   </head>
   <body>
     <div class="hero">
       <img class="mark" src="../icons/tapworthy-mark.svg" alt="" width="34" height="34" />
-      <h1>Tapworthy SuperCoin Deals</h1>
+      <h1>Tapworthy SuperCoin</h1>
     </div>
-    <p>Catch 100% SuperCoin deals on Flipkart. Pick Auto-checkout (wishlist) or Buy on Alert (live channel alerts). You always enter OTP.</p>
-    <div class="steps">
-      <p>How to use</p>
-      <p>Open Flipkart → turn the panel on (top-right) → Auto-checkout or Buy on Alert → optional card → complete OTP yourself.</p>
+    <div class="status-card">
+      <span class="pill" id="pill">…</span>
+      <p class="watching" id="watching">Checking status…</p>
+      <p class="detail" id="detail"></p>
     </div>
+    <div class="actions">
+      <a class="btn" id="open-fk" href="https://www.flipkart.com/" target="_blank" rel="noreferrer">Open Flipkart</a>
+      <button type="button" class="btn secondary" id="refresh">Refresh status</button>
+    </div>
+    <p class="hint" id="hint">
+      Use the floating panel on Flipkart: turn Listening on, enable Auto-buy my watches, pick 3–5 deals. You always enter OTP.
+    </p>
+    <script src="popup.js"></script>
   </body>
 </html>

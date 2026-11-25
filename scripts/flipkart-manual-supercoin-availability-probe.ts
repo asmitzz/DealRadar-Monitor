@@ -55,7 +55,7 @@ import { query } from '../src/lib/db';
 import { publishExtensionAutoBuyEvent } from '../src/lib/extension-auto-buy';
 
 /**
- * Shard only via CLI `--worker=worker-1|worker-2` (pm2 args).
+ * Shard only via CLI `--worker=worker-1|worker-2|worker-3` (pm2 args).
  * Shared `.env` AVAILABILITY_PROBE_WORKER is ignored so a legacy single probe
  * cannot accidentally filter to half the catalogue.
  */

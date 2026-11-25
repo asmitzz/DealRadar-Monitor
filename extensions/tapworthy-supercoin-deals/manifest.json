@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Tapworthy SuperCoin Deals",
-  "version": "0.4.100",
-  "description": "SuperCoin on Flipkart: Auto-checkout from wishlist, or Buy on Alert from channel (live alerts). Opens payment; you enter OTP.",
+  "version": "0.5.0",
+  "description": "SuperCoin on Flipkart: Auto-buy My watches from live alerts (or wishlist). Opens payment; you enter OTP.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -20,7 +20,7 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["storage", "debugger"],
+  "permissions": ["storage", "debugger", "notifications"],
   "host_permissions": [
     "https://www.flipkart.com/*",
     "https://rome.api.flipkart.com/*",

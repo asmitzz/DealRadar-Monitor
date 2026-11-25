@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Dual availability-probe shards on the VM (after git pull + db:migrate).
-# Stops legacy dealradar-probe, starts dealradar-probe-1 / -2.
+# Availability-probe shards on the VM (after git pull + db:migrate).
+# Stops legacy dealradar-probe, starts dealradar-probe-1 / -2 / -3.
 #
 # Shard id is CLI-only (--worker=). Do NOT put AVAILABILITY_PROBE_WORKER in shared .env
 # (that would filter a legacy single probe to half the catalogue).
@@ -15,6 +15,7 @@ cd "$ROOT"
 pm2 delete dealradar-probe 2>/dev/null || true
 pm2 delete dealradar-probe-1 2>/dev/null || true
 pm2 delete dealradar-probe-2 2>/dev/null || true
+pm2 delete dealradar-probe-3 2>/dev/null || true
 
 # Drop stale legacy report so UI merge does not show old monolithic rows.
 rm -f .dealradar/manual-supercoin-availability-probe.json
@@ -36,7 +37,15 @@ pm2 start node_modules/.bin/tsx \
   -- \
   --env-file=.env scripts/flipkart-manual-supercoin-availability-probe.ts --worker=worker-2
 
+pm2 start node_modules/.bin/tsx \
+  --name dealradar-probe-3 \
+  --cwd "$ROOT" \
+  --output /tmp/availability-probe-worker-3.log \
+  --error /tmp/availability-probe-worker-3.log \
+  -- \
+  --env-file=.env scripts/flipkart-manual-supercoin-availability-probe.ts --worker=worker-3
+
 pm2 save
 pm2 ls
-echo "Logs: /tmp/availability-probe-worker-1.log and /tmp/availability-probe-worker-2.log"
+echo "Logs: /tmp/availability-probe-worker-{1,2,3}.log"
 echo "Per-shard concurrency defaults to ceil(AVAILABILITY_PROBE_CONCURRENCY/2)."

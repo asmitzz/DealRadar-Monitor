@@ -17,6 +17,7 @@ export const VM_AVAILABILITY_PROBE_FILE =
 export const VM_AVAILABILITY_PROBE_SHARD_FILES = [
   '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-1.json',
   '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-2.json',
+  '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-3.json',
 ] as const;
 
 export function vmLogFile(source: VmLogSource) {
@@ -84,17 +85,21 @@ export async function fetchVmLogTail(source: VmLogSource, lines = 120) {
   });
 }
 
-/** Read the VM probe JSON over SSH (merges worker-1/2 shards when present). */
+/** Read the VM probe JSON over SSH (merges worker-1/2/3 shards when present). */
 export async function fetchVmAvailabilityProbeRaw() {
   const { host, key } = vmSshConfig();
-  // Dual mode only when BOTH shard files exist — a lone leftover shard must not mask legacy.
-  const shard1 = VM_AVAILABILITY_PROBE_SHARD_FILES[0];
-  const shard2 = VM_AVAILABILITY_PROBE_SHARD_FILES[1];
+  // Multi-shard when 2+ shard files exist — a lone leftover shard must not mask legacy.
+  const shardList = VM_AVAILABILITY_PROBE_SHARD_FILES.join(' ');
   const legacy = VM_AVAILABILITY_PROBE_FILE;
   // One-liner must use `;` after `fi`/`done` — newline→space would otherwise break bash.
   const remote = [
-    `if [ -f ${shard1} ] && [ -f ${shard2} ]; then`,
-    `for f in ${shard1} ${shard2}; do`,
+    `present='';`,
+    `for f in ${shardList}; do`,
+    `if [ -f "$f" ]; then present="$present $f"; fi;`,
+    `done;`,
+    `n=$(echo $present | wc -w);`,
+    `if [ "$n" -ge 2 ]; then`,
+    `for f in $present; do`,
     `echo '---FILE---'; echo "$f"; cat "$f";`,
     `done;`,
     `elif [ -f ${legacy} ]; then`,

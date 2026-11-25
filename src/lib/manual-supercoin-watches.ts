@@ -87,8 +87,8 @@ export type ManualSupercoinWatch = {
   scanNotify: boolean;
   /** When true, probe needs 3 consecutive matching passes before Telegram notify / Notify-Me clear. */
   notifyDebounce: boolean;
-  /** Availability-probe shard: worker-1 | worker-2 (two pm2 processes). */
-  probeWorker: 'worker-1' | 'worker-2';
+  /** Availability-probe shard: worker-1 | worker-2 | worker-3. */
+  probeWorker: 'worker-1' | 'worker-2' | 'worker-3';
 };
 
 export type ManualSupercoinCheck = {
@@ -435,8 +435,8 @@ export async function listManualSupercoinWatches(options?: {
   bannerOnly?: boolean;
   /** When false, skip heavy stock_pins payloads (panel polling). Default true. */
   includeStockPins?: boolean;
-  /** Availability-probe shard filter (worker-1 | worker-2). */
-  probeWorker?: 'worker-1' | 'worker-2' | null;
+  /** Availability-probe shard filter (worker-1 | worker-2 | worker-3). */
+  probeWorker?: 'worker-1' | 'worker-2' | 'worker-3' | null;
 }) {
   const clauses: string[] = [];
   const params: string[] = [];
@@ -1178,13 +1178,21 @@ export async function listAvailabilityProbeCatalog() {
     notifyDebounce: boolean;
     title: string | null;
     seller: string | null;
+    listingId: string | null;
+    productUrl: string | null;
+    extrapeUrl: string | null;
+    earnlyUrl: string | null;
   }>(
     `SELECT product_id AS "productId",
             image_url AS "imageUrl",
             COALESCE(scan_notify, true) AS "scanNotify",
             COALESCE(notify_debounce, false) AS "notifyDebounce",
             title,
-            seller
+            seller,
+            listing_id AS "listingId",
+            product_url AS "productUrl",
+            CASE WHEN affiliate_status = 'ready' THEN affiliate_url ELSE NULL END AS "extrapeUrl",
+            CASE WHEN earnly_affiliate_status = 'ready' THEN earnly_affiliate_url ELSE NULL END AS "earnlyUrl"
      FROM flipkart_manual_supercoin_watches
      WHERE active = true`,
   );

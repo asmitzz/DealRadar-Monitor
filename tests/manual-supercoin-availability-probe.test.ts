@@ -63,11 +63,13 @@ test('mergeAvailabilityProbeReports exposes per-worker progress', () => {
   assert.equal(merged.pass, 9);
   assert.equal(merged.done, 25);
   assert.equal(merged.total, 109);
-  assert.equal(merged.workers?.length, 2);
+  assert.equal(merged.workers?.length, 3);
   assert.equal(merged.workers?.[0]?.worker, 'worker-1');
   assert.equal(merged.workers?.[0]?.done, 20);
   assert.equal(merged.workers?.[1]?.worker, 'worker-2');
   assert.equal(merged.workers?.[1]?.pass, 9);
+  assert.equal(merged.workers?.[2]?.worker, 'worker-3');
+  assert.equal(merged.workers?.[2]?.status, 'stopped');
 });
 
 test('markStaleAvailabilityProbeReport stops expired running shards', () => {
@@ -124,8 +126,9 @@ test('resolveAvailabilityProbeReports warns when one dual shard is stopped', () 
     legacy: null,
     nowMs: Date.parse('2026-11-22T00:05:00.000Z'),
   });
-  assert.equal(resolved.warning, 'incomplete_shards:worker-2');
+  assert.equal(resolved.warning, 'incomplete_shards:worker-2,worker-3');
   assert.equal(resolved.workers?.[1]?.status, 'stopped');
+  assert.equal(resolved.workers?.[2]?.status, 'stopped');
   assert.equal(resolved.status, 'running');
 });
 

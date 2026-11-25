@@ -9,7 +9,7 @@
     }
   }
 
-  const VERSION = '0.4.100';
+  const VERSION = '0.5.0';
   /** Master extension power (top-right). Modes below are separate. */
   const POWER_KEY = 'tapworthyExtensionPower';
   const ENABLED_KEY = 'tapworthySupercoinEnabled';
@@ -18,9 +18,28 @@
   const AUTO_BUY_ALLOW_KEY = 'tapworthyAutoBuyAllow';
   const AUTO_BUY_CURSOR_KEY = 'tapworthyAutoBuyCursor';
   const ACTIVE_AUTO_BUY_KEY = 'tapworthyActiveAutoBuy';
+  const ONBOARD_KEY = 'tapworthyOnboardedV1';
+  const NOTIFY_KEY = 'tapworthyNotifyEnabled';
+  const SOUND_KEY = 'tapworthyAlertSound';
+  const PAUSE_UNTIL_KEY = 'tapworthyPauseUntil';
+  const LAST_EVENT_KEY = 'tapworthyLastEventV1';
+  const WHY_NOT_KEY = 'tapworthyWhyNotLogV1';
+  const UI_TAB_KEY = 'tapworthyUiTab';
   const AUTO_BUY_API_BASE = 'https://api.tapworthy.in';
   /** User-facing name for alert-driven buy (storage key stays AutoBuy). */
   const BUY_ON_ALERT_LABEL = 'Buy on Alert';
+  const MY_WATCHES_LABEL = 'My watches';
+  const CHECKOUT_STAGES = [
+    'idle',
+    'alert',
+    'offer',
+    'checkout',
+    'payment',
+    'otp',
+    'done',
+    'failed',
+    'cancelled',
+  ];
   /**
    * Only act on buy events newer than this. Reload / toggle must not replay
    * hours-old rows from extension_auto_buy_events (looks like “alert bina trigger”).
@@ -77,10 +96,24 @@
   let activeAutoBuy = null;
   /** Last Buy-on-Alert attempt kept briefly so cancel can clear address-fail / banner-fail copy. */
   let lastAutoBuyNotice = null;
-  let autoBuyAllow = null;
+  /** Empty Set = watch none (new default). null = watch all. */
+  let autoBuyAllow = new Set();
   let autoBuyCatalogue = [];
   const seenAutoBuyIds = new Set();
   let lastAutoBuyCancel = null;
+  let notifyEnabled = false;
+  let alertSoundOn = false;
+  let pauseUntil = 0;
+  let checkoutStage = 'idle';
+  let checkoutStageDetail = '';
+  let lastEventCard = null;
+  /** @type {{ at: number, reason: string, productId?: string, title?: string }[]} */
+  let whyNotLog = [];
+  let uiTab = 'listen';
+  let onboarded = false;
+  let stageEl = null;
+  let lastEventEl = null;
+  let whyNotEl = null;
   let busy = false;
   let abortWork = false;
   let dead = false;
@@ -219,6 +252,248 @@
     }
     statusEl.className = tone ? `tsc-status ${tone}` : 'tsc-status';
     statusEl.textContent = text;
+  }
+
+  function isPaused() {
+    return Number(pauseUntil) > Date.now();
+  }
+
+  function listeningActive() {
+    return Boolean(powerOn && !isPaused() && (autoBuy || autoCheckout));
+  }
+
+  function stageLabel(stage) {
+    switch (stage) {
+      case 'alert': return 'Alert received';
+      case 'offer': return 'Checking offer';
+      case 'checkout': return 'Opening checkout';
+      case 'payment': return 'Payment';
+      case 'otp': return 'Enter OTP';
+      case 'done': return 'Ready for OTP';
+      case 'failed': return 'Couldn’t buy';
+      case 'cancelled': return 'Alert cancelled';
+      default: return 'Listening';
+    }
+  }
+
+  function setCheckoutStage(stage, detail) {
+    const next = CHECKOUT_STAGES.includes(stage) ? stage : 'idle';
+    checkoutStage = next;
+    checkoutStageDetail = String(detail || '').trim();
+    renderStageStrip();
+    publishUiSnapshot();
+  }
+
+  function renderStageStrip() {
+    if (!stageEl) return;
+    const steps = ['alert', 'offer', 'checkout', 'payment', 'otp'];
+    const activeIdx = steps.indexOf(checkoutStage === 'done' ? 'otp' : checkoutStage);
+    const failed = checkoutStage === 'failed' || checkoutStage === 'cancelled';
+    stageEl.innerHTML = `
+      <div class="tsc-stage-head">
+        <b>${stageLabel(checkoutStage)}</b>
+        <small>${checkoutStageDetail || (listeningActive() ? watchingSummary() : 'Turn Listening on when ready')}</small>
+      </div>
+      <div class="tsc-stage-track" role="list">
+        ${steps.map((id, i) => {
+          let cls = 'tsc-stage-dot';
+          if (failed && i === Math.max(0, activeIdx)) cls += ' bad';
+          else if (activeIdx >= 0 && i < activeIdx) cls += ' done';
+          else if (activeIdx >= 0 && i === activeIdx) cls += ' on';
+          return `<span class="${cls}" title="${stageLabel(id)}" role="listitem"></span>`;
+        }).join('')}
+      </div>
+    `;
+    stageEl.hidden = false;
+  }
+
+  function watchingSummary() {
+    if (isPaused()) {
+      const mins = Math.max(1, Math.ceil((pauseUntil - Date.now()) / 60000));
+      return `Paused · ${mins}m left`;
+    }
+    if (!powerOn) return 'Extension off';
+    if (autoBuy) {
+      const n = autoBuyAllow === null
+        ? autoBuyCatalogue.length
+        : autoBuyAllow.size;
+      if (!n) return `${MY_WATCHES_LABEL}: pick deals to buy`;
+      return autoBuyAllow === null
+        ? `Watching all ${autoBuyCatalogue.length || ''} deals`.trim()
+        : `Watching ${n} deal${n === 1 ? '' : 's'}`;
+    }
+    if (autoCheckout) return 'Wishlist Auto-checkout on';
+    return 'Pick Auto-buy my watches or Wishlist';
+  }
+
+  function pushWhyNot(reason, meta) {
+    const row = {
+      at: Date.now(),
+      reason: String(reason || '').trim() || 'Skipped',
+      productId: meta && meta.productId ? String(meta.productId) : '',
+      title: meta && meta.title ? String(meta.title) : '',
+    };
+    whyNotLog = [row, ...whyNotLog].slice(0, 5);
+    storageSet('local', { [WHY_NOT_KEY]: whyNotLog }).catch(() => undefined);
+    renderWhyNot();
+  }
+
+  function renderWhyNot() {
+    if (!whyNotEl) return;
+    if (!whyNotLog.length) {
+      whyNotEl.innerHTML = '<div class="tsc-why-empty">No skipped alerts yet.</div>';
+      return;
+    }
+    whyNotEl.innerHTML = whyNotLog.map((row) => {
+      const when = new Date(row.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const title = row.title || row.productId || 'Deal';
+      return `<div class="tsc-why-row"><b>${when}</b> <span>${escapeHtml(title)}</span><small>${escapeHtml(row.reason)}</small></div>`;
+    }).join('');
+  }
+
+  function escapeHtml(value) {
+    return String(value || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function rememberLastEvent(card) {
+    lastEventCard = card;
+    storageSet('local', { [LAST_EVENT_KEY]: card }).catch(() => undefined);
+    renderLastEvent();
+    publishUiSnapshot();
+  }
+
+  function renderLastEvent() {
+    if (!lastEventEl) return;
+    if (!lastEventCard) {
+      lastEventEl.hidden = true;
+      lastEventEl.innerHTML = '';
+      return;
+    }
+    lastEventEl.hidden = false;
+    const when = new Date(lastEventCard.at || Date.now()).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    lastEventEl.innerHTML = `
+      <div class="tsc-last-event-head">Last alert · ${when}</div>
+      <b>${escapeHtml(lastEventCard.title || lastEventCard.productId || 'Deal')}</b>
+      <small>${escapeHtml(lastEventCard.outcome || '')}</small>
+    `;
+  }
+
+  function expandPanelForAlert() {
+    if (!rootEl || !panelCollapsed) return;
+    panelCollapsed = false;
+    applyLayout();
+    saveLayout();
+  }
+
+  function maybeNotify(title, body) {
+    if (!notifyEnabled || typeof Notification === 'undefined') return;
+    if (Notification.permission !== 'granted') return;
+    try {
+      const n = new Notification(title || 'Tapworthy', {
+        body: body || '',
+        silent: !alertSoundOn,
+        tag: 'tapworthy-alert',
+      });
+      setTimeout(() => {
+        try { n.close(); } catch (_e) {}
+      }, 8000);
+    } catch (_e) {}
+    if (alertSoundOn) playBuyReadySound();
+  }
+
+  async function requestNotifyPermission() {
+    if (typeof Notification === 'undefined') return false;
+    if (Notification.permission === 'granted') {
+      notifyEnabled = true;
+      await storageSet('local', { [NOTIFY_KEY]: true });
+      return true;
+    }
+    if (Notification.permission === 'denied') return false;
+    const result = await Notification.requestPermission();
+    notifyEnabled = result === 'granted';
+    await storageSet('local', { [NOTIFY_KEY]: notifyEnabled });
+    return notifyEnabled;
+  }
+
+  async function setPauseForMs(ms) {
+    pauseUntil = Date.now() + Math.max(0, Number(ms) || 0);
+    await storageSet('local', { [PAUSE_UNTIL_KEY]: pauseUntil });
+    if (isPaused()) {
+      pauseWorkers();
+      setCheckoutStage('idle', watchingSummary());
+      await rememberStatus(`Paused for 1 hour.\nYour ${MY_WATCHES_LABEL} stay saved.`, '', { force: true });
+    } else {
+      abortWork = false;
+      if (powerOn) await resumeActiveMode();
+      await rememberStatus(watchingSummary(), 'ok', { force: true });
+    }
+    renderListenChrome();
+    publishUiSnapshot();
+  }
+
+  function publishUiSnapshot() {
+    storageSet('local', {
+      tapworthyUiSnapshot: {
+        version: VERSION,
+        powerOn,
+        autoBuy,
+        autoCheckout,
+        paused: isPaused(),
+        pauseUntil,
+        stage: checkoutStage,
+        stageDetail: checkoutStageDetail,
+        watching: watchingSummary(),
+        watchCount: autoBuyAllow === null
+          ? (autoBuyCatalogue.length || null)
+          : autoBuyAllow.size,
+        lastEvent: lastEventCard,
+        at: Date.now(),
+      },
+    }).catch(() => undefined);
+  }
+
+  function switchUiTab(tab) {
+    uiTab = tab === 'checkout' || tab === 'help' ? tab : 'listen';
+    storageSet('local', { [UI_TAB_KEY]: uiTab }).catch(() => undefined);
+    const root = rootEl;
+    if (!root) return;
+    root.querySelectorAll('[data-tsc-tab]').forEach((btn) => {
+      btn.classList.toggle('on', btn.getAttribute('data-tsc-tab') === uiTab);
+    });
+    root.querySelectorAll('[data-tsc-panel]').forEach((panel) => {
+      panel.hidden = panel.getAttribute('data-tsc-panel') !== uiTab;
+    });
+  }
+
+  function renderListenChrome() {
+    const pill = document.getElementById('tsc-state-pill');
+    const hint = document.getElementById('tsc-state-hint');
+    if (pill) {
+      if (isPaused()) {
+        pill.textContent = 'Paused';
+        pill.className = 'tsc-pill warn';
+      } else if (listeningActive()) {
+        pill.textContent = 'Listening';
+        pill.className = 'tsc-pill on';
+      } else if (powerOn) {
+        pill.textContent = 'On';
+        pill.className = 'tsc-pill';
+      } else {
+        pill.textContent = 'Off';
+        pill.className = 'tsc-pill';
+      }
+    }
+    if (hint) hint.textContent = watchingSummary();
+    const pauseBtn = document.getElementById('tsc-pause-btn');
+    if (pauseBtn) pauseBtn.textContent = isPaused() ? 'Resume now' : 'Pause 1 hour';
+    renderStageStrip();
   }
 
   function markDead(reason) {
@@ -460,27 +735,39 @@
 
   async function resumeActiveMode() {
     if (!powerOn || dead) return;
+    if (isPaused()) {
+      pauseWorkers();
+      renderListenChrome();
+      await rememberStatus(watchingSummary(), '', { force: true });
+      return;
+    }
     abortWork = false;
     if (autoBuy) {
       startAutoBuyLoop();
+      setCheckoutStage('idle', watchingSummary());
       await rememberStatus(
-        `${BUY_ON_ALERT_LABEL} on (only this mode).\nListening for channel alerts. OTP stays yours.`,
+        `${watchingSummary()}.\nListening for Tapworthy alerts. OTP stays yours.`,
         'ok',
         { force: true },
       );
+      renderListenChrome();
       return;
     }
     if (autoCheckout) {
       startProbeScanLoop(true);
+      setCheckoutStage('idle', watchingSummary());
       await rememberStatus(autoCheckoutWatchStatus(), 'ok', { force: true });
       maybeAutoCheckout();
+      renderListenChrome();
       return;
     }
+    setCheckoutStage('idle', watchingSummary());
     await rememberStatus(
-      `Extension on.\nPick Auto-checkout or ${BUY_ON_ALERT_LABEL} — only one at a time.`,
+      `Extension on.\nTurn on Auto-buy my watches and pick ${MY_WATCHES_LABEL}.`,
       '',
       { force: true },
     );
+    renderListenChrome();
   }
 
   function readSavedCard() {
@@ -2712,8 +2999,9 @@
     }
     if (powerEl) {
       powerEl.disabled = dead;
-      powerEl.title = powerOn ? 'Turn extension off' : 'Turn extension on';
+      powerEl.title = powerOn ? 'Turn listening off' : 'Turn listening on';
     }
+    renderListenChrome();
   }
 
   function friendlyDealName(watch, maxLen) {
@@ -4114,11 +4402,17 @@
     }
     const name = friendlyDealName(watch, 64);
     // Live Flipkart (this account): >50% SC banner required — same as probe.
+    setCheckoutStage('offer', name);
     await rememberStatus(`Checking SuperCoin banner…\n${name}`, 'busy', statusOpts);
     const bannerLive = await confirmLiveHighScBanner(watch);
     if (!extensionAlive()) return false;
     if (!bannerLive.ok) {
       markLiveBannerFail(watch, bannerLive.reason);
+      setCheckoutStage('failed', bannerLive.reason || 'No SuperCoin on this login');
+      pushWhyNot(bannerLive.reason || 'No high SuperCoin on this Flipkart login', {
+        productId: watch.productId,
+        title: name,
+      });
       await rememberStatus(liveBannerFailMessage(watch, bannerLive.reason), 'bad', {
         force: true,
         holdMs: 15_000,
@@ -4127,6 +4421,7 @@
       return false;
     }
     clearLiveBannerFail(watch.productId);
+    setCheckoutStage('checkout', name);
     ensureSelectedAddress(watch);
     if (!watchCanBuy(watch)) {
       await rememberStatus(
@@ -4173,12 +4468,21 @@
       // Telegram affiliate click already tracked this visit. Skip a second hop.
       if (watch.skipAffiliate) {
         clearPendingCheckout();
+        setCheckoutStage('payment', name);
         await rememberStatus(`Opening Flipkart checkout…\n${name}`, 'busy', statusOpts);
         await openBuyNowCheckout(watch.productId, listingId);
+        setCheckoutStage('otp', 'Enter OTP on this page — we never type it');
+        rememberLastEvent({
+          at: Date.now(),
+          productId: watch.productId,
+          title: name,
+          outcome: 'Opened payment — enter OTP',
+        });
         navigatingToBuy = true;
         stopBuyAlertLoop();
         return true;
       }
+      setCheckoutStage('payment', name);
       await rememberStatus(`Redirecting to the payment page…\n${name}`, 'busy', statusOpts);
       const affiliate = await resolveAffiliateBuyUrl(watch);
       if (!extensionAlive()) return false;
@@ -4390,14 +4694,6 @@
           if (token === addressResolveToken) addressResolveInFlight = false;
         });
     }
-  }
-
-  function escapeHtml(value) {
-    return String(value || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
   }
 
   function readJson(text) {
@@ -5032,6 +5328,18 @@
     const leftPage = Boolean(navigatingToBuy || (record && record.phase === 'opening'));
     const title = String((record && record.title) || event.label || '').trim();
     clearAutoBuyNotice();
+    setCheckoutStage('cancelled', title || 'False alert');
+    rememberLastEvent({
+      at: Date.now(),
+      productId: String((record && record.productId) || event.productId || ''),
+      title,
+      outcome: 'Cancelled — alert blinked',
+    });
+    pushWhyNot('Alert cancelled (blink / false alert)', {
+      productId: String((record && record.productId) || event.productId || ''),
+      title,
+    });
+    maybeNotify('Tapworthy — alert cancelled', title || 'Not buying');
     if (leftPage) {
       const onHome = location.hostname === 'www.flipkart.com'
         && (location.pathname === '/' || location.pathname === '');
@@ -5040,8 +5348,8 @@
     }
     await rememberStatus(
       title
-        ? `${BUY_ON_ALERT_LABEL} on.\n${title}\nThat alert blinked. Listening for the next one.`
-        : `${BUY_ON_ALERT_LABEL} on.\nThat alert blinked. Listening for the next one.`,
+        ? `Alert cancelled — not buying.\n${title}\nListening for the next one.`
+        : 'Alert cancelled — not buying.\nListening for the next one.',
       'ok',
       { force: true },
     );
@@ -5051,8 +5359,20 @@
   async function runAutoBuy(event) {
     const productId = String(event.productId || '').trim().toUpperCase();
     if (!productId || activeAutoBuy) return;
+    if (isPaused()) {
+      pushWhyNot('Paused — alert ignored', { productId });
+      if (event && event.id != null) await writeAutoBuyCursor(event.id);
+      return;
+    }
     // null=all, empty Set=none, else only checked ids (Clear must not fire checkout).
-    if (!autoBuyListens(productId)) return;
+    if (!autoBuyListens(productId)) {
+      pushWhyNot('Not in My watches', {
+        productId,
+        title: String(event.label || productId),
+      });
+      if (event && event.id != null) await writeAutoBuyCursor(event.id);
+      return;
+    }
     lastAutoBuyNotice = null;
     const buyUrl = String(event.buyUrl || '').trim();
     const listingId = listingIdFromUrl(buyUrl);
@@ -5086,8 +5406,13 @@
       phase: 'checking',
     };
     rememberActiveAutoBuy();
+    expandPanelForAlert();
+    setCheckoutStage('alert', title);
+    rememberLastEvent({ at: Date.now(), productId, title, outcome: 'Alert received' });
+    maybeNotify('Tapworthy alert', title);
     // Commit cursor once checkout is accepted — before navigation can unload us.
     await writeAutoBuyCursor(event.id);
+    setCheckoutStage('offer', title);
     await rememberStatus(`Checking SuperCoin banner…\n${title}`, 'busy', { force: true });
     const bannerLive = await confirmLiveHighScBanner(watch);
     if (!activeAutoBuy || activeAutoBuy.eventId !== event.id) return;
@@ -5096,6 +5421,17 @@
       lastAutoBuyNotice = activeAutoBuy;
       activeAutoBuy = null;
       rememberActiveAutoBuy();
+      setCheckoutStage('failed', bannerLive.reason || 'No SuperCoin on this login');
+      rememberLastEvent({
+        at: Date.now(),
+        productId,
+        title,
+        outcome: 'Failed — no SuperCoin offer on this login',
+      });
+      pushWhyNot(bannerLive.reason || 'No high SuperCoin on this Flipkart login', {
+        productId,
+        title,
+      });
       await rememberStatus(
         `${liveBannerFailMessage(watch, bannerLive.reason)}\nListening for the next alert…`,
         'bad',
@@ -5104,6 +5440,7 @@
       return;
     }
     clearLiveBannerFail(productId);
+    setCheckoutStage('checkout', title);
     await rememberStatus(`Opening payment…\n${title}`, 'busy', { force: true });
     const resolved = await resolveDeliverableAddresses(watch);
     if (!activeAutoBuy || activeAutoBuy.eventId !== event.id) return;
@@ -5114,6 +5451,14 @@
       lastAutoBuyNotice = activeAutoBuy;
       activeAutoBuy = null;
       rememberActiveAutoBuy();
+      setCheckoutStage('failed', 'No deliverable address');
+      rememberLastEvent({
+        at: Date.now(),
+        productId,
+        title,
+        outcome: 'Failed — address not deliverable',
+      });
+      pushWhyNot('No saved address can take this deal', { productId, title });
       await rememberStatus(
         `None of your saved addresses can take this deal.\n${friendlyDealName(watch, 64)}\nListening for the next alert…`,
         'bad',
@@ -5245,7 +5590,7 @@
     return String((watch && (watch.title || watch.label)) || watch.productId || '').trim();
   }
 
-  /** null = all deals (default / first install). Empty Set = none. Non-empty Set = some. */
+  /** null = all deals. Empty Set = none (new-install default). Non-empty Set = some. */
   function autoBuyListens(productId) {
     if (autoBuyAllow === null) return true;
     if (!autoBuyAllow.size) return false;
@@ -5262,8 +5607,8 @@
     const total = autoBuyCatalogue.length;
     if (!total) return 'No deals yet';
     if (autoBuyAllow === null || autoBuyAllow.size >= total) return `All ${total} deals`;
-    if (!autoBuyAllow.size) return '0 selected';
-    return `${autoBuyAllow.size} of ${total} selected`;
+    if (!autoBuyAllow.size) return '0 watching — pick 3–5';
+    return `${autoBuyAllow.size} of ${total} watching`;
   }
 
   function updatePickChecks() {
@@ -5294,18 +5639,24 @@
     const list = document.getElementById('tsc-auto-buy-items');
     if (!list) return;
     if (!autoBuyCatalogue.length) {
-      list.innerHTML = '<div class="tsc-pick-empty">No deals in the catalogue yet.</div>';
+      list.innerHTML = `<div class="tsc-pick-empty">No deals in the catalogue yet.<br/>Keep this tab open — we’ll load them shortly.</div>`;
       updatePickChecks();
+      renderListenChrome();
       return;
     }
-    list.innerHTML = sortedAutoBuyCatalogue().map((watch) => {
+    const noneSelected = autoBuyAllow !== null && !autoBuyAllow.size;
+    const rows = sortedAutoBuyCatalogue().map((watch) => {
       const id = String(watch.productId || '').toUpperCase();
       const title = autoBuyPickTitle(watch);
       const short = title.length > 72 ? `${title.slice(0, 69)}…` : title;
       return `<label class="tsc-pick-row" data-pid="${escapeHtml(id)}" data-title="${escapeHtml(title.toLowerCase())}"><input type="checkbox" data-pid="${escapeHtml(id)}" /><span title="${escapeHtml(title)}">${escapeHtml(short)}</span></label>`;
     }).join('');
+    list.innerHTML = (noneSelected
+      ? `<div class="tsc-pick-empty tsc-pick-hint">Pick 3–5 deals to watch. Nothing buys until you tick them. Most people start small.</div>`
+      : '') + rows;
     updatePickChecks();
     filterPickRows();
+    renderListenChrome();
   }
 
   function filterPickRows() {
@@ -5350,13 +5701,14 @@
   async function readAutoBuyAllow() {
     const stored = await storageGet('local', { [AUTO_BUY_ALLOW_KEY]: null });
     const value = stored[AUTO_BUY_ALLOW_KEY];
-    // First install / unset → all checked.
-    if (!value || value.mode === 'all') return null;
+    // First install / unset → none (safer). Explicit mode:all still watches every deal.
+    if (!value) return new Set();
+    if (value.mode === 'all') return null;
     if (value.mode === 'none') return new Set();
     if (value.mode === 'some' && Array.isArray(value.ids)) {
       return new Set(value.ids.map(id => String(id || '').trim().toUpperCase()).filter(Boolean));
     }
-    return null;
+    return new Set();
   }
 
   function bindAutoBuyPicks() {
@@ -5470,12 +5822,15 @@
       else {
         renderSwitch();
         renderScan();
+        renderListenChrome();
       }
+      setCheckoutStage('idle', watchingSummary());
       await rememberStatus(
-        'Extension off.\nModes stay as selected — turn this on to run again.',
+        'Listening off.\nModes stay as selected — turn this on to run again.',
         '',
         { force: true },
       );
+      publishUiSnapshot();
       return;
     }
     const saved = await writePowerPreference(true);
@@ -5492,7 +5847,9 @@
     }
     renderSwitch();
     renderScan();
+    renderListenChrome();
     await resumeActiveMode();
+    publishUiSnapshot();
   }
 
   async function onScanNow() {
@@ -5648,11 +6005,11 @@
           <div class="tsc-brand">
             <img class="tsc-mark" src="${markUrl}" alt="" width="34" height="34" />
             <div class="tsc-copy">
-              <b>Tapworthy SuperCoin Deals</b>
+              <b>Tapworthy</b>
               <small>SuperCoin · ${VERSION}</small>
             </div>
           </div>
-          <button type="button" class="tsc-switch" id="tsc-power" role="switch" aria-checked="false" aria-label="Toggle extension on or off">
+          <button type="button" class="tsc-switch" id="tsc-power" role="switch" aria-checked="false" aria-label="Toggle listening on or off">
             <i></i>
           </button>
         </div>
@@ -5660,28 +6017,65 @@
           <span id="tsc-state-pill" class="tsc-pill">Off</span>
           <span id="tsc-state-hint" class="tsc-hint">Ready when you are</span>
         </div>
+        <div class="tsc-stage" id="tsc-stage" hidden></div>
+        <div class="tsc-last-event" id="tsc-last-event" hidden></div>
+        <div class="tsc-tabs" role="tablist">
+          <button type="button" class="tsc-tab on" data-tsc-tab="listen" role="tab">Listen</button>
+          <button type="button" class="tsc-tab" data-tsc-tab="checkout" role="tab">Checkout</button>
+          <button type="button" class="tsc-tab" data-tsc-tab="help" role="tab">Help</button>
+        </div>
         <div class="tsc-body">
-          <div class="tsc-col-config">
-            <div class="tsc-section-label">Config</div>
-            <div class="tsc-auto-row">
+          <div data-tsc-panel="listen">
+            <div class="tsc-auto-row tsc-primary-mode">
               <div class="tsc-auto-copy">
-                <b>Auto-checkout</b>
-                <small>Wishlist deal goes live → opens payment. OTP yours.</small>
+                <b>Auto-buy my watches</b>
+                <small>Channel alert for deals you tick → opens payment. OTP stays yours.</small>
               </div>
-              <button type="button" class="tsc-switch tsc-switch-mini" id="tsc-auto-checkout" role="switch" aria-checked="false" aria-label="Toggle auto-checkout">
+              <button type="button" class="tsc-switch tsc-switch-mini" id="tsc-auto-buy" role="switch" aria-checked="false" aria-label="Toggle Auto-buy my watches">
                 <i></i>
               </button>
             </div>
-            <div class="tsc-auto-row">
-              <div class="tsc-auto-copy">
-                <b>${BUY_ON_ALERT_LABEL}</b>
-                <small>Live channel alert → opens payment. OTP stays yours.</small>
+            <details class="tsc-advanced">
+              <summary>Also watch Flipkart wishlist</summary>
+              <div class="tsc-auto-row">
+                <div class="tsc-auto-copy">
+                  <b>Wishlist Auto-checkout</b>
+                  <small>When a wishlist SuperCoin deal is ready → opens payment.</small>
+                </div>
+                <button type="button" class="tsc-switch tsc-switch-mini" id="tsc-auto-checkout" role="switch" aria-checked="false" aria-label="Toggle wishlist auto-checkout">
+                  <i></i>
+                </button>
               </div>
-              <button type="button" class="tsc-switch tsc-switch-mini" id="tsc-auto-buy" role="switch" aria-checked="false" aria-label="Toggle Buy on Alert">
-                <i></i>
-              </button>
+            </details>
+            <div class="tsc-col-alerts" id="tsc-auto-buy-picks">
+              <div class="tsc-alerts-head" id="tsc-auto-buy-picks-toggle">
+                <b>${MY_WATCHES_LABEL}</b>
+                <small>Most people watch 3–5. Nothing buys until you tick deals.</small>
+              </div>
+              <div class="tsc-auto-picks-panel" id="tsc-auto-buy-picks-panel">
+                <input id="tsc-auto-buy-search" type="search" placeholder="Search catalogue" autocomplete="off" />
+                <div class="tsc-pick-actions">
+                  <button type="button" id="tsc-auto-buy-all">Watch all</button>
+                  <button type="button" id="tsc-auto-buy-none">Clear</button>
+                  <button type="button" id="tsc-import-wishlist">Import wishlist</button>
+                  <span id="tsc-auto-buy-count"></span>
+                </div>
+                <div class="tsc-pick-list" id="tsc-auto-buy-items"></div>
+              </div>
             </div>
-            <div class="tsc-card-form" id="tsc-card-form" hidden>
+            <div class="tsc-listen-tools">
+              <button type="button" class="tsc-tool-btn" id="tsc-pause-btn">Pause 1 hour</button>
+              <button type="button" class="tsc-tool-btn" id="tsc-test-alert">Test stages</button>
+              <label class="tsc-check"><input type="checkbox" id="tsc-notify-toggle" /> Notify me</label>
+              <label class="tsc-check"><input type="checkbox" id="tsc-sound-toggle" /> Sound</label>
+            </div>
+            <details class="tsc-why-wrap">
+              <summary>Why didn’t it buy?</summary>
+              <div class="tsc-why-list" id="tsc-why-not"></div>
+            </details>
+          </div>
+          <div data-tsc-panel="checkout" hidden>
+            <div class="tsc-card-form" id="tsc-card-form">
               <div class="tsc-card-title">Card for checkout</div>
               <p class="tsc-card-note" id="tsc-card-meta">Stays on this device only. We never upload it. OTP is always yours.</p>
               <div class="tsc-card-saved" id="tsc-card-saved" hidden></div>
@@ -5704,27 +6098,24 @@
                 <button type="button" class="tsc-card-clear" id="tsc-card-clear">Clear</button>
               </div>
             </div>
+            <p class="tsc-help-line">Delivery address is chosen from your saved Flipkart addresses during checkout.</p>
+            <button type="button" class="tsc-clear tsc-scan-secondary" id="tsc-scan-btn">Check wishlist now</button>
           </div>
-          <div class="tsc-col-alerts" id="tsc-auto-buy-picks">
-            <div class="tsc-alerts-head" id="tsc-auto-buy-picks-toggle">
-              <b>Buy on Alert picks</b>
-              <small>Tick deals to buy when they alert</small>
-            </div>
-            <div class="tsc-auto-picks-panel" id="tsc-auto-buy-picks-panel">
-              <input id="tsc-auto-buy-search" type="search" placeholder="Search deals" autocomplete="off" />
-              <div class="tsc-pick-actions">
-                <button type="button" id="tsc-auto-buy-all">All</button>
-                <button type="button" id="tsc-auto-buy-none">Clear</button>
-                <span id="tsc-auto-buy-count"></span>
-              </div>
-              <div class="tsc-pick-list" id="tsc-auto-buy-items"></div>
-            </div>
+          <div data-tsc-panel="help" hidden>
+            <ol class="tsc-help-steps">
+              <li>Turn the top-right switch on (Listening).</li>
+              <li>Enable <b>Auto-buy my watches</b>.</li>
+              <li>Tick 3–5 deals under <b>${MY_WATCHES_LABEL}</b>.</li>
+              <li>Optional: save a card on Checkout tab.</li>
+              <li>When an alert hits, we open payment — <b>you enter OTP</b>.</li>
+            </ol>
+            <p class="tsc-help-line">Privacy: <a href="https://api.tapworthy.in/privacy" target="_blank" rel="noreferrer">api.tapworthy.in/privacy</a></p>
           </div>
         </div>
-        <div class="tsc-status">Add SuperCoin deals to your Flipkart wishlist, turn Auto-checkout on — we’ll open payment when one goes live. Or use Buy on Alert for channel alerts.</div>
+        <div class="tsc-status">Pick a few deals in My watches, turn Listening on — we’ll open payment when they alert. You always enter OTP.</div>
         <div class="tsc-ready" id="tsc-ready" hidden></div>
-        <button type="button" class="tsc-clear" id="tsc-scan-btn">Check now</button>
       </div>
+      <div class="tsc-onboard" id="tsc-onboard" hidden></div>
     `;
     document.documentElement.appendChild(root);
     rootEl = root;
@@ -5735,6 +6126,9 @@
     autoBuyEl = root.querySelector('#tsc-auto-buy');
     cardFormEl = root.querySelector('#tsc-card-form');
     statusEl = root.querySelector('.tsc-status');
+    stageEl = root.querySelector('#tsc-stage');
+    lastEventEl = root.querySelector('#tsc-last-event');
+    whyNotEl = root.querySelector('#tsc-why-not');
     readyEl = root.querySelector('#tsc-ready');
     scanEl = root.querySelector('#tsc-scan-btn');
     powerEl.addEventListener('click', () => {
@@ -5758,14 +6152,64 @@
         else setStatus(error instanceof Error ? error.message : String(error), 'bad');
       });
     });
-    bindAutoBuyPicks();
-    scanEl.addEventListener('click', () => {
-      unlockAudio();
-      onScanNow().catch(error => {
-        if (isContextError(error)) markDead();
-        else setStatus(error instanceof Error ? error.message : String(error), 'bad');
-      });
+    root.querySelectorAll('[data-tsc-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchUiTab(btn.getAttribute('data-tsc-tab')));
     });
+    const pauseBtn = root.querySelector('#tsc-pause-btn');
+    if (pauseBtn) {
+      pauseBtn.addEventListener('click', () => {
+        unlockAudio();
+        if (isPaused()) setPauseForMs(0);
+        else setPauseForMs(60 * 60 * 1000);
+      });
+    }
+    const testBtn = root.querySelector('#tsc-test-alert');
+    if (testBtn) {
+      testBtn.addEventListener('click', () => {
+        unlockAudio();
+        runStageDemo();
+      });
+    }
+    const notifyToggle = root.querySelector('#tsc-notify-toggle');
+    if (notifyToggle) {
+      notifyToggle.addEventListener('change', async () => {
+        if (notifyToggle.checked) {
+          const ok = await requestNotifyPermission();
+          notifyToggle.checked = ok;
+          notifyEnabled = ok;
+        } else {
+          notifyEnabled = false;
+          await storageSet('local', { [NOTIFY_KEY]: false });
+        }
+      });
+    }
+    const soundToggle = root.querySelector('#tsc-sound-toggle');
+    if (soundToggle) {
+      soundToggle.addEventListener('change', async () => {
+        alertSoundOn = Boolean(soundToggle.checked);
+        await storageSet('local', { [SOUND_KEY]: alertSoundOn });
+        if (alertSoundOn) playBuyReadySound();
+      });
+    }
+    const importBtn = root.querySelector('#tsc-import-wishlist');
+    if (importBtn) {
+      importBtn.addEventListener('click', () => {
+        unlockAudio();
+        importWishlistIntoWatches().catch((error) => {
+          setStatus(error instanceof Error ? error.message : String(error), 'bad');
+        });
+      });
+    }
+    bindAutoBuyPicks();
+    if (scanEl) {
+      scanEl.addEventListener('click', () => {
+        unlockAudio();
+        onScanNow().catch(error => {
+          if (isContextError(error)) markDead();
+          else setStatus(error instanceof Error ? error.message : String(error), 'bad');
+        });
+      });
+    }
     bindCardForm();
     bindPanelChrome(root);
     applyLayout();
@@ -5774,7 +6218,196 @@
     renderAutoBuy();
     renderCardForm();
     renderScan();
+    renderStageStrip();
+    renderLastEvent();
+    renderWhyNot();
+    renderListenChrome();
     armAudioUnlock();
+  }
+
+  function runStageDemo() {
+    const sample = 'Demo deal';
+    const steps = [
+      ['alert', sample],
+      ['offer', sample],
+      ['checkout', sample],
+      ['payment', sample],
+      ['otp', 'Enter OTP on this page — we never type it'],
+    ];
+    let i = 0;
+    const tick = () => {
+      if (dead || i >= steps.length) {
+        setTimeout(() => setCheckoutStage('idle', watchingSummary()), 1600);
+        return;
+      }
+      setCheckoutStage(steps[i][0], steps[i][1]);
+      setStatus(`${stageLabel(steps[i][0])}\n${steps[i][1]}`, i === steps.length - 1 ? 'ok' : 'busy');
+      i += 1;
+      setTimeout(tick, 700);
+    };
+    expandPanelForAlert();
+    tick();
+  }
+
+  async function importWishlistIntoWatches() {
+    setStatus('Reading Flipkart wishlist…', 'busy');
+    const wishlist = await fetchWishlistProductIds();
+    const ids = wishlist && wishlist.ok && Array.isArray(wishlist.productIds)
+      ? wishlist.productIds
+      : [];
+    if (!ids.length) {
+      setStatus(
+        (wishlist && wishlist.error) || 'No wishlist items found on this Flipkart login.',
+        'bad',
+      );
+      return;
+    }
+    if (autoBuyAllow === null) autoBuyAllow = new Set();
+    ids.forEach((id) => autoBuyAllow.add(String(id).toUpperCase()));
+    if (autoBuyCatalogue.length && autoBuyAllow.size >= autoBuyCatalogue.length) {
+      autoBuyAllow = null;
+    }
+    await saveAutoBuyAllow();
+    setStatus(
+      `Imported ${ids.length} wishlist id${ids.length === 1 ? '' : 's'} into ${MY_WATCHES_LABEL}.`,
+      'ok',
+    );
+    renderListenChrome();
+  }
+
+  function showOnboarding() {
+    const el = document.getElementById('tsc-onboard');
+    if (!el || onboarded) return;
+    let step = 0;
+    const paint = () => {
+      const screens = [
+        {
+          title: 'Welcome to Tapworthy',
+          body: 'We open Flipkart payment when your SuperCoin deal is live. <b>You always enter the bank OTP</b> — we never type it.',
+          primary: 'Continue',
+          secondary: 'Skip',
+        },
+        {
+          title: 'How will you catch deals?',
+          body: `
+            <button type="button" class="tsc-onboard-choice" data-choice="alerts"><b>Channel alerts</b><span>Recommended — tick My watches</span></button>
+            <button type="button" class="tsc-onboard-choice" data-choice="wishlist"><b>Flipkart wishlist</b><span>When a wishlist deal is ready</span></button>
+          `,
+          primary: null,
+          secondary: 'Skip',
+        },
+        {
+          title: 'Pick what to buy',
+          body: 'Use <b>My watches</b> and tick 3–5 deals. Nothing buys until you select them. You can import from wishlist anytime.',
+          primary: 'Got it',
+          secondary: 'Skip',
+        },
+        {
+          title: 'Optional card',
+          body: 'Save a card on the Checkout tab to fill Flipkart payment faster. Details stay on this device only.',
+          primary: 'Continue',
+          secondary: 'Skip',
+        },
+        {
+          title: 'You’re set',
+          body: 'Turn the top-right switch on, enable Auto-buy my watches, keep this Flipkart tab open. We’ll notify you when an alert starts checkout.',
+          primary: 'Start listening',
+          secondary: null,
+        },
+      ];
+      const screen = screens[step];
+      el.hidden = false;
+      el.innerHTML = `
+        <div class="tsc-onboard-card">
+          <div class="tsc-onboard-step">${step + 1} / ${screens.length}</div>
+          <h2>${screen.title}</h2>
+          <div class="tsc-onboard-body">${screen.body}</div>
+          <div class="tsc-onboard-actions">
+            ${screen.secondary ? `<button type="button" class="tsc-onboard-skip" data-act="skip">${screen.secondary}</button>` : ''}
+            ${screen.primary ? `<button type="button" class="tsc-onboard-next" data-act="next">${screen.primary}</button>` : ''}
+          </div>
+        </div>
+      `;
+      el.querySelectorAll('[data-choice]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const choice = btn.getAttribute('data-choice');
+          powerOn = true;
+          await writePowerPreference(true);
+          abortWork = false;
+          if (choice === 'wishlist') {
+            await exclusiveMode('autoCheckout');
+            autoCheckout = true;
+            enabled = true;
+            autoBuy = false;
+            await writeAutoCheckoutPreference(true);
+            await writeEnabledPreference(true);
+            await writeAutoBuyPreference(false);
+          } else {
+            await exclusiveMode('autoBuy');
+            autoBuy = true;
+            autoCheckout = false;
+            enabled = false;
+            await writeAutoBuyPreference(true);
+            await writeAutoCheckoutPreference(false);
+            await writeEnabledPreference(false);
+          }
+          renderSwitch();
+          renderAutoCheckout();
+          renderAutoBuy();
+          renderListenChrome();
+          step = 2;
+          paint();
+        });
+      });
+      el.querySelectorAll('[data-act]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const act = btn.getAttribute('data-act');
+          if (act === 'skip' || (act === 'next' && step >= screens.length - 1)) {
+            await finishOnboarding(act === 'next' && step >= screens.length - 1);
+            return;
+          }
+          if (act === 'next') {
+            step += 1;
+            paint();
+          }
+        });
+      });
+    };
+    paint();
+  }
+
+  async function finishOnboarding(startListening) {
+    onboarded = true;
+    await storageSet('local', { [ONBOARD_KEY]: true });
+    const el = document.getElementById('tsc-onboard');
+    if (el) {
+      el.hidden = true;
+      el.innerHTML = '';
+    }
+    if (startListening) {
+      powerOn = true;
+      await writePowerPreference(true);
+      abortWork = false;
+      if (!autoBuy && !autoCheckout) {
+        autoBuy = true;
+        await writeAutoBuyPreference(true);
+      }
+      renderSwitch();
+      renderAutoBuy();
+      renderAutoCheckout();
+      await resumeActiveMode();
+    }
+    requestNotifyPermission().catch(() => undefined);
+    setCheckoutStage('idle', watchingSummary());
+    await rememberStatus(
+      listeningActive()
+        ? `${watchingSummary()}.\nKeep this Flipkart tab open. OTP stays yours.`
+        : 'Setup done.\nTurn Listening on and pick My watches.',
+      'ok',
+      { force: true },
+    );
+    renderListenChrome();
+    publishUiSnapshot();
   }
 
   function teardown() {
@@ -6014,6 +6647,13 @@
         [LAST_STATUS_KEY]: null,
         [LEGACY_STATUS_KEY]: null,
         [LAYOUT_KEY]: null,
+        [ONBOARD_KEY]: false,
+        [NOTIFY_KEY]: false,
+        [SOUND_KEY]: false,
+        [PAUSE_UNTIL_KEY]: 0,
+        [LAST_EVENT_KEY]: null,
+        [WHY_NOT_KEY]: [],
+        [UI_TAB_KEY]: 'listen',
       });
       // Drop leftover clear/add messages from the old wishlist-sync UI.
       if (last[LEGACY_STATUS_KEY] != null) {
@@ -6024,6 +6664,23 @@
       if (layout && Number.isFinite(layout.left)) panelLeft = layout.left;
       panelCollapsed = Boolean(layout && layout.collapsed);
       applyLayout();
+
+      onboarded = Boolean(last[ONBOARD_KEY]);
+      notifyEnabled = Boolean(last[NOTIFY_KEY]);
+      alertSoundOn = Boolean(last[SOUND_KEY]);
+      pauseUntil = Number(last[PAUSE_UNTIL_KEY]) || 0;
+      lastEventCard = last[LAST_EVENT_KEY] || null;
+      whyNotLog = Array.isArray(last[WHY_NOT_KEY]) ? last[WHY_NOT_KEY] : [];
+      uiTab = last[UI_TAB_KEY] === 'checkout' || last[UI_TAB_KEY] === 'help'
+        ? last[UI_TAB_KEY]
+        : 'listen';
+      switchUiTab(uiTab);
+      const notifyToggle = document.getElementById('tsc-notify-toggle');
+      if (notifyToggle) notifyToggle.checked = notifyEnabled;
+      const soundToggle = document.getElementById('tsc-sound-toggle');
+      if (soundToggle) soundToggle.checked = alertSoundOn;
+      renderLastEvent();
+      renderWhyNot();
 
       // Only one mode — prefer Buy on Alert, then Auto-checkout.
       // Legacy "Wishlist watch" (enabled-only) migrates to Auto-checkout.
@@ -6057,7 +6714,7 @@
         powerOn = mode !== 'none';
         await writePowerPreference(powerOn);
       }
-      if (!powerOn) pauseWorkers();
+      if (!powerOn || isPaused()) pauseWorkers();
       else abortWork = false;
 
       autoBuyAllow = await readAutoBuyAllow();
@@ -6067,6 +6724,7 @@
       if (!onCheckoutPage()) clearPaymentOpened();
       renderAutoCheckout();
       renderAutoBuy();
+      renderListenChrome();
 
       // On Flipkart checkout, show assist only — no ready list / Buy.
       if (onCheckoutPage()) {
@@ -6079,20 +6737,30 @@
       renderSwitch();
       renderScan();
 
+      if (!onboarded) {
+        showOnboarding();
+      }
+
       const saved = last[LAST_STATUS_KEY];
       const savedText = saved && typeof saved.text === 'string' ? saved.text : '';
       const staleSaved = /could not be cleared|Saving to your wishlist|Added .+ to your Flipkart wishlist|Clearing Tapworthy|catalogue|probe scan|poll live stock|Extension probe/i.test(savedText);
       const staleWatchOff = /wishlist again|Wishlist watch off|All modes off|Extension off/i.test(savedText);
-      const staleAutoBuy = powerOn && autoBuy && (/^(Buy on Alert|Auto Buy)\b/i.test(savedText) || staleWatchOff || !enabled);
+      const staleAutoBuy = powerOn && autoBuy && (/^(Buy on Alert|Auto Buy|Watching|Listening)\b/i.test(savedText) || staleWatchOff || !enabled);
 
       if (!powerOn) {
         await rememberStatus(
-          'Extension off.\nModes stay as selected — turn the top-right switch on to run.',
+          'Listening off.\nModes stay as selected — turn the top-right switch on to run.',
           '',
           { force: true },
         );
+      } else if (isPaused()) {
+        await rememberStatus(watchingSummary(), '', { force: true });
       } else if (staleAutoBuy) {
-        await rememberStatus(`${BUY_ON_ALERT_LABEL} on.\nListening for channel alerts. OTP stays yours.`, 'ok', { force: true });
+        await rememberStatus(
+          `${watchingSummary()}.\nListening for Tapworthy alerts. OTP stays yours.`,
+          'ok',
+          { force: true },
+        );
       } else if (currentPageProductId()) {
         setStatus('Checking this page…', 'busy');
       } else if (savedText && !staleSaved && !(staleWatchOff && !enabled && !autoBuy && !autoCheckout)) {
@@ -6101,10 +6769,12 @@
         setStatus(autoCheckoutWatchStatus(), 'ok');
       } else {
         setStatus(
-          `Extension on.\nPick Auto-checkout or ${BUY_ON_ALERT_LABEL} — only one at a time.`,
+          `Extension on.\nTurn on Auto-buy my watches and pick ${MY_WATCHES_LABEL}.`,
           '',
         );
       }
+      setCheckoutStage(checkoutStage === 'idle' ? 'idle' : checkoutStage, checkoutStageDetail || watchingSummary());
+      publishUiSnapshot();
 
       // Buy on Alert keeps enabled=false — must NOT clear pending or resume dies on PDP.
       if (!powerOn) clearPendingCheckout();

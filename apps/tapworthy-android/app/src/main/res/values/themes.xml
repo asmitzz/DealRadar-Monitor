@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <style name="Theme.Tapworthy" parent="android:Theme.Material.NoActionBar">
+    <item name="android:statusBarColor">#0B0D17</item>
+    <item name="android:navigationBarColor">#0B0D17</item>
+    <item name="android:windowBackground">#0B0D17</item>
+    <item name="android:colorPrimary">#C6FF00</item>
+  </style>
+</resources>

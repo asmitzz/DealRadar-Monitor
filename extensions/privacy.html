@@ -93,18 +93,19 @@
       <li>
         <strong>SuperCoin Deals:</strong> product IDs from your Flipkart wishlist (used only in
         Auto-checkout to match catalogue deals), and on-device panel preferences (for example
-        master power on/off, Auto-checkout or Buy on Alert mode, which Buy on Alert picks you
-        selected — or “all” / “none”, and panel position).
+        master Listening on/off, Auto-buy my watches or Wishlist Auto-checkout mode, which My watches
+        products you selected — or “all” / “none”, notification/sound/pause preferences, and panel position).
       </li>
       <li>
-        <strong>SuperCoin Deals — Buy on Alert events:</strong> when Buy on Alert is on, the
+        <strong>SuperCoin Deals — Auto-buy / alert events:</strong> when Auto-buy my watches is on, the
         extension opens a live HTTPS event stream to
         <code>https://api.tapworthy.in/auto-buy/stream</code> and may also briefly poll
         <code>https://api.tapworthy.in/auto-buy</code> as a backup for recent buy or cancel events
         (product id, optional label, buy URL, optional related message id). Those events are created
         when our stock probe decides a deal is buyable (or after a false-alert retract). The
-        extension only starts checkout for events whose product id is allowed by your Buy on Alert
-        picks. No Flipkart cookies, card details, or addresses are sent on that stream or poll.
+        extension only starts checkout for events whose product id is allowed by your My watches
+        selection. Optional browser notifications (if you enable them) show alert titles on this device
+        only. No Flipkart cookies, card details, or addresses are sent on that stream or poll.
       </li>
       <li>
         <strong>SuperCoin Deals — optional card details (on-device only):</strong> if you choose to

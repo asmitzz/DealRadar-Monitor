@@ -10,8 +10,13 @@ export const AVAILABILITY_BANNER_MIN_PERCENT = 50;
 export const AVAILABILITY_PROBE_FILE = '.dealradar/manual-supercoin-availability-probe.json';
 export const AVAILABILITY_PROBE_PID = '.dealradar/manual-supercoin-availability-probe.pid';
 
-export const AVAILABILITY_PROBE_WORKERS = ['worker-1', 'worker-2'] as const;
+export const AVAILABILITY_PROBE_WORKERS = ['worker-1', 'worker-2', 'worker-3'] as const;
 export type AvailabilityProbeWorkerId = (typeof AVAILABILITY_PROBE_WORKERS)[number];
+
+export function isAvailabilityProbeWorkerId(value: unknown): value is AvailabilityProbeWorkerId {
+  return typeof value === 'string'
+    && (AVAILABILITY_PROBE_WORKERS as readonly string[]).includes(value);
+}
 
 /** When off (default), the loop probes only — no Telegram. */
 export function availabilityProbeTelegramEnabled(env: NodeJS.ProcessEnv = process.env) {
@@ -21,7 +26,7 @@ export function availabilityProbeTelegramEnabled(env: NodeJS.ProcessEnv = proces
 
 /**
  * Shard id for this process. Empty / unset = load all watches (legacy single probe).
- * Dual pm2 probes should pass `--worker=worker-1|worker-2` (CLI); do not put this in shared `.env`.
+ * pm2 probes should pass `--worker=worker-1|worker-2|worker-3` (CLI); do not put this in shared `.env`.
  */
 export function availabilityProbeWorkerId(
   env: NodeJS.ProcessEnv = process.env,
@@ -30,7 +35,8 @@ export function availabilityProbeWorkerId(
   if (!raw) return null;
   if (raw === 'worker-1' || raw === '1') return 'worker-1';
   if (raw === 'worker-2' || raw === '2') return 'worker-2';
-  throw new Error(`Invalid AVAILABILITY_PROBE_WORKER=${raw} (use worker-1|worker-2 or empty)`);
+  if (raw === 'worker-3' || raw === '3') return 'worker-3';
+  throw new Error(`Invalid AVAILABILITY_PROBE_WORKER=${raw} (use worker-1|worker-2|worker-3 or empty)`);
 }
 
 /** Per-worker report/pid paths so two probes do not clobber each other. */
@@ -145,7 +151,7 @@ function workerProgressFromReport(
   report: AvailabilityProbeReport,
   fallback: AvailabilityProbeWorkerId | 'legacy' = 'legacy',
 ): AvailabilityProbeWorkerProgress {
-  const worker = report.worker === 'worker-1' || report.worker === 'worker-2'
+  const worker = isAvailabilityProbeWorkerId(report.worker)
     ? report.worker
     : fallback;
   return {
@@ -171,13 +177,13 @@ function emptyWorkerProgress(worker: AvailabilityProbeWorkerId): AvailabilityPro
   };
 }
 
-/** Always show both expected dual slots when any shard report is present. */
+/** Always show all expected worker slots when any shard report is present. */
 export function padAvailabilityProbeWorkers(
   workers: AvailabilityProbeWorkerProgress[],
 ): AvailabilityProbeWorkerProgress[] {
   const byWorker = new Map(
     workers
-      .filter(worker => worker.worker === 'worker-1' || worker.worker === 'worker-2')
+      .filter(worker => isAvailabilityProbeWorkerId(worker.worker))
       .map(worker => [worker.worker, worker]),
   );
   if (!byWorker.size) return workers;
@@ -188,9 +194,9 @@ export function padAvailabilityProbeWorkers(
 
 /** Infer worker id from report path (`…worker-1.json`). */
 export function availabilityProbeWorkerFromPath(filePath: string): AvailabilityProbeWorkerId | null {
-  const match = /availability-probe\.(worker-[12])\.json$/i.exec(filePath.replace(/\\/g, '/'));
+  const match = /availability-probe\.(worker-[123])\.json$/i.exec(filePath.replace(/\\/g, '/'));
   if (!match) return null;
-  return match[1] as AvailabilityProbeWorkerId;
+  return isAvailabilityProbeWorkerId(match[1]) ? match[1] : null;
 }
 
 /**
@@ -226,13 +232,13 @@ export function resolveAvailabilityProbeReports(input: {
   const byWorker = new Map<AvailabilityProbeWorkerId, AvailabilityProbeReport>();
   for (const report of input.shards) {
     const worker = report.worker;
-    if (worker !== 'worker-1' && worker !== 'worker-2') continue;
+    if (!isAvailabilityProbeWorkerId(worker)) continue;
     byWorker.set(worker, markStaleAvailabilityProbeReport(report, nowMs));
   }
-  const worker1 = byWorker.get('worker-1');
-  const worker2 = byWorker.get('worker-2');
-  if (worker1 && worker2) {
-    const merged = mergeAvailabilityProbeReports([worker1, worker2]);
+  // Prefer multi-shard merge when 2+ shard reports exist. A lone leftover shard
+  // must not mask a live legacy monolith.
+  if (byWorker.size >= 2) {
+    const merged = mergeAvailabilityProbeReports([...byWorker.values()]);
     // Only warn when a shard file was readable but is not live (dead PID / stale
     // heartbeat). Do not warn for transient parse gaps — those are empty slots
     // handled below, and mid-write races should be fixed by atomic report saves.
@@ -251,7 +257,7 @@ export function resolveAvailabilityProbeReports(input: {
 
   // Lone shard without legacy: show progress, but skip the incomplete warning —
   // a single missing sibling is often a transient JSON read during save.
-  const only = worker1 ?? worker2;
+  const only = [...byWorker.values()][0];
   if (!only) return emptyAvailabilityProbeReport();
   const merged = mergeAvailabilityProbeReports([only]);
   return {
@@ -302,9 +308,7 @@ export function mergeAvailabilityProbeReports(
     .sort()
     .at(-1) ?? null;
   const rawWorkers = live.map(report => workerProgressFromReport(report));
-  const sharded = rawWorkers.some(
-    worker => worker.worker === 'worker-1' || worker.worker === 'worker-2',
-  );
+  const sharded = rawWorkers.some(worker => isAvailabilityProbeWorkerId(worker.worker));
   const workers = sharded ? padAvailabilityProbeWorkers(rawWorkers) : undefined;
   return {
     status,
