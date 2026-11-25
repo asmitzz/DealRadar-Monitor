@@ -226,7 +226,10 @@ test('formats price-change Telegram headers in English', () => {
   });
   assert.match(increased, /<b>Price increased<\/b>/);
   assert.match(increased, /Price: ₹7,999 → ₹8,299/);
-  assert.match(increased, /<a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/);
+  assert.match(
+    increased,
+    /Affiliate link: <a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/,
+  );
   assert.doesNotMatch(increased, /Back in stock/);
 
   const decreased = formatManualSupercoinStockTelegramMessage({

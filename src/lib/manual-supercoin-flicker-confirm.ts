@@ -112,7 +112,7 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
   const name = escapeHtml((input.label || input.productId || 'Deal').trim() || 'Deal');
   const buyUrl = String(input.buyUrl || '').trim();
   const buyLink = buyUrl
-    ? `<a href="${escapeHtml(buyUrl)}">${escapeHtml(buyUrl)}</a>`
+    ? `Affiliate link: <a href="${escapeHtml(buyUrl)}">${escapeHtml(buyUrl)}</a>`
     : null;
   const duration = input.blinkedMs != null && Number.isFinite(input.blinkedMs)
     ? formatFlickerBlinkSeconds(input.blinkedMs)

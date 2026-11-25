@@ -222,7 +222,7 @@ export function formatManualSupercoinStockTelegramMessage(input: {
   supercoinPercentage: number | null;
   seller: string;
   locationCount: number;
-  /** Affiliate / buy URL shown under the title (buttons still use the same URL). */
+  /** Affiliate / buy URL labeled under the title (buttons still use the same URL). */
   buyUrl?: string | null;
   /** True only after an earlier alert + out-of-stock gap (not first discovery). */
   isRestock?: boolean;
@@ -234,7 +234,7 @@ export function formatManualSupercoinStockTelegramMessage(input: {
   const percent = input.supercoinPercentage != null ? formatPercent(input.supercoinPercentage) : null;
   const buyUrl = String(input.buyUrl || '').trim();
   const buyLink = buyUrl
-    ? `<a href="${escapeHtml(buyUrl)}">${escapeHtml(buyUrl)}</a>`
+    ? `Affiliate link: <a href="${escapeHtml(buyUrl)}">${escapeHtml(buyUrl)}</a>`
     : null;
   const header = input.priceChange === 'increased'
     ? 'Price increased'

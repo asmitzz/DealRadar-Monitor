@@ -21,7 +21,10 @@ test('false-alert copy is user-facing English', () => {
   assert.match(text, /False alert/);
   assert.match(text, /blinked for 9 seconds/);
   assert.match(text, /Titan Analog Watch/);
-  assert.match(text, /<a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/);
+  assert.match(
+    text,
+    /Affiliate link: <a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/,
+  );
   assert.doesNotMatch(text, /sorry|Notify Me|OOS|false blink|few seconds/i);
 
   const singular = formatManualSupercoinFlickerGoneMessage({
