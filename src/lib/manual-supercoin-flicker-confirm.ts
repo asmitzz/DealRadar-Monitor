@@ -164,9 +164,10 @@ export function formatFlickerBlinkSeconds(ageMs: number) {
 }
 
 /**
- * OOS edit copy (keeps stock-alert layout: title → gap → affiliate → Price):
- * - Live duration &lt; confirm window (default 12s) → False alert + `1s` / `2min 4s` …
- * - Otherwise → Out of stock + same duration style
+ * OOS edit copy — same body as stock alert, then timing:
+ * Title → Affiliate → Price → SuperCoins → Seller → Tap View locations →
+ * `⏱️ Went out of stock in 2min 15s`
+ * No False alert / Out of stock header.
  */
 export function formatManualSupercoinFlickerGoneMessage(input: {
   label?: string | null;
@@ -180,9 +181,9 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
   seller?: string | null;
   /** How long the deal was live before OOS (ms since Telegram post). */
   blinkedMs?: number | null;
-  /** False-alert vs sustained-OOS threshold (default confirm Ms = 12s). */
+  /** @deprecated Ignored — no False-alert header anymore. */
   falseAlertMs?: number | null;
-  /** When true, drop the ⏱️ Went OOS / out of stock line (old-message cleanup). */
+  /** When true, drop the timing line (old-message cleanup). */
   omitTiming?: boolean;
 }) {
   const name = escapeHtml((input.label || input.productId || 'Deal').trim() || 'Deal');
@@ -205,23 +206,13 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
   const sellerLine = sellerRaw ? `Seller: ${escapeHtml(sellerRaw)}` : null;
   const hasDuration = input.blinkedMs != null && Number.isFinite(input.blinkedMs);
   const duration = hasDuration ? formatFlickerLiveDuration(Number(input.blinkedMs)) : null;
-  const falseAlertMs = input.falseAlertMs != null && Number.isFinite(input.falseAlertMs)
-    ? Math.max(0, Number(input.falseAlertMs))
-    : availabilityProbeFlickerConfirmMs();
-  // Unknown duration → sustained OOS (never fake "8s" / "1s").
-  const isFalseAlert = hasDuration && Number(input.blinkedMs) < falseAlertMs;
-  const header = isFalseAlert ? 'False alert' : 'Out of stock';
   const timing = input.omitTiming
     ? null
     : duration == null
       ? `⏱️ Went out of stock`
-      : isFalseAlert
-        ? `⏱️ Went OOS in ${duration}`
-        : `⏱️ Went out of stock in ${duration}`;
+      : `⏱️ Went out of stock in ${duration}`;
 
   return [
-    `<b>${header}</b>`,
-    ``,
     `<b>${name}</b>`,
     buyLink ? `` : null,
     buyLink,

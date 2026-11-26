@@ -12,71 +12,49 @@ import {
   resetManualSupercoinFlickerConfirmForTests,
 } from '../src/lib/manual-supercoin-flicker-confirm';
 
-test('OOS copy: 1s/2min 4s + Price + title/affiliate gap; <12s False alert', () => {
+test('OOS copy: title → affiliate → Price → SuperCoins → Seller → Tap → timing', () => {
   const early = formatManualSupercoinFlickerGoneMessage({
     label: 'Titan Analog Watch',
     productId: 'WAT123',
     buyUrl: 'https://fkrt.co/exampleBuy',
-    price: 1999,
+    price: 1495,
     coinAmount: 1481,
     supercoinPercentage: 99.06,
     seller: 'BrillareScience',
     blinkedMs: 9_400,
-    falseAlertMs: 12_000,
   });
-  assert.match(early, /False alert/);
-  assert.match(early, /⏱️ Went OOS in 9s/);
-  assert.match(early, /<b>Titan Analog Watch<\/b>/);
-  assert.match(early, /Price: ₹1,999/);
-  assert.match(early, /SuperCoins back: ₹1,481 \(99\.06%\)/);
-  assert.match(early, /Seller: BrillareScience/);
-  assert.match(early, /Tap View locations for delivery pincodes\./);
-  assert.match(
+  assert.equal(
     early,
-    /Seller: BrillareScience\n\nTap View locations for delivery pincodes\.\n\n⏱️ Went OOS in 9s/,
+    [
+      '<b>Titan Analog Watch</b>',
+      '',
+      'Affiliate link: <a href="https://fkrt.co/exampleBuy">https://fkrt.co/exampleBuy</a>',
+      '',
+      'Price: ₹1,495',
+      '',
+      'SuperCoins back: ₹1,481 (99.06%)',
+      '',
+      'Seller: BrillareScience',
+      '',
+      'Tap View locations for delivery pincodes.',
+      '',
+      '⏱️ Went out of stock in 9s',
+    ].join('\n'),
   );
-  assert.match(
-    early,
-    /Affiliate link: <a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/,
-  );
-  // One blank line between bold title and Affiliate link.
-  assert.match(
-    early,
-    /<b>Titan Analog Watch<\/b>\n\nAffiliate link:/,
-  );
-  assert.doesNotMatch(early, /Out of stock|Went out of stock|blinked for|sorry|a few seconds/i);
-
-  const atEight = formatManualSupercoinFlickerGoneMessage({
-    label: 'Titan',
-    blinkedMs: 8_000,
-    falseAlertMs: 12_000,
-  });
-  assert.match(atEight, /False alert/);
-  assert.match(atEight, /⏱️ Went OOS in 8s/);
+  assert.doesNotMatch(early, /False alert|<b>Out of stock<\/b>|Went OOS in/i);
 
   const sustained = formatManualSupercoinFlickerGoneMessage({
     label: 'Titan Analog Watch',
     buyUrl: 'https://fkrt.co/exampleBuy',
     price: 2499,
     blinkedMs: 135_000,
-    falseAlertMs: 12_000,
   });
-  assert.match(sustained, /Out of stock/);
   assert.match(sustained, /⏱️ Went out of stock in 2min 15s/);
-  assert.match(sustained, /Price: ₹2,499/);
   assert.doesNotMatch(sustained, /False alert|Went OOS in/i);
 
-  const singular = formatManualSupercoinFlickerGoneMessage({
-    label: 'Titan',
-    blinkedMs: 1_200,
-    falseAlertMs: 12_000,
-  });
-  assert.match(singular, /⏱️ Went OOS in 1s$/m);
-
-  const fallback = formatManualSupercoinFlickerGoneMessage({ label: 'Titan', falseAlertMs: 12_000 });
-  assert.match(fallback, /Out of stock/);
+  const fallback = formatManualSupercoinFlickerGoneMessage({ label: 'Titan' });
   assert.match(fallback, /⏱️ Went out of stock$/m);
-  assert.doesNotMatch(fallback, /False alert|Went OOS in|8s|1s/i);
+  assert.doesNotMatch(fallback, /False alert|Went OOS in/i);
 });
 
 test('formatFlickerLiveDuration uses 1s / 2min 4s / 1hr 2min 2s', () => {
