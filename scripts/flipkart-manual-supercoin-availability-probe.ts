@@ -386,6 +386,9 @@ async function applyProbeStockAndMaybeNotify(input: {
       label: watch.title || watch.label,
       buyUrl: readyAffiliateBuyUrlForManualSupercoinWatch(watch),
       price: nextPrice,
+      coinAmount: offer.coinAmount ?? watch.coinAmount,
+      supercoinPercentage: watch.supercoinPercentage,
+      seller: seller ?? watch.seller,
       fallbackMessageId: inStock ? null : watch.lastTelegramMessageId,
       // Only edit OOS when a real stock notify was stamped (not after prior retract cleared it).
       fallbackLiveAtMs: Number.isFinite(liveAtMs) ? liveAtMs : null,
@@ -608,6 +611,9 @@ async function applyProbeStockAndMaybeNotify(input: {
             label: watch.title || watch.label,
             buyUrl,
             price: nextPrice,
+            coinAmount: offer.coinAmount ?? watch.coinAmount,
+            supercoinPercentage: watch.supercoinPercentage,
+            seller,
           });
           console.log(JSON.stringify({
             event: 'availability_telegram_notified',

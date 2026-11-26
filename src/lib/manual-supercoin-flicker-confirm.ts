@@ -18,6 +18,9 @@ export type ManualSupercoinFlickerPending = {
   buyUrl?: string | null;
   /** Flipkart price kept on OOS edit (same as stock alert). */
   price?: number | null;
+  coinAmount?: number | null;
+  supercoinPercentage?: number | null;
+  seller?: string | null;
 };
 
 const pendingByProduct = new Map<string, ManualSupercoinFlickerPending>();
@@ -75,6 +78,9 @@ export function armManualSupercoinFlickerConfirm(input: {
   label?: string | null;
   buyUrl?: string | null;
   price?: number | null;
+  coinAmount?: number | null;
+  supercoinPercentage?: number | null;
+  seller?: string | null;
   nowMs?: number;
 }) {
   if (!availabilityProbeFlickerConfirmEnabled()) return;
@@ -89,6 +95,9 @@ export function armManualSupercoinFlickerConfirm(input: {
       productId: existing.productId,
       buyUrl: existing.buyUrl,
       price: existing.price,
+      coinAmount: existing.coinAmount,
+      supercoinPercentage: existing.supercoinPercentage,
+      seller: existing.seller,
       blinkedMs,
     });
   }
@@ -99,6 +108,9 @@ export function armManualSupercoinFlickerConfirm(input: {
     label: input.label ?? null,
     buyUrl: input.buyUrl ?? null,
     price: input.price ?? null,
+    coinAmount: input.coinAmount ?? null,
+    supercoinPercentage: input.supercoinPercentage ?? null,
+    seller: input.seller ?? null,
   });
 }
 
@@ -140,6 +152,12 @@ function formatFlickerPriceInr(value: number) {
   }).format(value);
 }
 
+function formatFlickerPercent(value: number) {
+  return Number.isInteger(value)
+    ? String(value)
+    : value.toFixed(2).replace(/\.?0+$/, '');
+}
+
 /** @deprecated prefer {@link formatFlickerLiveDuration}. */
 export function formatFlickerBlinkSeconds(ageMs: number) {
   return formatFlickerLiveDuration(ageMs);
@@ -157,10 +175,15 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
   buyUrl?: string | null;
   /** Flipkart price — kept on OOS edit like the live stock alert. */
   price?: number | null;
+  coinAmount?: number | null;
+  supercoinPercentage?: number | null;
+  seller?: string | null;
   /** How long the deal was live before OOS (ms since Telegram post). */
   blinkedMs?: number | null;
   /** False-alert vs sustained-OOS threshold (default confirm Ms = 12s). */
   falseAlertMs?: number | null;
+  /** When true, drop the ⏱️ Went OOS / out of stock line (old-message cleanup). */
+  omitTiming?: boolean;
 }) {
   const name = escapeHtml((input.label || input.productId || 'Deal').trim() || 'Deal');
   const buyUrl = String(input.buyUrl || '').trim();
@@ -171,6 +194,15 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
   const priceLine = priceNum != null && Number.isFinite(priceNum) && priceNum > 0
     ? `Price: ${formatFlickerPriceInr(priceNum)}`
     : null;
+  const coinNum = input.coinAmount == null ? null : Number(input.coinAmount);
+  const pctNum = input.supercoinPercentage == null ? null : Number(input.supercoinPercentage);
+  const coinLine = coinNum != null && Number.isFinite(coinNum)
+    ? `SuperCoins back: ${formatFlickerPriceInr(coinNum)}${
+      pctNum != null && Number.isFinite(pctNum) ? ` (${formatFlickerPercent(pctNum)}%)` : ''
+    }`
+    : null;
+  const sellerRaw = String(input.seller || '').trim();
+  const sellerLine = sellerRaw ? `Seller: ${escapeHtml(sellerRaw)}` : null;
   const hasDuration = input.blinkedMs != null && Number.isFinite(input.blinkedMs);
   const duration = hasDuration ? formatFlickerLiveDuration(Number(input.blinkedMs)) : null;
   const falseAlertMs = input.falseAlertMs != null && Number.isFinite(input.falseAlertMs)
@@ -179,11 +211,13 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
   // Unknown duration → sustained OOS (never fake "8s" / "1s").
   const isFalseAlert = hasDuration && Number(input.blinkedMs) < falseAlertMs;
   const header = isFalseAlert ? 'False alert' : 'Out of stock';
-  const timing = duration == null
-    ? `⏱️ Went out of stock`
-    : isFalseAlert
-      ? `⏱️ Went OOS in ${duration}`
-      : `⏱️ Went out of stock in ${duration}`;
+  const timing = input.omitTiming
+    ? null
+    : duration == null
+      ? `⏱️ Went out of stock`
+      : isFalseAlert
+        ? `⏱️ Went OOS in ${duration}`
+        : `⏱️ Went out of stock in ${duration}`;
 
   return [
     `<b>${header}</b>`,
@@ -194,6 +228,10 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
     buyLink ? `` : null,
     priceLine,
     priceLine ? `` : null,
+    coinLine,
+    coinLine ? `` : null,
+    sellerLine,
+    sellerLine && timing ? `` : null,
     timing,
   ].filter((line) => line != null).join('\n');
 }
@@ -208,8 +246,12 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
   productId?: string | null;
   buyUrl?: string | null;
   price?: number | null;
+  coinAmount?: number | null;
+  supercoinPercentage?: number | null;
+  seller?: string | null;
   blinkedMs?: number | null;
   falseAlertMs?: number | null;
+  omitTiming?: boolean;
 }) {
   const config = getTelegramConfig();
   if (!config) {
@@ -220,8 +262,12 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
     productId: input.productId,
     buyUrl: input.buyUrl,
     price: input.price,
+    coinAmount: input.coinAmount,
+    supercoinPercentage: input.supercoinPercentage,
+    seller: input.seller,
     blinkedMs: input.blinkedMs,
     falseAlertMs: input.falseAlertMs,
+    omitTiming: input.omitTiming,
   });
   // Never strip location buttons on OOS / False alert edits.
   const productId = String(input.productId || '').trim();
@@ -305,6 +351,9 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
   label?: string | null;
   buyUrl?: string | null;
   price?: number | null;
+  coinAmount?: number | null;
+  supercoinPercentage?: number | null;
+  seller?: string | null;
   nowMs?: number;
   confirmMs?: number;
   /** @deprecated Ignored — retracts always edit. Kept so callers/tests still compile. */
@@ -367,6 +416,9 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
     productId: input.productId,
     buyUrl: input.buyUrl ?? pending?.buyUrl,
     price: input.price ?? pending?.price,
+    coinAmount: input.coinAmount ?? pending?.coinAmount,
+    supercoinPercentage: input.supercoinPercentage ?? pending?.supercoinPercentage,
+    seller: input.seller ?? pending?.seller,
     blinkedMs: age,
     falseAlertMs: windowMs,
   });
