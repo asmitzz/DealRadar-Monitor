@@ -87,16 +87,17 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
     ? `Affiliate link: <a href="${escapeHtml(buyUrl)}">${escapeHtml(buyUrl)}</a>`
     : null;
   const priceNum = input.price == null ? null : Number(input.price);
-  const priceLine = priceNum != null && Number.isFinite(priceNum) && priceNum > 0
+  const pricePart = priceNum != null && Number.isFinite(priceNum) && priceNum > 0
     ? `Price: ${formatFlickerPriceInr(priceNum)}`
     : null;
   const coinNum = input.coinAmount == null ? null : Number(input.coinAmount);
   const pctNum = input.supercoinPercentage == null ? null : Number(input.supercoinPercentage);
-  const coinLine = coinNum != null && Number.isFinite(coinNum)
+  const coinPart = coinNum != null && Number.isFinite(coinNum)
     ? `SuperCoins back: ${formatFlickerPriceInr(coinNum)}${
       pctNum != null && Number.isFinite(pctNum) ? ` (${formatFlickerPercent(pctNum)}%)` : ''
     }`
     : null;
+  const priceCoinLine = [pricePart, coinPart].filter(Boolean).join(' | ') || null;
   const sellerRaw = String(input.seller || '').trim();
   const sellerLine = sellerRaw ? `Seller: ${escapeHtml(sellerRaw)}` : null;
   const hasDuration = input.blinkedMs != null && Number.isFinite(input.blinkedMs);
@@ -112,10 +113,8 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
     buyLink ? `` : null,
     buyLink,
     buyLink ? `` : null,
-    priceLine,
-    priceLine ? `` : null,
-    coinLine,
-    coinLine ? `` : null,
+    priceCoinLine,
+    priceCoinLine ? `` : null,
     sellerLine,
     ``,
     `Tap View locations for delivery pincodes.`,

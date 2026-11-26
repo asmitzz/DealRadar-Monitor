@@ -243,23 +243,23 @@ export function formatManualSupercoinStockTelegramMessage(input: {
       : input.isRestock
         ? 'Back in stock'
         : null;
-  const priceLine = input.price != null && input.previousPrice != null && input.priceChange
+  const pricePart = input.price != null && input.previousPrice != null && input.priceChange
     ? `Price: ${formatMoney(input.previousPrice)} → ${formatMoney(input.price)}`
     : input.price != null
       ? `Price: ${formatMoney(input.price)}`
       : null;
+  const coinPart = input.coinAmount != null
+    ? `SuperCoins back: ${formatMoney(input.coinAmount)}${percent ? ` (${percent}%)` : ''}`
+    : null;
+  const priceCoinLine = [pricePart, coinPart].filter(Boolean).join(' | ') || null;
   const lines = [
     ...(header ? [`<b>${header}</b>`, ``] : []),
     `<b>${name}</b>`,
     buyLink ? `` : null,
     buyLink,
     buyLink ? `` : null,
-    priceLine,
-    priceLine ? `` : null,
-    input.coinAmount != null
-      ? `SuperCoins back: ${formatMoney(input.coinAmount)}${percent ? ` (${percent}%)` : ''}`
-      : null,
-    input.coinAmount != null ? `` : null,
+    priceCoinLine,
+    priceCoinLine ? `` : null,
     `Seller: ${seller}`,
     ``,
     `Tap View locations for delivery pincodes.`,
