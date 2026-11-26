@@ -228,7 +228,7 @@ test('formats price-change Telegram headers in English', () => {
   assert.match(increased, /Price: ₹7,999 → ₹8,299/);
   assert.match(
     increased,
-    /Affiliate link: <a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/,
+    /Affiliate link: https:\/\/fkrt\.co\/exampleBuy/,
   );
   assert.match(
     increased,

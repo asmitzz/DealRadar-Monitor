@@ -234,7 +234,8 @@ export function formatManualSupercoinStockTelegramMessage(input: {
   const percent = input.supercoinPercentage != null ? formatPercent(input.supercoinPercentage) : null;
   const buyUrl = String(input.buyUrl || '').trim();
   const buyLink = buyUrl
-    ? `Affiliate link: <a href="${escapeHtml(buyUrl)}">${escapeHtml(buyUrl)}</a>`
+    // Plain URL (not <a href>) — Telegram auto-linkifies it; avoids extra "Open link" confirm that HTML anchors often trigger on shortener domains.
+    ? `Affiliate link: ${escapeHtml(buyUrl)}`
     : null;
   const header = input.priceChange === 'increased'
     ? 'Price increased'

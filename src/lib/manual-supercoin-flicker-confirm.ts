@@ -84,7 +84,8 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
   const name = escapeHtml((input.label || input.productId || 'Deal').trim() || 'Deal');
   const buyUrl = String(input.buyUrl || '').trim();
   const buyLink = buyUrl
-    ? `Affiliate link: <a href="${escapeHtml(buyUrl)}">${escapeHtml(buyUrl)}</a>`
+    // Plain URL (not <a href>) — Telegram auto-linkifies it; avoids extra "Open link" confirm that HTML anchors often trigger on shortener domains.
+    ? `Affiliate link: ${escapeHtml(buyUrl)}`
     : null;
   const priceNum = input.price == null ? null : Number(input.price);
   const pricePart = priceNum != null && Number.isFinite(priceNum) && priceNum > 0

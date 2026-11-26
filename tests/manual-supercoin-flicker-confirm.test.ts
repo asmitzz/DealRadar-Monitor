@@ -23,7 +23,7 @@ test('OOS copy: title → affiliate → Price → SuperCoins → Seller → Tap 
     [
       '<b>Titan Analog Watch</b>',
       '',
-      'Affiliate link: <a href="https://fkrt.co/exampleBuy">https://fkrt.co/exampleBuy</a>',
+      'Affiliate link: https://fkrt.co/exampleBuy',
       '',
       'Price: ₹1,495 | SuperCoins back: ₹1,481 (99.06%)',
       '',
