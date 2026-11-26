@@ -3,7 +3,6 @@ import test from 'node:test';
 import {
   armManualSupercoinFlickerConfirm,
   availabilityProbeFlickerConfirmMs,
-  availabilityProbeFlickerDeleteMs,
   clearManualSupercoinFlickerPending,
   formatFlickerLiveDuration,
   formatManualSupercoinFlickerGoneMessage,
@@ -80,22 +79,6 @@ test('confirm Ms rejects 0 / clamps to min', () => {
   );
 });
 
-test('delete Ms env kept for compat (retract no longer deletes)', () => {
-  assert.equal(availabilityProbeFlickerDeleteMs({} as NodeJS.ProcessEnv), 8_000);
-  assert.equal(
-    availabilityProbeFlickerDeleteMs({ AVAILABILITY_PROBE_FLICKER_DELETE_MS: '' } as NodeJS.ProcessEnv),
-    8_000,
-  );
-  assert.equal(
-    availabilityProbeFlickerDeleteMs({ AVAILABILITY_PROBE_FLICKER_DELETE_MS: '   ' } as NodeJS.ProcessEnv),
-    8_000,
-  );
-  assert.equal(
-    availabilityProbeFlickerDeleteMs({ AVAILABILITY_PROBE_FLICKER_DELETE_MS: '8000' } as NodeJS.ProcessEnv),
-    8_000,
-  );
-});
-
 test('flicker pending arms and confirms after window while still buyable', async () => {
   resetManualSupercoinFlickerConfirmForTests();
   process.env.AVAILABILITY_PROBE_FLICKER_CONFIRM = 'on';
@@ -128,7 +111,7 @@ test('flicker pending arms and confirms after window while still buyable', async
   clearManualSupercoinFlickerPending('WAT1');
 });
 
-test('OOS under 8s edits (never deletes); Telegram fail keeps pending for retry', async () => {
+test('OOS at any age edits (never deletes); Telegram fail keeps pending for retry', async () => {
   resetManualSupercoinFlickerConfirmForTests();
   process.env.AVAILABILITY_PROBE_FLICKER_CONFIRM = 'on';
   delete process.env.TELEGRAM_BOT_TOKEN;
@@ -148,7 +131,6 @@ test('OOS under 8s edits (never deletes); Telegram fail keeps pending for retry'
     label: 'Early blink',
     nowMs: t0 + 6_000,
     confirmMs: 12_000,
-    deleteMs: 8_000,
   });
   assert.equal(early.action, 'retracted');
   if (early.action === 'retracted') {
@@ -173,7 +155,6 @@ test('OOS under 8s edits (never deletes); Telegram fail keeps pending for retry'
     label: 'Late blink',
     nowMs: t0 + 9_000,
     confirmMs: 12_000,
-    deleteMs: 8_000,
   });
   assert.equal(late.action, 'retracted');
   if (late.action === 'retracted') {
@@ -238,7 +219,6 @@ test('OOS after confirm window still retries retract and keeps pending on fail',
     inStock: false,
     nowMs: t0 + 13_000,
     confirmMs: 12_000,
-    deleteMs: 8_000,
   });
   assert.equal(out.action, 'retracted');
   if (out.action === 'retracted') {

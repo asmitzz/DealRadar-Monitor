@@ -4,7 +4,6 @@ import {
   editTelegramMessageText,
   escapeHtml,
   getTelegramConfig,
-  tryDeleteTelegramMessage,
 } from './telegram';
 
 /** Pending fast Telegram posts awaiting sustained buyable confirmation. */
@@ -24,7 +23,7 @@ export type ManualSupercoinFlickerPending = {
 };
 
 const pendingByProduct = new Map<string, ManualSupercoinFlickerPending>();
-/** Avoid re-hitting Telegram every probe pass after a successful False-alert edit. */
+/** Avoid re-hitting Telegram every probe pass after a successful OOS edit. */
 const retractedMessageIds = new Set<number>();
 
 function isTelegramNotModified(error: unknown): boolean {
@@ -32,14 +31,11 @@ function isTelegramNotModified(error: unknown): boolean {
   return /message is not modified/i.test(message);
 }
 
-/** Default confirm window after a fast post (~2–3 dual-probe passes @ ~3–4s wall). */
-export const AVAILABILITY_PROBE_FLICKER_CONFIRM_MS_DEFAULT = 12_000;
-
 /**
- * Legacy env threshold (was: OOS younger than this → delete). Kept for config
- * compat only — retracts always edit to False alert now (never delete).
+ * Confirm window after a fast stock post: still buyable past this → drop pending.
+ * OOS at any age always edits the channel post (never deletes).
  */
-export const AVAILABILITY_PROBE_FLICKER_DELETE_MS_DEFAULT = 8_000;
+export const AVAILABILITY_PROBE_FLICKER_CONFIRM_MS_DEFAULT = 12_000;
 
 const CONFIRM_MS_MIN = 1_000;
 const CONFIRM_MS_MAX = 120_000;
@@ -50,20 +46,6 @@ export function availabilityProbeFlickerConfirmMs(env: NodeJS.ProcessEnv = proce
     return Math.min(CONFIRM_MS_MAX, Math.max(CONFIRM_MS_MIN, Math.trunc(raw)));
   }
   return AVAILABILITY_PROBE_FLICKER_CONFIRM_MS_DEFAULT;
-}
-
-export function availabilityProbeFlickerDeleteMs(env: NodeJS.ProcessEnv = process.env) {
-  const confirmMs = availabilityProbeFlickerConfirmMs(env);
-  // Important: Number('') === 0. Treat unset/blank as default — otherwise every
-  // OOS retract becomes "edit" (age < 0 never true), even at 2s blinks.
-  const rawStr = env.AVAILABILITY_PROBE_FLICKER_DELETE_MS;
-  if (rawStr != null && String(rawStr).trim() !== '') {
-    const raw = Number(rawStr);
-    if (Number.isFinite(raw) && raw >= 0) {
-      return Math.min(confirmMs, Math.trunc(raw));
-    }
-  }
-  return Math.min(confirmMs, AVAILABILITY_PROBE_FLICKER_DELETE_MS_DEFAULT);
 }
 
 /** When false, skip arm/retract (tests / emergency). Default on. */
@@ -181,8 +163,6 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
   seller?: string | null;
   /** How long the deal was live before OOS (ms since Telegram post). */
   blinkedMs?: number | null;
-  /** @deprecated Ignored — no False-alert header anymore. */
-  falseAlertMs?: number | null;
   /** When true, drop the timing line (old-message cleanup). */
   omitTiming?: boolean;
 }) {
@@ -230,7 +210,7 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
 }
 
 /**
- * Best-effort edit to “False alert”.
+ * Best-effort OOS caption edit (stock body + Went out of stock timing).
  * Photo posts need caption edit; text posts use editMessageText.
  */
 export async function editManualSupercoinFlickerGoneMessage(input: {
@@ -243,7 +223,6 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
   supercoinPercentage?: number | null;
   seller?: string | null;
   blinkedMs?: number | null;
-  falseAlertMs?: number | null;
   omitTiming?: boolean;
 }) {
   const config = getTelegramConfig();
@@ -259,10 +238,9 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
     supercoinPercentage: input.supercoinPercentage,
     seller: input.seller,
     blinkedMs: input.blinkedMs,
-    falseAlertMs: input.falseAlertMs,
     omitTiming: input.omitTiming,
   });
-  // Never strip location buttons on OOS / False alert edits.
+  // Always keep View locations / Last known locations.
   const productId = String(input.productId || '').trim();
   const inlineKeyboard = productId
     ? manualSupercoinStockInlineKeyboard('', productId)
@@ -309,33 +287,13 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
   }
 }
 
-export async function deleteManualSupercoinFlickerMessage(input: { messageId: number }) {
-  const config = getTelegramConfig();
-  if (!config) {
-    return { deleted: false as const, reason: 'telegram_not_configured' as const };
-  }
-  const result = await tryDeleteTelegramMessage({
-    chatId: config.chatId,
-    messageId: input.messageId,
-    config,
-  });
-  if (result.deleted) return { deleted: true as const };
-  return {
-    deleted: false as const,
-    reason: result.reason,
-    error: 'error' in result ? result.error : undefined,
-  };
-}
-
 /**
  * Call each probe pass for a product.
- * - Still buyable inside window → keep pending.
+ * - Still buyable inside confirm window → keep pending.
  * - Past window still buyable → confirm (drop pending).
- * - Not buyable with in-memory pending → edit to False alert / Went OOS (HH:MM:SS)
- * - Not buyable after confirm / probe restart → same edit via fallbackMessageId
- *   **only when fallbackLiveAtMs is set** (a real stock notify was stamped). Prevents
- *   re-editing already-OOS posts after restart when last_stock_notified_at was cleared.
- * - Never deletes the channel post.
+ * - Not buyable → edit channel post to stock body + Went out of stock timing (never delete).
+ * - After confirm / probe restart → same edit via fallbackMessageId only when
+ *   fallbackLiveAtMs is set (real stock notify was stamped).
  * - Telegram fail → keep pending for retry when pending existed.
  */
 export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
@@ -349,8 +307,6 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
   seller?: string | null;
   nowMs?: number;
   confirmMs?: number;
-  /** @deprecated Ignored — retracts always edit. Kept so callers/tests still compile. */
-  deleteMs?: number;
   /**
    * When in-memory pending was lost (restart / confirmed), still edit this channel
    * message on OOS. Typically `last_telegram_message_id`.
@@ -413,7 +369,6 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
     supercoinPercentage: input.supercoinPercentage ?? pending?.supercoinPercentage,
     seller: input.seller ?? pending?.seller,
     blinkedMs: age,
-    falseAlertMs: windowMs,
   });
   const ok = edit.edited;
   const error = edit.edited ? undefined : ('error' in edit ? edit.error : edit.reason);

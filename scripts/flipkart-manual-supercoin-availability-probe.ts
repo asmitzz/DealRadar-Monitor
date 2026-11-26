@@ -373,9 +373,9 @@ async function applyProbeStockAndMaybeNotify(input: {
     ? Math.max(1, Number(watch.stockDeliverableCount ?? 0) || 1)
     : 0;
 
-  // Fast post / confirmed alert → if buyable flips off: edit to False alert +
-  // ⏱️ Went OOS in … (never delete). fallbackMessageId covers probe restarts
-  // and post-confirm OOS when in-memory flicker pending is gone.
+  // Fast post / confirmed alert → if buyable flips off: edit caption to
+  // stock body + ⏱️ Went out of stock in … (never delete). fallbackMessageId
+  // covers probe restarts / post-confirm OOS when in-memory pending is gone.
   if (telegramEnabled) {
     const liveAtMs = watch.lastStockNotifiedAt
       ? Date.parse(watch.lastStockNotifiedAt)

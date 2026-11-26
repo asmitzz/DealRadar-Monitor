@@ -77,9 +77,7 @@ async function main() {
       coinAmount: row.coinAmount,
       supercoinPercentage: row.supercoinPercentage,
       seller: row.seller,
-      // Force Out of stock header (not False alert) + no timing line.
       blinkedMs: 60_000,
-      falseAlertMs: 12_000,
       omitTiming: true,
     });
     if (result.edited) {

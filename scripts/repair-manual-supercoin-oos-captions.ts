@@ -78,7 +78,6 @@ async function main() {
       buyUrl,
       price: row.price,
       blinkedMs,
-      falseAlertMs: 12_000,
     };
     if (dryRun) {
       console.log(JSON.stringify({
