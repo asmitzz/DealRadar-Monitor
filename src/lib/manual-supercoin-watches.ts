@@ -87,8 +87,8 @@ export type ManualSupercoinWatch = {
   scanNotify: boolean;
   /** When true, probe needs 3 consecutive matching passes before Telegram notify / Notify-Me clear. */
   notifyDebounce: boolean;
-  /** Availability-probe shard: worker-1 | worker-2 | worker-3. */
-  probeWorker: 'worker-1' | 'worker-2' | 'worker-3';
+  /** Availability-probe shard: worker-1 | worker-2 | worker-3 | worker-4. */
+  probeWorker: 'worker-1' | 'worker-2' | 'worker-3' | 'worker-4';
 };
 
 export type ManualSupercoinCheck = {
@@ -435,8 +435,8 @@ export async function listManualSupercoinWatches(options?: {
   bannerOnly?: boolean;
   /** When false, skip heavy stock_pins payloads (panel polling). Default true. */
   includeStockPins?: boolean;
-  /** Availability-probe shard filter (worker-1 | worker-2 | worker-3). */
-  probeWorker?: 'worker-1' | 'worker-2' | 'worker-3' | null;
+  /** Availability-probe shard filter (worker-1 | worker-2 | worker-3 | worker-4). */
+  probeWorker?: 'worker-1' | 'worker-2' | 'worker-3' | 'worker-4' | null;
 }) {
   const clauses: string[] = [];
   const params: string[] = [];

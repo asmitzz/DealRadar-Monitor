@@ -18,6 +18,7 @@ export const VM_AVAILABILITY_PROBE_SHARD_FILES = [
   '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-1.json',
   '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-2.json',
   '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-3.json',
+  '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-4.json',
 ] as const;
 
 export function vmLogFile(source: VmLogSource) {

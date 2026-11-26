@@ -55,7 +55,7 @@ import { query } from '../src/lib/db';
 import { publishExtensionAutoBuyEvent } from '../src/lib/extension-auto-buy';
 
 /**
- * Shard only via CLI `--worker=worker-1|worker-2|worker-3` (pm2 args).
+ * Shard only via CLI `--worker=worker-1|…|worker-4` (pm2 args).
  * Shared `.env` AVAILABILITY_PROBE_WORKER is ignored so a legacy single probe
  * cannot accidentally filter to half the catalogue.
  */
@@ -748,6 +748,16 @@ async function main() {
     const cookie = await flipkartCookieHeader();
     const watches = await loadProbeWatches();
     if (!watches.length) {
+      // Keep shard heartbeat alive so empty workers (e.g. standby w4) stay "running".
+      report.status = 'running';
+      report.total = 0;
+      report.done = 0;
+      report.current = null;
+      report.error = null;
+      await save(report);
+      console.log(
+        `pass ${report.pass} idle empty worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'}`,
+      );
       await new Promise(resolve => setTimeout(resolve, 3000));
       continue;
     }

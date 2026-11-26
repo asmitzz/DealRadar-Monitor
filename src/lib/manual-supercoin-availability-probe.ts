@@ -10,7 +10,7 @@ export const AVAILABILITY_BANNER_MIN_PERCENT = 50;
 export const AVAILABILITY_PROBE_FILE = '.dealradar/manual-supercoin-availability-probe.json';
 export const AVAILABILITY_PROBE_PID = '.dealradar/manual-supercoin-availability-probe.pid';
 
-export const AVAILABILITY_PROBE_WORKERS = ['worker-1', 'worker-2', 'worker-3'] as const;
+export const AVAILABILITY_PROBE_WORKERS = ['worker-1', 'worker-2', 'worker-3', 'worker-4'] as const;
 export type AvailabilityProbeWorkerId = (typeof AVAILABILITY_PROBE_WORKERS)[number];
 
 export function isAvailabilityProbeWorkerId(value: unknown): value is AvailabilityProbeWorkerId {
@@ -26,7 +26,7 @@ export function availabilityProbeTelegramEnabled(env: NodeJS.ProcessEnv = proces
 
 /**
  * Shard id for this process. Empty / unset = load all watches (legacy single probe).
- * pm2 probes should pass `--worker=worker-1|worker-2|worker-3` (CLI); do not put this in shared `.env`.
+ * pm2 probes should pass `--worker=worker-1|…|worker-4` (CLI); do not put this in shared `.env`.
  */
 export function availabilityProbeWorkerId(
   env: NodeJS.ProcessEnv = process.env,
@@ -36,7 +36,8 @@ export function availabilityProbeWorkerId(
   if (raw === 'worker-1' || raw === '1') return 'worker-1';
   if (raw === 'worker-2' || raw === '2') return 'worker-2';
   if (raw === 'worker-3' || raw === '3') return 'worker-3';
-  throw new Error(`Invalid AVAILABILITY_PROBE_WORKER=${raw} (use worker-1|worker-2|worker-3 or empty)`);
+  if (raw === 'worker-4' || raw === '4') return 'worker-4';
+  throw new Error(`Invalid AVAILABILITY_PROBE_WORKER=${raw} (use worker-1|worker-2|worker-3|worker-4 or empty)`);
 }
 
 /** Per-worker report/pid paths so two probes do not clobber each other. */
@@ -194,7 +195,7 @@ export function padAvailabilityProbeWorkers(
 
 /** Infer worker id from report path (`…worker-1.json`). */
 export function availabilityProbeWorkerFromPath(filePath: string): AvailabilityProbeWorkerId | null {
-  const match = /availability-probe\.(worker-[123])\.json$/i.exec(filePath.replace(/\\/g, '/'));
+  const match = /availability-probe\.(worker-[1-4])\.json$/i.exec(filePath.replace(/\\/g, '/'));
   if (!match) return null;
   return isAvailabilityProbeWorkerId(match[1]) ? match[1] : null;
 }
@@ -286,8 +287,10 @@ export function mergeAvailabilityProbeReports(
     : errored
       ? 'error'
       : (live[0]?.status ?? 'idle');
-  // Min pass ≈ completed full dual-shard cycles when shards drift after restarts.
-  const passes = live.map(report => report.pass || 0);
+  // Min pass ≈ completed full cycles across shards that actually have work.
+  // Idle empty shards (total=0) must not pin merged pass at 0.
+  const probing = live.filter(report => (report.total || 0) > 0);
+  const passes = (probing.length ? probing : live).map(report => report.pass || 0);
   const pass = passes.length ? Math.min(...passes) : 0;
   const done = live.reduce((sum, report) => sum + (report.done || 0), 0);
   const total = live.reduce((sum, report) => sum + (report.total || 0), 0);
