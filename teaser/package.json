@@ -1,0 +1,13 @@
+{
+  "name": "tapworthy-eternal-sbi-teaser",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cinematic 9:16 research teaser for Tapworthy x Eternal SBI Card",
+  "scripts": {
+    "record": "node record.mjs",
+    "serve": "npx --yes serve -l 4173 ."
+  },
+  "dependencies": {
+    "playwright": "^1.56.1"
+  }
+}
