@@ -10,14 +10,24 @@ import {
 import type { BlinkDealAppStatus } from './blinkdeal-status';
 import { getTelegramConfig, sendTelegramMessage } from './telegram';
 
-/** Default OFF. Set FF_BLINKDEAL_TELEGRAM=true to post LIVE/ended channel alerts. */
+/**
+ * Dedicated BlinkDeal channel only — never uses stock-alert TELEGRAM_CHAT_ID.
+ * Set BLINKDEAL_TELEGRAM_CHAT_ID=-100…
+ */
+export function getBlinkDealTelegramChatId(): string | null {
+  const dedicated = String(process.env.BLINKDEAL_TELEGRAM_CHAT_ID || '').trim();
+  return dedicated || null;
+}
+
+/** BlinkDeal Live/End always go to Telegram when bot + BlinkDeal chat are configured. */
 export function blinkdealTelegramAlertsEnabled(): boolean {
   const raw = String(
-    process.env.FF_BLINKDEAL_TELEGRAM || process.env.BLINKDEAL_TELEGRAM_ALERTS || '',
+    process.env.FF_BLINKDEAL_TELEGRAM || process.env.BLINKDEAL_TELEGRAM_ALERTS || 'true',
   )
     .trim()
     .toLowerCase();
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+  if (raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') return false;
+  return Boolean(getTelegramConfig()?.botToken && getBlinkDealTelegramChatId());
 }
 
 export type BlinkDealTelegramDispatchResult = {
@@ -25,9 +35,10 @@ export type BlinkDealTelegramDispatchResult = {
   sent: number;
   skipped: string[];
   errors: string[];
+  chatId: string | null;
 };
 
-/** Catalogue for Top 5 — Neon snapshot from cart (never fetch Myntra from notify/VM). */
+/** Catalogue for Top 10 — Neon snapshot from Android/cart (never fetch Myntra from notify/VM). */
 export function resolveBlinkDealTelegramProducts(input: {
   next: BlinkDealAppStatus;
   previous: BlinkDealAppStatus;
@@ -55,11 +66,11 @@ async function liveText(
 }
 
 /**
- * When `app_settings.blinkdeal_status` flips, post Telegram:
- * - activated/changed → live + top 5 cheapest (₹/g) from stored catalogue products
- * - ended → "Blinkdeal ended in xx mins"
+ * When `app_settings.blinkdeal_status` flips, post Telegram to the BlinkDeal channel:
+ * - activated/changed → Live + top 10 (affiliate links)
+ * - ended → End template
  *
- * Does not fetch Myntra — cart writes `products` onto the status payload.
+ * Replaces ntfy for BlinkDeal events. Does not fetch Myntra.
  */
 export async function dispatchBlinkDealStatusTelegram(input: {
   previous: BlinkDealAppStatus;
@@ -67,21 +78,31 @@ export async function dispatchBlinkDealStatusTelegram(input: {
   /** Optional catalogue products (full worker already has them). */
   products?: BlinkDealProduct[];
 }): Promise<BlinkDealTelegramDispatchResult> {
-  // Hard rule: identical blinkdeal_status ⇒ zero Telegram traffic.
+  const chatId = getBlinkDealTelegramChatId();
   const events = deriveBlinkDealStatusEvents(input.previous, input.next);
   const result: BlinkDealTelegramDispatchResult = {
     events,
     sent: 0,
     skipped: [],
     errors: [],
+    chatId,
   };
   if (!events.length) {
     result.skipped.push('status_unchanged');
     return result;
   }
 
-  if (!getTelegramConfig()) {
+  const config = getTelegramConfig();
+  if (!config?.botToken) {
     result.skipped.push('telegram_not_configured');
+    return result;
+  }
+  if (!chatId) {
+    result.skipped.push('blinkdeal_chat_not_configured');
+    return result;
+  }
+  if (!blinkdealTelegramAlertsEnabled()) {
+    result.skipped.push('telegram_ff_off');
     return result;
   }
 
@@ -92,8 +113,10 @@ export async function dispatchBlinkDealStatusTelegram(input: {
         : await liveText(event, input.products);
       await sendTelegramMessage({
         text,
+        chatId,
         parseMode: 'HTML',
-        disableWebPagePreview: false,
+        disableWebPagePreview: true,
+        config,
       });
       result.sent += 1;
     } catch (error) {
@@ -101,4 +124,20 @@ export async function dispatchBlinkDealStatusTelegram(input: {
     }
   }
   return result;
+}
+
+/** Ops/test helper — post plain HTML to the BlinkDeal channel. */
+export async function sendBlinkDealTelegramRaw(text: string): Promise<void> {
+  const config = getTelegramConfig();
+  const chatId = getBlinkDealTelegramChatId();
+  if (!config?.botToken || !chatId) {
+    throw new Error('BlinkDeal Telegram bot/chat not configured');
+  }
+  await sendTelegramMessage({
+    text,
+    chatId,
+    parseMode: 'HTML',
+    disableWebPagePreview: true,
+    config,
+  });
 }

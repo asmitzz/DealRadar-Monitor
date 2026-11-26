@@ -1,7 +1,16 @@
 import type { BlinkDealProduct } from './blinkdeal';
 import { convertWithExtraPe } from './extrape-provider';
+import {
+  compareProductRateToMarket,
+  fetchIndian24kGoldMarketRate,
+  formatInrPerGram,
+  formatVsMarketSummary,
+  GOLD_MARKET_RATE_SOURCE,
+  type GoldMarketRate,
+  type VsMarketComparison,
+} from './gold-market-rate';
 
-const MAX_DEALS = 5;
+const MAX_DEALS = 10;
 /** Prefer Kalyan/Malabar when ₹/g is within this band of the cheaper rival. */
 const NEAR_TIE_RUPEES_PER_GRAM = 40;
 
@@ -31,6 +40,7 @@ export type PreparedBlinkDealNotification = {
   liveMessage: string;
   deals: BlinkDealNotificationDeal[];
   spotRatePerGram: number | null;
+  marketRate: GoldMarketRate | null;
   skuCount: number;
 };
 
@@ -51,12 +61,93 @@ export function directMyntraProductUrl(productId: number): string {
   return `https://www.myntra.com/${productId}`;
 }
 
+export const BLINKDEAL_LIVE_TITLE = '⚡ Myntra Blinkdeal is LIVE!';
+export const BLINKDEAL_ENDED_TITLE = '⏹️ Myntra Blinkdeal Ended';
+export const BLINKDEAL_LIVE_CTA = '🔥 Grab these deals now before they sell out!';
+export const BLINKDEAL_AFFILIATE_NOTE =
+  'All links are affiliate links — at no extra cost to you.';
+export const BLINKDEAL_ENDED_BODY =
+  'The Myntra Blinkdeal window has ended. Watch for the next drop.';
+
+/** Prefer higher-% codes in the Live header (60 > 8 > 6). */
+export function blinkDealLiveCouponLabel(codes: readonly string[]): string {
+  const normalized = [...new Set(
+    codes.map((code) => code.trim().toUpperCase()).filter(Boolean),
+  )];
+  if (!normalized.length) return 'BLINKDEAL';
+  const rank = (code: string) => {
+    if (code === 'BLINKDEAL60') return 60;
+    if (code === 'BLINKDEAL8') return 8;
+    if (code === 'BLINKDEAL6') return 6;
+    const match = code.match(/BLINKDEAL(\d+)/);
+    return match ? Number(match[1]) : 0;
+  };
+  return [...normalized].sort((a, b) => rank(b) - rank(a) || a.localeCompare(b))[0];
+}
+
+export function blinkDealLiveTitle(codes: readonly string[] = []): string {
+  const coupon = blinkDealLiveCouponLabel(codes);
+  return `${BLINKDEAL_LIVE_TITLE}\nCoupon: ${coupon}`;
+}
+
 function compactRupees(value: number): string {
   return new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency: 'INR',
     maximumFractionDigits: 0,
   }).format(value).replace(/^₹/, 'Rs ');
+}
+
+/** Cleaner Telegram money line — keep the ₹ symbol. */
+function telegramRupees(value: number): string {
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: 0,
+  }).format(Math.round(value));
+}
+
+function telegramProductMeta(product: BlinkDealProduct): string {
+  const bits: string[] = [];
+  const weight = weightLabel(product);
+  if (weight) bits.push(weight.replace(' ', '')); // 10g
+  if (Number.isFinite(product.couponPrice)) bits.push(telegramRupees(product.couponPrice));
+  const rate = product.effectivePricePerFineGram;
+  if (rate != null && Number.isFinite(rate) && rate > 0) {
+    bits.push(`${telegramRupees(Math.round(rate))}/g`);
+  }
+  bits.push(stockLabel(product));
+  return bits.join(' · ');
+}
+
+function vsMarketForProduct(
+  product: BlinkDealProduct,
+  marketRate: GoldMarketRate | null | undefined,
+): VsMarketComparison | null {
+  return compareProductRateToMarket(
+    product.effectivePricePerFineGram,
+    marketRate?.ratePerGram,
+  );
+}
+
+function telegramVsMarketPlain(vs: VsMarketComparison): string {
+  const icon = vs.belowMarket || vs.atMarket ? '🟢' : '🔴';
+  return `${icon} ${formatVsMarketSummary(vs)}`;
+}
+
+function telegramVsMarketHtml(vs: VsMarketComparison): string {
+  const icon = vs.belowMarket || vs.atMarket ? '🟢' : '🔴';
+  return `${icon} <i>${escapeHtml(formatVsMarketSummary(vs))}</i>`;
+}
+
+function telegramInventoryLine(product: BlinkDealProduct): string {
+  if (product.available === false) return '📦 Left: out of stock';
+  if (typeof product.inventoryCount === 'number' && product.inventoryCount >= 0) {
+    const unit = product.inventoryCount === 1 ? 'unit' : 'units';
+    return `📦 Left: ${product.inventoryCount} ${unit}`;
+  }
+  if (product.available === true) return '📦 Left: in stock';
+  return '📦 Left: qty n/a';
 }
 
 function truncateName(name: string, max = 64): string {
@@ -71,7 +162,40 @@ function stockLabel(product: BlinkDealProduct): string {
     return `${product.inventoryCount} left`;
   }
   if (product.available === true) return 'in stock';
-  return 'stock unknown';
+  return 'qty n/a';
+}
+
+function weightLabel(product: BlinkDealProduct): string | null {
+  const weight = product.weightGrams;
+  if (weight == null || !Number.isFinite(weight) || weight <= 0) return null;
+  const rounded = Number.isInteger(weight) ? String(weight) : String(Math.round(weight * 100) / 100);
+  return `${rounded} g`;
+}
+
+/** Screenshot style: `1 Gram` / `5 Gram`. */
+function weightLabelTelegram(product: BlinkDealProduct): string | null {
+  const weight = product.weightGrams;
+  if (weight == null || !Number.isFinite(weight) || weight <= 0) return null;
+  const rounded = Number.isInteger(weight) ? String(weight) : String(Math.round(weight * 100) / 100);
+  return `${rounded} Gram`;
+}
+
+function pricePerGramLabel(product: BlinkDealProduct): string | null {
+  const rate = product.effectivePricePerFineGram;
+  if (rate == null || !Number.isFinite(rate) || rate <= 0) return null;
+  return `${compactRupees(Math.round(rate))}/g`;
+}
+
+/** Scannable meta line — skips missing weight/qty gracefully. */
+export function formatBlinkDealProductMeta(product: BlinkDealProduct): string {
+  const parts: string[] = [];
+  const weight = weightLabel(product);
+  if (weight) parts.push(weight);
+  if (Number.isFinite(product.couponPrice)) parts.push(compactRupees(product.couponPrice));
+  const perGram = pricePerGramLabel(product);
+  if (perGram) parts.push(perGram);
+  parts.push(stockLabel(product));
+  return parts.join(' · ');
 }
 
 export function formatLiveDuration(ms: number): string {
@@ -102,7 +226,7 @@ function productDisplayName(product: BlinkDealProduct): string {
 }
 
 function isExcludedTopWeight(weightGrams: number | null | undefined): boolean {
-  // 20g bars rarely deliver on Blinkdeal — skip so the next picks fill Top 5 / Telegram.
+  // 20g bars rarely deliver on Blinkdeal — skip so the next picks fill Top 10 / Telegram.
   return weightGrams != null && Math.round(Number(weightGrams)) === 20;
 }
 
@@ -221,12 +345,16 @@ export function buildBlinkDealExpiredMessage(
 }
 
 /** Channel copy when Blinkdeal leaves active. */
-export function buildBlinkDealEndedTelegramMessage(liveDurationMs: number | null): string {
-  if (liveDurationMs == null || liveDurationMs < 0) {
-    return 'Blinkdeal ended';
-  }
-  const mins = Math.max(1, Math.round(liveDurationMs / 60_000));
-  return `Blinkdeal ended in ${mins} min${mins === 1 ? '' : 's'}`;
+export function buildBlinkDealEndedTelegramMessage(_liveDurationMs: number | null = null): string {
+  return [
+    `<b>${escapeHtml(BLINKDEAL_ENDED_TITLE)}</b>`,
+    escapeHtml(BLINKDEAL_ENDED_BODY),
+  ].join('\n');
+}
+
+/** Plain-text End body for ntfy. */
+export function buildBlinkDealEndedNtfyBody(): string {
+  return BLINKDEAL_ENDED_BODY;
 }
 
 function escapeHtml(value: string): string {
@@ -236,88 +364,183 @@ function escapeHtml(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
-export function buildBlinkDealNotificationMessage(
-  codes: string[],
-  products: BlinkDealProduct[],
-  deals: BlinkDealNotificationDeal[],
-  options: {
-    spotRate?: GoodreturnsGoldRate;
-    skuCount?: number;
-  } = {},
-): string {
-  const spot = options.spotRate ?? { ratePerGram: null, sourceOk: false, error: 'unavailable' };
-  const skuCount = options.skuCount ?? products.filter((product) =>
-    product.available !== false && is24K(product),
-  ).length;
-
-  const code = codes[0] ?? 'Gold coupon';
-  const percent = medianCouponPercent(code, products);
-  const codeLabel = percent != null ? `${code} (${percent}% off)` : code;
-
-  const lines = [
-    buildBlinkDealRateLine(spot),
-    '',
-    `${codeLabel}: ${skuCount} SKUs carry it. Best in-stock 24K picks, cheapest per gram first (Kalyan and Malabar win near ties):`,
-    '',
-  ];
-
-  if (!deals.length) {
-    lines.push('No in-stock 24K product with complete weight and price data was found.');
-    return lines.join('\n');
-  }
-
-  deals.forEach(({ product, link }, index) => {
-    const weight = product.weightGrams as number;
-    const perGram = Math.round(product.effectivePricePerFineGram as number);
-    lines.push(
-      `${index + 1}. ${truncateName(productDisplayName(product))}`,
-      `${compactRupees(product.couponPrice)} for ${weight} g = ${compactRupees(perGram)}/g, ${stockLabel(product)}`,
-      link,
-    );
-  });
-
-  return lines.join('\n');
+function affiliateHref(link: string): string {
+  // Telegram HTML — keep raw URL in href; escape only the visible label.
+  return link.trim();
 }
 
-/** Telegram HTML: live banner + top 5 cheapest by ₹/g. */
-export function buildBlinkDealTelegramLiveMessage(
-  codes: string[],
-  products: BlinkDealProduct[],
+/** Plain-text Live body — vertical screenshot layout. */
+export function buildBlinkDealLivePlainMessage(
   deals: BlinkDealNotificationDeal[],
   options: {
-    spotRate?: GoodreturnsGoldRate;
-    skuCount?: number;
+    includeTitle?: boolean;
+    codes?: readonly string[];
+    marketRate?: GoldMarketRate | null;
   } = {},
 ): string {
-  const spot = options.spotRate ?? { ratePerGram: null, sourceOk: false, error: 'unavailable' };
-  const code = codes[0] ?? 'BLINKDEAL';
-  const percent = medianCouponPercent(code, products);
-  const codeLabel = percent != null ? `${code} (${percent}% off)` : code;
+  const lines: string[] = [];
+  if (options.includeTitle !== false) {
+    lines.push(BLINKDEAL_LIVE_TITLE);
+    lines.push(`Coupon: ${blinkDealLiveCouponLabel(options.codes ?? [])}`, '');
+  }
 
-  const lines = [
-    '<b>Blinkdeal is live with the top 5 cheapest (by ₹/g)</b>',
-    escapeHtml(buildBlinkDealRateLine(spot)),
-    escapeHtml(codeLabel),
-    '',
-  ];
+  const market = options.marketRate ?? null;
+  if (market && Number.isFinite(market.ratePerGram) && market.ratePerGram > 0) {
+    lines.push(`🪙 LIVE 24K GOLD RATE: ${formatInrPerGram(market.ratePerGram)}/g`, '');
+  }
 
   if (!deals.length) {
-    lines.push('No in-stock 24K picks with complete weight/price yet — open Myntra gold coin.');
-    lines.push('https://www.myntra.com/gold-coin');
+    lines.push(
+      'Top picks are still loading — open Myntra gold coin and check BlinkDeal coupons.',
+      'https://www.myntra.com/gold-coin',
+      '',
+      BLINKDEAL_LIVE_CTA,
+      '',
+      BLINKDEAL_AFFILIATE_NOTE,
+    );
     return lines.join('\n');
   }
 
   deals.forEach(({ product, link }, index) => {
-    const weight = product.weightGrams as number;
-    const perGram = Math.round(product.effectivePricePerFineGram as number);
+    const weight = weightLabelTelegram(product);
+    const name = truncateName(productDisplayName(product), 56);
+    const title = weight ? `${name} – ${weight}` : name;
+    const rate = product.effectivePricePerFineGram;
+    const vs = vsMarketForProduct(product, market);
+    lines.push(`${index + 1}. ${title}`);
+    if (Number.isFinite(product.couponPrice)) {
+      lines.push(`💰 Price: ${telegramRupees(product.couponPrice)}`);
+    }
+    if (rate != null && Number.isFinite(rate) && rate > 0) {
+      lines.push(`📊 Rate: ${telegramRupees(Math.round(rate))}/g`);
+    }
+    if (vs) lines.push(telegramVsMarketPlain(vs));
+    lines.push(telegramInventoryLine(product));
+    lines.push(`🔗 Buy Now: ${link}`, '');
+  });
+  lines.push(BLINKDEAL_LIVE_CTA, '', BLINKDEAL_AFFILIATE_NOTE);
+  return lines.join('\n').trimEnd();
+}
+
+/** Live plain template — includes IBJA 24K rate when available. */
+export function buildBlinkDealNotificationMessage(
+  codes: string[],
+  _products: BlinkDealProduct[],
+  deals: BlinkDealNotificationDeal[],
+  options: {
+    spotRate?: GoodreturnsGoldRate;
+    marketRate?: GoldMarketRate | null;
+    skuCount?: number;
+  } = {},
+): string {
+  return buildBlinkDealLivePlainMessage(deals, {
+    includeTitle: true,
+    codes,
+    marketRate: options.marketRate
+      ?? (options.spotRate?.ratePerGram != null
+        ? {
+            ratePerGram: options.spotRate.ratePerGram,
+            purity: '999',
+            karat: '24K',
+            currency: 'INR',
+            rateDate: null,
+            session: null,
+            fetchedAt: new Date().toISOString(),
+            sourceName: 'goodreturns.in',
+            sourceUrl: 'https://www.goodreturns.in/gold-rates/',
+            attribution: 'goodreturns.in',
+            cached: false,
+            stale: false,
+          }
+        : null),
+  });
+}
+
+/**
+ * Telegram HTML Live card.
+ * TG supports bold/italic/code/links only — no font sizes or colors.
+ */
+export function buildBlinkDealTelegramLiveMessage(
+  codes: string[],
+  _products: BlinkDealProduct[],
+  deals: BlinkDealNotificationDeal[],
+  options: {
+    spotRate?: GoodreturnsGoldRate;
+    marketRate?: GoldMarketRate | null;
+    skuCount?: number;
+  } = {},
+): string {
+  const coupon = blinkDealLiveCouponLabel(codes);
+  const market = options.marketRate
+    ?? (options.spotRate?.ratePerGram != null
+      ? {
+          ratePerGram: options.spotRate.ratePerGram,
+          purity: '999',
+          karat: '24K',
+          currency: 'INR' as const,
+          rateDate: null,
+          session: null,
+          fetchedAt: new Date().toISOString(),
+          sourceName: 'goodreturns.in',
+          sourceUrl: 'https://www.goodreturns.in/gold-rates/',
+          attribution: 'goodreturns.in',
+          cached: false,
+          stale: false,
+        }
+      : null);
+
+  // Vertical screenshot layout — one field per line (never “5g · ₹… · ₹…/g”).
+  const lines = [
+    `<b>${escapeHtml(BLINKDEAL_LIVE_TITLE)}</b>`,
+    `Coupon: <code>${escapeHtml(coupon)}</code>`,
+    '',
+  ];
+
+  if (market && Number.isFinite(market.ratePerGram) && market.ratePerGram > 0) {
     lines.push(
-      `<b>${index + 1}.</b> ${escapeHtml(truncateName(productDisplayName(product)))}`,
-      escapeHtml(`${compactRupees(product.couponPrice)} for ${weight} g = ${compactRupees(perGram)}/g · ${stockLabel(product)}`),
-      link,
+      `🪙 <i>LIVE 24K GOLD RATE: ${escapeHtml(formatInrPerGram(market.ratePerGram))}/g</i>`,
+      '',
     );
+  }
+
+  if (!deals.length) {
+    lines.push(
+      'Top picks are still loading — check Myntra gold coin.',
+      'https://www.myntra.com/gold-coin',
+      '',
+      `<b>${escapeHtml(BLINKDEAL_LIVE_CTA)}</b>`,
+      '',
+      `<i>${escapeHtml(BLINKDEAL_AFFILIATE_NOTE)}</i>`,
+    );
+    return lines.join('\n');
+  }
+
+  deals.forEach(({ product, link }, index) => {
+    const weight = weightLabelTelegram(product);
+    const name = escapeHtml(truncateName(productDisplayName(product), 52));
+    const title = weight ? `${name} – ${escapeHtml(weight)}` : name;
+    const rate = product.effectivePricePerFineGram;
+    const vs = vsMarketForProduct(product, market);
+    const href = escapeHtml(affiliateHref(link));
+
+    lines.push(`<i>${index + 1}. ${title}</i>`);
+    if (Number.isFinite(product.couponPrice)) {
+      lines.push(`💰 Price: ${escapeHtml(telegramRupees(product.couponPrice))}`);
+    }
+    if (rate != null && Number.isFinite(rate) && rate > 0) {
+      lines.push(`📊 Rate: ${escapeHtml(telegramRupees(Math.round(rate)))}/g`);
+    }
+    if (vs) lines.push(telegramVsMarketHtml(vs));
+    lines.push(escapeHtml(telegramInventoryLine(product)));
+    lines.push(`🔗 Buy Now: <a href="${href}">Affiliate Link</a>`, '');
   });
 
-  return lines.join('\n');
+  lines.push(
+    `<b>${escapeHtml(BLINKDEAL_LIVE_CTA)}</b>`,
+    '',
+    `<i>${escapeHtml(BLINKDEAL_AFFILIATE_NOTE)}</i>`,
+  );
+  return lines.join('\n').trimEnd();
 }
 
 export async function prepareBlinkDealTelegramLiveMessage(
@@ -326,18 +549,21 @@ export async function prepareBlinkDealTelegramLiveMessage(
   options: {
     spotRatePerGram?: number | null;
     fetchSpotRate?: () => Promise<GoodreturnsGoldRate>;
+    fetchMarketRate?: () => Promise<GoldMarketRate | null>;
+    marketRate?: GoldMarketRate | null;
     convertAffiliate?: (productUrl: string) => Promise<string>;
   } = {},
 ): Promise<string> {
-  const prepared = await prepareBlinkDealNotification(codes, products, options);
-  const spot = {
-    ratePerGram: prepared.spotRatePerGram,
-    sourceOk: prepared.spotRatePerGram != null,
-    error: prepared.spotRatePerGram == null ? 'unavailable' : null,
-  };
+  const prepared = await prepareBlinkDealNotification(codes, products, {
+    spotRatePerGram: options.spotRatePerGram,
+    fetchSpotRate: options.fetchSpotRate,
+    fetchMarketRate: options.fetchMarketRate,
+    marketRate: options.marketRate,
+    convertAffiliate: options.convertAffiliate,
+  });
   return buildBlinkDealTelegramLiveMessage(codes, products, prepared.deals, {
-    spotRate: spot,
     skuCount: prepared.skuCount,
+    marketRate: prepared.marketRate,
   });
 }
 
@@ -358,17 +584,55 @@ export async function prepareBlinkDealNotification(
   options: {
     spotRatePerGram?: number | null;
     fetchSpotRate?: () => Promise<GoodreturnsGoldRate>;
-    /** Defaults to ExtraPe — Telegram Top 5 should ship affiliate links. */
+    /** Prefer IBJA 24K market rate (default fetch). Pass null to skip. */
+    marketRate?: GoldMarketRate | null;
+    fetchMarketRate?: () => Promise<GoldMarketRate | null>;
+    /** Defaults to ExtraPe — Live Top 10 should ship affiliate links. */
     convertAffiliate?: (productUrl: string) => Promise<string>;
   } = {},
 ): Promise<PreparedBlinkDealNotification> {
-  const spot = options.spotRatePerGram !== undefined
-    ? {
-        ratePerGram: options.spotRatePerGram,
-        sourceOk: options.spotRatePerGram != null,
-        error: options.spotRatePerGram == null ? 'unavailable' : null,
-      }
-    : await (options.fetchSpotRate ?? fetchGoodreturns24kRate)();
+  let marketRate: GoldMarketRate | null = null;
+  if (options.marketRate !== undefined) {
+    marketRate = options.marketRate;
+  } else if (options.fetchMarketRate) {
+    marketRate = await options.fetchMarketRate();
+  } else if (options.fetchSpotRate) {
+    const spot = await options.fetchSpotRate();
+    marketRate = spot.ratePerGram != null
+      ? {
+          ratePerGram: spot.ratePerGram,
+          purity: '999',
+          karat: '24K',
+          currency: 'INR',
+          rateDate: null,
+          session: null,
+          fetchedAt: new Date().toISOString(),
+          sourceName: 'goodreturns.in',
+          sourceUrl: 'https://www.goodreturns.in/gold-rates/',
+          attribution: 'goodreturns.in',
+          cached: false,
+          stale: false,
+        }
+      : null;
+  } else if (options.spotRatePerGram != null && options.spotRatePerGram > 0) {
+    marketRate = {
+      ratePerGram: options.spotRatePerGram,
+      purity: '999',
+      karat: '24K',
+      currency: 'INR',
+      rateDate: null,
+      session: null,
+      fetchedAt: new Date().toISOString(),
+      sourceName: 'manual',
+      sourceUrl: GOLD_MARKET_RATE_SOURCE.url,
+      attribution: 'manual override',
+      cached: false,
+      stale: false,
+    };
+  } else {
+    const fetched = await fetchIndian24kGoldMarketRate();
+    marketRate = fetched.ok ? fetched.rate : null;
+  }
 
   const inStock24k = products.filter((product) =>
     product.available !== false && is24K(product),
@@ -404,14 +668,15 @@ export async function prepareBlinkDealNotification(
   }));
 
   const message = buildBlinkDealNotificationMessage(codes, products, deals, {
-    spotRate: spot,
     skuCount: inStock24k.length,
+    marketRate,
   });
 
   return {
     deals,
     skuCount: inStock24k.length,
-    spotRatePerGram: spot.ratePerGram,
+    spotRatePerGram: marketRate?.ratePerGram ?? null,
+    marketRate,
     liveMessage: message,
     message,
   };

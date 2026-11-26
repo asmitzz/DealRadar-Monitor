@@ -76,42 +76,60 @@ test('rankBlinkDealGoldProducts skips 20g so the next pick fills Top 5', () => {
   assert.deepEqual(ranked.map((item) => item.productId), [10, 5, 2, 1, 8]);
 });
 
-test('notification matches expected BlinkDeal format with direct product links', () => {
+test('notification Live template lists products with IBJA market vs deltas', () => {
   const item = product({
     productId: 31416960,
     brand: 'Kalyan Jewellers',
     productName: 'Kalyan Jewellers 24KT 999 Purity Lotus Gold Bar Coin - 5 g',
+    weightGrams: 5,
+    effectivePricePerFineGram: 12_200,
+    couponPrice: 61_000,
   });
   const message = buildBlinkDealNotificationMessage(
     ['BLINKDEAL60'],
     [item],
-    [{ product: item, link: 'https://www.myntra.com/31416960', affiliateConverted: false, affiliateError: null }],
+    [{ product: item, link: 'https://myntr.in/abc', affiliateConverted: true, affiliateError: null }],
     {
-      spotRate: { ratePerGram: null, sourceOk: false, error: 'could not be read' },
-      skuCount: 15,
+      marketRate: {
+        ratePerGram: 13_000,
+        purity: '999',
+        karat: '24K',
+        currency: 'INR',
+        rateDate: '2026-11-26',
+        session: 'PM',
+        fetchedAt: '2026-11-26T12:00:00.000Z',
+        sourceName: 'IBJA',
+        sourceUrl: 'https://ibjarates.com/',
+        attribution: 'IBJA',
+        cached: false,
+        stale: false,
+      },
     },
   );
 
-  assert.match(message, /🟢 24K gold rate today: not available right now \(goodreturns\.in could not be read\)/);
-  assert.match(message, /BLINKDEAL60 \(6% off\): 15 SKUs carry it\. Best in-stock 24K picks/);
-  assert.match(message, /1\. Kalyan Jewellers 24KT 999 Purity Lotus Gold Bar Coin - 5 g/);
-  assert.match(message, /Rs 70,970 for 5 g = Rs 14,194\/g, 10 left/);
-  assert.match(message, /https:\/\/www\.myntra\.com\/31416960/);
-  assert.doesNotMatch(message, /affiliate|extrape|fine gm|Detected at|Current best/i);
+  assert.match(message, /⚡ Myntra Blinkdeal is LIVE!/);
+  assert.match(message, /Coupon: BLINKDEAL60/);
+  assert.match(message, /LIVE 24K GOLD RATE: ₹13,000\/g/);
+  assert.match(message, /1\. Kalyan Jewellers 24KT 999 Purity Lotus Gold Bar Coin\.\.\. – 5 Gram/);
+  assert.match(message, /💰 Price: ₹61,000/);
+  assert.match(message, /📊 Rate: ₹12,200\/g/);
+  assert.match(message, /🟢 ₹800\/g BELOW MARKET \(6\.15%\)/);
+  assert.match(message, /📦 Left: 10 units/);
+  assert.match(message, /🔗 Buy Now: https:\/\/myntr\.in\/abc/);
+  assert.doesNotMatch(message, /· ₹/); // no horizontal meta joiners
+  assert.match(message, /Grab these deals now before they sell out!/);
+  assert.match(message, /All links are affiliate links — at no extra cost to you/);
+  assert.doesNotMatch(message, /goodreturns/i);
 });
 
-test('prepareBlinkDealNotification lists cheapest 24K picks without spot filter', async () => {
+test('prepareBlinkDealNotification lists cheapest 24K picks and can skip market fetch', async () => {
   const cheap = product({ productId: 42, effectivePricePerFineGram: 14_000 });
   const expensive = product({ productId: 43, effectivePricePerFineGram: 14_900 });
   const prepared = await prepareBlinkDealNotification(
     ['BLINKDEAL60'],
     [cheap, expensive],
     {
-      fetchSpotRate: async () => ({
-        ratePerGram: null,
-        sourceOk: false,
-        error: 'goodreturns.in could not be read',
-      }),
+      marketRate: null,
       convertAffiliate: async (url) => `https://myntr.in/x?u=${encodeURIComponent(url)}`,
     },
   );
@@ -120,8 +138,11 @@ test('prepareBlinkDealNotification lists cheapest 24K picks without spot filter'
   assert.equal(prepared.deals[0].affiliateConverted, true);
   assert.match(prepared.deals[0].link, /^https:\/\/myntr\.in\//);
   assert.equal(prepared.message, prepared.liveMessage);
-  assert.match(prepared.message, /goodreturns\.in could not be read/);
+  assert.equal(prepared.spotRatePerGram, null);
+  assert.equal(prepared.marketRate, null);
   assert.match(prepared.message, /myntr\.in/);
+  assert.doesNotMatch(prepared.message, /goodreturns/i);
+  assert.doesNotMatch(prepared.message, /LIVE 24K GOLD RATE/);
 });
 
 test('prepareBlinkDealNotification falls back to direct URL when ExtraPe fails', async () => {
@@ -130,7 +151,7 @@ test('prepareBlinkDealNotification falls back to direct URL when ExtraPe fails',
     ['BLINKDEAL60'],
     [item],
     {
-      spotRatePerGram: null,
+      marketRate: null,
       convertAffiliate: async () => {
         throw new Error('ExtraPe down');
       },
@@ -160,7 +181,10 @@ test('expired message includes live duration on a second line', () => {
   );
 });
 
-test('telegram ended message uses minute round', async () => {
+test('telegram ended message uses fixed End template', async () => {
   const { buildBlinkDealEndedTelegramMessage } = await import('../src/lib/blinkdeal-notification');
-  assert.equal(buildBlinkDealEndedTelegramMessage(233_000), 'Blinkdeal ended in 4 mins');
+  const text = buildBlinkDealEndedTelegramMessage(233_000);
+  assert.match(text, /Myntra Blinkdeal Ended/);
+  assert.match(text, /window has ended/);
+  assert.doesNotMatch(text, /goodreturns/i);
 });

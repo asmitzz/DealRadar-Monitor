@@ -20,6 +20,91 @@ const autoBuySseClients = new Set();
 
 const LID = /[?&]lid=([^&#]+)/i;
 
+/** Indian 24K IBJA rate — cached so Android Gold Deals can poll safely. */
+const GOLD_MARKET_API = 'https://api.dharun.dev/v1/bullion';
+const GOLD_MARKET_CACHE_TTL_MS = 5 * 60 * 1000;
+const GOLD_MARKET_MAX_STALE_MS = 6 * 60 * 60 * 1000;
+/** @type {{ atMs: number, payload: Record<string, unknown> } | null} */
+let goldMarketCache = null;
+
+function goldMarketPublicFromBullion(body, fetchedAt, cached, stale) {
+  const rates = Array.isArray(body?.data?.rates) ? body.data.rates : [];
+  const row = rates.find((item) =>
+    String(item?.metal || '').toLowerCase() === 'gold'
+    && (String(item?.purity || '') === '999' || String(item?.karat || '').toUpperCase() === '24K'),
+  );
+  if (!row) return null;
+  let perGram = Number(row.perGram);
+  if (!(perGram > 0) && Number(row.rupees) > 0 && String(row.unit || '').toLowerCase().includes('10')) {
+    perGram = Number(row.rupees) / 10;
+  }
+  if (!(perGram >= 8000 && perGram <= 30000)) return null;
+  const source = body?.meta?.source || {};
+  return {
+    ok: true,
+    ratePerGram: Math.round(perGram * 10) / 10,
+    purity: String(row.purity || '999'),
+    karat: String(row.karat || '24K'),
+    currency: 'INR',
+    rateDate: typeof body?.data?.date === 'string' ? body.data.date : null,
+    session: typeof row.session === 'string' ? row.session : null,
+    fetchedAt,
+    cached,
+    stale,
+    source: {
+      name: source.name || 'IBJA',
+      url: source.url || 'https://ibjarates.com/',
+      api: GOLD_MARKET_API,
+      attribution: source.attribution
+        || 'Rates as published by the India Bullion and Jewellers Association (ibjarates.com), without GST and making charges.',
+    },
+  };
+}
+
+async function loadGoldMarketRate() {
+  const now = Date.now();
+  if (goldMarketCache && now - goldMarketCache.atMs <= GOLD_MARKET_CACHE_TTL_MS) {
+    return { ...goldMarketCache.payload, cached: true, stale: false };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(GOLD_MARKET_API, {
+        signal: controller.signal,
+        headers: {
+          accept: 'application/json',
+          'user-agent': 'DealRadar/0.1 (+catalogue-gold-market-rate)',
+        },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const body = await response.json();
+      const fetchedAt = new Date().toISOString();
+      const payload = goldMarketPublicFromBullion(body, fetchedAt, false, false);
+      if (!payload) throw new Error('24K IBJA rate missing');
+      goldMarketCache = { atMs: Date.now(), payload };
+      return payload;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (error) {
+    if (goldMarketCache && now - goldMarketCache.atMs <= GOLD_MARKET_MAX_STALE_MS) {
+      return {
+        ...goldMarketCache.payload,
+        cached: true,
+        stale: true,
+      };
+    }
+    return {
+      ok: false,
+      ratePerGram: null,
+      error: error instanceof Error ? error.message : String(error),
+      note: 'Live rate could not be loaded — not showing a fabricated price.',
+    };
+  }
+}
+
 function idsFrom(value) {
   const raw = Array.isArray(value) ? value : [];
   const seen = new Set();
@@ -278,6 +363,185 @@ function allowed(request) {
   return sent === token;
 }
 
+function emptyBlinkDealAppStatus() {
+  return {
+    status: 'inactive',
+    last_active: null,
+    last_ended_at: null,
+    coupon_codes: [],
+    signature: null,
+    products: [],
+    products_fetched_at: null,
+  };
+}
+
+function parseBlinkDealAppStatus(raw) {
+  if (!raw) return emptyBlinkDealAppStatus();
+  try {
+    const parsed = JSON.parse(raw);
+    const status = parsed.status === 'active' ? 'active' : 'inactive';
+    return {
+      status,
+      last_active: typeof parsed.last_active === 'string' ? parsed.last_active : null,
+      last_ended_at: typeof parsed.last_ended_at === 'string' ? parsed.last_ended_at : null,
+      coupon_codes: Array.isArray(parsed.coupon_codes)
+        ? parsed.coupon_codes.filter((code) => typeof code === 'string')
+        : [],
+      signature: typeof parsed.signature === 'string' ? parsed.signature : null,
+      products: Array.isArray(parsed.products) ? parsed.products : [],
+      products_fetched_at: typeof parsed.products_fetched_at === 'string'
+        ? parsed.products_fetched_at
+        : null,
+    };
+  } catch {
+    if (raw === 'active' || raw === 'inactive') {
+      return { ...emptyBlinkDealAppStatus(), status: raw };
+    }
+    return emptyBlinkDealAppStatus();
+  }
+}
+
+function publicBlinkDealStatus(state) {
+  const active = state.status === 'active';
+  return {
+    status: state.status,
+    coupon_codes: active ? state.coupon_codes : [],
+    last_active: state.last_active,
+    last_ended_at: state.last_ended_at,
+    signature: state.signature,
+  };
+}
+
+function signatureForCodes(codes) {
+  const normalized = [...new Set(
+    (codes || []).map((code) => String(code || '').trim().toUpperCase()).filter(Boolean),
+  )].sort((a, b) => a.localeCompare(b));
+  // Stable enough for change detection; Android may also send its own signature.
+  return `codes:${normalized.join(',')}`;
+}
+
+function blinkDealStatusEqual(left, right) {
+  return (
+    left.status === right.status
+    && left.last_active === right.last_active
+    && left.last_ended_at === right.last_ended_at
+    && left.signature === right.signature
+    && left.coupon_codes.length === right.coupon_codes.length
+    && left.coupon_codes.every((code, index) => code === right.coupon_codes[index])
+  );
+}
+
+function nextBlinkDealAppStatus(previous, input) {
+  const prior = previous || emptyBlinkDealAppStatus();
+  const at = (input.at || new Date()).toISOString();
+  const wasActive = prior.status === 'active';
+  const isActive = input.active === true;
+  const products = input.products !== undefined ? input.products : prior.products;
+  const products_fetched_at = input.productsFetchedAt !== undefined
+    ? input.productsFetchedAt
+    : prior.products_fetched_at;
+
+  if (!wasActive && isActive) {
+    return {
+      status: 'active',
+      last_active: at,
+      last_ended_at: null,
+      coupon_codes: input.couponCodes,
+      signature: input.signature,
+      products,
+      products_fetched_at,
+    };
+  }
+  if (wasActive && isActive) {
+    return {
+      status: 'active',
+      last_active: prior.last_active || at,
+      last_ended_at: null,
+      coupon_codes: input.couponCodes,
+      signature: input.signature,
+      products,
+      products_fetched_at,
+    };
+  }
+  if (wasActive && !isActive) {
+    return {
+      status: 'inactive',
+      last_active: prior.last_active,
+      last_ended_at: at,
+      coupon_codes: input.couponCodes,
+      signature: input.signature,
+      products,
+      products_fetched_at,
+    };
+  }
+  return {
+    status: 'inactive',
+    last_active: prior.last_active,
+    last_ended_at: prior.last_ended_at,
+    coupon_codes: input.couponCodes,
+    signature: input.signature,
+    products,
+    products_fetched_at,
+  };
+}
+
+function normalizeReportedProducts(raw) {
+  if (!Array.isArray(raw)) return undefined;
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const productId = Number(item.productId);
+    const productName = typeof item.productName === 'string' ? item.productName.trim() : '';
+    const productUrl = typeof item.productUrl === 'string' ? item.productUrl.trim() : '';
+    const sellingPrice = Number(item.sellingPrice);
+    const couponPrice = Number(item.couponPrice);
+    if (!Number.isFinite(productId) || !productName || !productUrl) continue;
+    if (!Number.isFinite(sellingPrice) || !Number.isFinite(couponPrice)) continue;
+    out.push({
+      productId,
+      productName,
+      brand: typeof item.brand === 'string' ? item.brand : null,
+      productUrl,
+      imageUrl: typeof item.imageUrl === 'string' ? item.imageUrl : null,
+      weightGrams: Number.isFinite(Number(item.weightGrams)) ? Number(item.weightGrams) : null,
+      purityFineness: Number.isFinite(Number(item.purityFineness)) ? Number(item.purityFineness) : null,
+      purityLabel: typeof item.purityLabel === 'string' ? item.purityLabel : null,
+      sellingPrice,
+      couponPrice,
+      couponCode: typeof item.couponCode === 'string' ? item.couponCode : '',
+      couponDiscount: Number.isFinite(Number(item.couponDiscount)) ? Number(item.couponDiscount) : null,
+      couponPercent: Number.isFinite(Number(item.couponPercent)) ? Number(item.couponPercent) : null,
+      available: typeof item.available === 'boolean' ? item.available : null,
+      inventoryCount: Number.isFinite(Number(item.inventoryCount)) ? Number(item.inventoryCount) : null,
+      effectivePricePerFineGram: Number.isFinite(Number(item.effectivePricePerFineGram))
+        ? Number(item.effectivePricePerFineGram)
+        : null,
+    });
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+async function readBlinkDealAppStatus() {
+  const result = await pool.query(
+    `SELECT value
+     FROM app_settings
+     WHERE key = 'blinkdeal_status'
+     LIMIT 1`,
+  );
+  return parseBlinkDealAppStatus(result.rows[0]?.value);
+}
+
+async function writeBlinkDealAppStatus(state) {
+  await pool.query(
+    `INSERT INTO app_settings(key, value, updated_at)
+     VALUES ($1, $2, now())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+    ['blinkdeal_status', JSON.stringify(state)],
+  );
+  return state;
+}
+
 function readBody(request) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -421,39 +685,91 @@ const server = http.createServer(async (request, response) => {
     send(response, 200, { ok: true });
     return;
   }
-  if (request.method === 'GET' && (url.pathname === '/blinkdeal-status' || url.pathname === '/api/extension/blinkdeal-status')) {
+  if (
+    request.method === 'GET'
+    && (url.pathname === '/gold-market-rate' || url.pathname === '/api/gold-market-rate')
+  ) {
+    const payload = await loadGoldMarketRate();
+    send(response, payload.ok === false ? 502 : 200, payload);
+    return;
+  }
+  if (
+    (request.method === 'GET' || request.method === 'POST')
+    && (url.pathname === '/blinkdeal-status' || url.pathname === '/api/extension/blinkdeal-status')
+  ) {
     if (!allowed(request)) {
       send(response, 401, { error: 'Unauthorized' });
       return;
     }
     try {
-      const result = await pool.query(
-        `SELECT value, updated_at
-         FROM app_settings
-         WHERE key = 'blinkdeal_status'
-         LIMIT 1`,
-      );
-      const raw = result.rows[0]?.value;
-      let parsed = {};
-      try {
-        parsed = raw ? JSON.parse(raw) : {};
-      } catch {
-        parsed = raw === 'active' || raw === 'inactive' ? { status: raw } : {};
+      if (request.method === 'GET') {
+        const result = await pool.query(
+          `SELECT value, updated_at
+           FROM app_settings
+           WHERE key = 'blinkdeal_status'
+           LIMIT 1`,
+        );
+        const state = parseBlinkDealAppStatus(result.rows[0]?.value);
+        send(response, 200, {
+          ...publicBlinkDealStatus(state),
+          updated_at: result.rows[0]?.updated_at
+            ? new Date(result.rows[0].updated_at).toISOString()
+            : null,
+        });
+        return;
       }
-      const status = parsed.status === 'active' ? 'active' : 'inactive';
-      const couponCodes = Array.isArray(parsed.coupon_codes)
-        ? parsed.coupon_codes.filter((code) => typeof code === 'string').map((code) => code.trim().toUpperCase())
-        : [];
+
+      // Android / clients report cart applicability (+ optional Live top-10 products).
+      const text = await readBody(request);
+      const body = text ? JSON.parse(text) : {};
+      const codes = [...new Set(
+        (Array.isArray(body.coupon_codes) ? body.coupon_codes : [])
+          .map((code) => String(code || '').trim().toUpperCase())
+          .filter((code) => /^BLINKDEAL\d*$/i.test(code)),
+      )].sort((a, b) => a.localeCompare(b));
+      const active = body.active === true && codes.length > 0;
+      const reportedProducts = normalizeReportedProducts(body.products);
+      const previous = await readBlinkDealAppStatus();
+      const next = nextBlinkDealAppStatus(previous, {
+        active,
+        couponCodes: active ? codes : [],
+        signature: typeof body.signature === 'string' && body.signature.trim()
+          ? body.signature.trim()
+          : signatureForCodes(active ? codes : []),
+        at: new Date(),
+        ...(reportedProducts !== undefined
+          ? {
+              products: reportedProducts,
+              productsFetchedAt: reportedProducts.length
+                ? new Date().toISOString()
+                : previous.products_fetched_at,
+            }
+          : {}),
+      });
+      const changed = !blinkDealStatusEqual(previous, next);
+      const productsUpdated = reportedProducts !== undefined
+        && JSON.stringify(previous.products) !== JSON.stringify(next.products);
+      if (changed || productsUpdated) {
+        await writeBlinkDealAppStatus(next);
+      }
       send(response, 200, {
-        status,
-        coupon_codes: status === 'active' ? couponCodes : [],
-        last_active: typeof parsed.last_active === 'string' ? parsed.last_active : null,
-        last_ended_at: typeof parsed.last_ended_at === 'string' ? parsed.last_ended_at : null,
-        signature: typeof parsed.signature === 'string' ? parsed.signature : null,
-        updated_at: result.rows[0]?.updated_at ? new Date(result.rows[0].updated_at).toISOString() : null,
+        ok: true,
+        changed,
+        event: typeof body.event === 'string' && body.event.trim()
+          ? body.event.trim()
+          : (changed
+            ? (next.status === 'active' ? 'Blinkdeal Live' : 'Blinkdeal End')
+            : null),
+        ...publicBlinkDealStatus(next),
+        product_count: Array.isArray(next.products) ? next.products.length : 0,
+        source: typeof body.source === 'string' ? body.source : null,
       });
     } catch {
-      send(response, 500, { error: 'Could not read blinkdeal_status' });
+      send(response, 500, {
+        error: request.method === 'GET'
+          ? 'Could not read blinkdeal_status'
+          : 'Could not write blinkdeal_status',
+      });
     }
     return;
   }
