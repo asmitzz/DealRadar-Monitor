@@ -5,36 +5,79 @@ import {
   availabilityProbeFlickerConfirmMs,
   availabilityProbeFlickerDeleteMs,
   clearManualSupercoinFlickerPending,
+  formatFlickerLiveDuration,
   formatManualSupercoinFlickerGoneMessage,
   getManualSupercoinFlickerPending,
   maybeConfirmOrRetractManualSupercoinFlicker,
   resetManualSupercoinFlickerConfirmForTests,
 } from '../src/lib/manual-supercoin-flicker-confirm';
 
-test('false-alert copy is user-facing English', () => {
-  const text = formatManualSupercoinFlickerGoneMessage({
+test('OOS copy: 1s/2min 4s + Price + title/affiliate gap; <12s False alert', () => {
+  const early = formatManualSupercoinFlickerGoneMessage({
     label: 'Titan Analog Watch',
     productId: 'WAT123',
     buyUrl: 'https://fkrt.co/exampleBuy',
+    price: 1999,
     blinkedMs: 9_400,
+    falseAlertMs: 12_000,
   });
-  assert.match(text, /False alert/);
-  assert.match(text, /blinked for 9 seconds/);
-  assert.match(text, /Titan Analog Watch/);
+  assert.match(early, /False alert/);
+  assert.match(early, /⏱️ Went OOS in 9s/);
+  assert.match(early, /<b>Titan Analog Watch<\/b>/);
+  assert.match(early, /Price: ₹1,999/);
   assert.match(
-    text,
+    early,
     /Affiliate link: <a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/,
   );
-  assert.doesNotMatch(text, /sorry|Notify Me|OOS|false blink|few seconds/i);
+  // One blank line between bold title and Affiliate link.
+  assert.match(
+    early,
+    /<b>Titan Analog Watch<\/b>\n\nAffiliate link:/,
+  );
+  assert.doesNotMatch(early, /Out of stock|Went out of stock|blinked for|sorry|a few seconds/i);
+
+  const atEight = formatManualSupercoinFlickerGoneMessage({
+    label: 'Titan',
+    blinkedMs: 8_000,
+    falseAlertMs: 12_000,
+  });
+  assert.match(atEight, /False alert/);
+  assert.match(atEight, /⏱️ Went OOS in 8s/);
+
+  const sustained = formatManualSupercoinFlickerGoneMessage({
+    label: 'Titan Analog Watch',
+    buyUrl: 'https://fkrt.co/exampleBuy',
+    price: 2499,
+    blinkedMs: 135_000,
+    falseAlertMs: 12_000,
+  });
+  assert.match(sustained, /Out of stock/);
+  assert.match(sustained, /⏱️ Went out of stock in 2min 15s/);
+  assert.match(sustained, /Price: ₹2,499/);
+  assert.doesNotMatch(sustained, /False alert|Went OOS in/i);
 
   const singular = formatManualSupercoinFlickerGoneMessage({
     label: 'Titan',
     blinkedMs: 1_200,
+    falseAlertMs: 12_000,
   });
-  assert.match(singular, /blinked for 1 second /);
+  assert.match(singular, /⏱️ Went OOS in 1s$/m);
 
-  const fallback = formatManualSupercoinFlickerGoneMessage({ label: 'Titan' });
-  assert.match(fallback, /blinked for a few seconds/);
+  const fallback = formatManualSupercoinFlickerGoneMessage({ label: 'Titan', falseAlertMs: 12_000 });
+  assert.match(fallback, /Out of stock/);
+  assert.match(fallback, /⏱️ Went out of stock$/m);
+  assert.doesNotMatch(fallback, /False alert|Went OOS in|8s|1s/i);
+});
+
+test('formatFlickerLiveDuration uses 1s / 2min 4s / 1hr 2min 2s', () => {
+  assert.equal(formatFlickerLiveDuration(500), '1s');
+  assert.equal(formatFlickerLiveDuration(2_000), '2s');
+  assert.equal(formatFlickerLiveDuration(60_000), '1min');
+  assert.equal(formatFlickerLiveDuration(62_000), '1min 2s');
+  assert.equal(formatFlickerLiveDuration(124_000), '2min 4s');
+  assert.equal(formatFlickerLiveDuration(135_000), '2min 15s');
+  assert.equal(formatFlickerLiveDuration(3_722_000), '1hr 2min 2s');
+  assert.equal(formatFlickerLiveDuration(7_445_000), '2hrs 4min 5s');
 });
 
 test('confirm Ms rejects 0 / clamps to min', () => {
@@ -49,7 +92,7 @@ test('confirm Ms rejects 0 / clamps to min', () => {
   );
 });
 
-test('delete Ms treats unset/blank as 8s default (Number(\"\") must not win)', () => {
+test('delete Ms env kept for compat (retract no longer deletes)', () => {
   assert.equal(availabilityProbeFlickerDeleteMs({} as NodeJS.ProcessEnv), 8_000);
   assert.equal(
     availabilityProbeFlickerDeleteMs({ AVAILABILITY_PROBE_FLICKER_DELETE_MS: '' } as NodeJS.ProcessEnv),
@@ -97,7 +140,7 @@ test('flicker pending arms and confirms after window while still buyable', async
   clearManualSupercoinFlickerPending('WAT1');
 });
 
-test('OOS under 8s deletes; OOS at/after 8s edits; Telegram fail keeps pending for retry', async () => {
+test('OOS under 8s edits (never deletes); Telegram fail keeps pending for retry', async () => {
   resetManualSupercoinFlickerConfirmForTests();
   process.env.AVAILABILITY_PROBE_FLICKER_CONFIRM = 'on';
   delete process.env.TELEGRAM_BOT_TOKEN;
@@ -108,6 +151,7 @@ test('OOS under 8s deletes; OOS at/after 8s edits; Telegram fail keeps pending f
     productId: 'WAT2',
     messageId: 42,
     label: 'Early blink',
+    price: 999,
     nowMs: t0,
   });
   const early = await maybeConfirmOrRetractManualSupercoinFlicker({
@@ -120,9 +164,10 @@ test('OOS under 8s deletes; OOS at/after 8s edits; Telegram fail keeps pending f
   });
   assert.equal(early.action, 'retracted');
   if (early.action === 'retracted') {
-    assert.equal(early.mode, 'deleted');
+    assert.equal(early.mode, 'edited');
     assert.equal(early.messageId, 42);
     assert.equal(early.ok, false);
+    assert.equal(early.blinkedMs, 6_000);
   }
   // Failed Telegram → still pending so a later pass can retry.
   assert.equal(getManualSupercoinFlickerPending('WAT2')?.messageId, 42);
@@ -147,9 +192,47 @@ test('OOS under 8s deletes; OOS at/after 8s edits; Telegram fail keeps pending f
     assert.equal(late.mode, 'edited');
     assert.equal(late.messageId, 43);
     assert.equal(late.ok, false);
+    assert.equal(late.blinkedMs, 9_000);
   }
   assert.equal(getManualSupercoinFlickerPending('WAT3')?.messageId, 43);
   clearManualSupercoinFlickerPending('WAT3');
+});
+
+test('OOS without pending uses fallbackMessageId only with liveAt (real stock notify)', async () => {
+  resetManualSupercoinFlickerConfirmForTests();
+  process.env.AVAILABILITY_PROBE_FLICKER_CONFIRM = 'on';
+  delete process.env.TELEGRAM_BOT_TOKEN;
+  delete process.env.TELEGRAM_CHAT_ID;
+  const t0 = Date.parse('2026-11-22T07:00:00.000Z');
+
+  const out = await maybeConfirmOrRetractManualSupercoinFlicker({
+    productId: 'WAT_FALLBACK',
+    inStock: false,
+    label: 'Stuck alert',
+    price: 1500,
+    nowMs: t0 + 90_000,
+    fallbackMessageId: 1912,
+    fallbackLiveAtMs: t0,
+  });
+  assert.equal(out.action, 'retracted');
+  if (out.action === 'retracted') {
+    assert.equal(out.mode, 'edited');
+    assert.equal(out.via, 'fallback');
+    assert.equal(out.messageId, 1912);
+    assert.equal(out.blinkedMs, 90_000);
+    assert.equal(out.ok, false); // telegram not configured in test
+  }
+
+  // Message id alone (post-retract / no live stamp) must NOT re-edit.
+  const skip = await maybeConfirmOrRetractManualSupercoinFlicker({
+    productId: 'WAT_NO_LIVE',
+    inStock: false,
+    label: 'Already gone',
+    nowMs: t0 + 90_000,
+    fallbackMessageId: 1913,
+    fallbackLiveAtMs: null,
+  });
+  assert.equal(skip.action, 'none');
 });
 
 test('OOS after confirm window still retries retract and keeps pending on fail', async () => {

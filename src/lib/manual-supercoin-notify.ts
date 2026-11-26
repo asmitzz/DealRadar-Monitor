@@ -251,6 +251,7 @@ export function formatManualSupercoinStockTelegramMessage(input: {
   const lines = [
     ...(header ? [`<b>${header}</b>`, ``] : []),
     `<b>${name}</b>`,
+    buyLink ? `` : null,
     buyLink,
     buyLink ? `` : null,
     priceLine,
@@ -443,13 +444,11 @@ export function applyManualSupercoinNotifyDebounce(input: {
   };
 }
 
-export function manualSupercoinStockInlineKeyboard(buyUrl: string, productId: string): TelegramInlineKeyboardButton[][] {
+/** Affiliate URL is already in the message body — keyboard is locations only (one row). */
+export function manualSupercoinStockInlineKeyboard(_buyUrl: string, productId: string): TelegramInlineKeyboardButton[][] {
   return [
     [
-      { text: '🛒 Buy on Flipkart', url: buyUrl },
       { text: '📍 View locations', callback_data: manualSupercoinPinsCallbackData(productId, 0) },
-    ],
-    [
       { text: '📍 Last known locations', callback_data: manualSupercoinLastPinsCallbackData(productId, 0) },
     ],
   ];

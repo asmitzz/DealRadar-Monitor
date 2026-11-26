@@ -373,19 +373,28 @@ async function applyProbeStockAndMaybeNotify(input: {
     ? Math.max(1, Number(watch.stockDeliverableCount ?? 0) || 1)
     : 0;
 
-  // Fast post → if buyable flips off within confirm window: <8s delete, else edit
-  // to "False alert"; clear notify cadence so a real wave can re-alert.
+  // Fast post / confirmed alert → if buyable flips off: edit to False alert +
+  // ⏱️ Went OOS in … (never delete). fallbackMessageId covers probe restarts
+  // and post-confirm OOS when in-memory flicker pending is gone.
   if (telegramEnabled) {
+    const liveAtMs = watch.lastStockNotifiedAt
+      ? Date.parse(watch.lastStockNotifiedAt)
+      : NaN;
     const flicker = await maybeConfirmOrRetractManualSupercoinFlicker({
       productId: watch.productId,
       inStock,
       label: watch.title || watch.label,
+      buyUrl: readyAffiliateBuyUrlForManualSupercoinWatch(watch),
+      price: nextPrice,
+      fallbackMessageId: inStock ? null : watch.lastTelegramMessageId,
+      // Only edit OOS when a real stock notify was stamped (not after prior retract cleared it).
+      fallbackLiveAtMs: Number.isFinite(liveAtMs) ? liveAtMs : null,
     });
     if (flicker.action === 'retracted') {
       // Only mirror DB clears into in-memory watch after Telegram succeeded.
       if (flicker.ok) {
         watch.lastStockNotifiedAt = null;
-        if (flicker.mode === 'deleted') watch.lastTelegramMessageId = null;
+        watch.lastTelegramMessageId = flicker.messageId;
         try {
           await publishExtensionAutoBuyEvent({
             action: 'cancel',
@@ -408,6 +417,8 @@ async function applyProbeStockAndMaybeNotify(input: {
         messageId: flicker.messageId,
         mode: flicker.mode,
         ok: flicker.ok,
+        via: flicker.via,
+        blinkedMs: flicker.blinkedMs,
         error: flicker.error,
       }));
     } else if (flicker.action === 'confirmed') {
@@ -596,6 +607,7 @@ async function applyProbeStockAndMaybeNotify(input: {
             messageId: result.messageId,
             label: watch.title || watch.label,
             buyUrl,
+            price: nextPrice,
           });
           console.log(JSON.stringify({
             event: 'availability_telegram_notified',

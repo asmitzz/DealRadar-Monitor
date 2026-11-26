@@ -71,12 +71,15 @@ test('last pins pager uses msclast callbacks and HTML filter (not live URL)', ()
   assert.equal(many[1]?.[0]?.callback_data, manualSupercoinLastPinsHtmlCallbackData(PID));
 });
 
-test('stock keyboard includes Last known locations on its own row', () => {
+test('stock keyboard is locations only (no Buy on Flipkart — link is in body)', () => {
   const rows = manualSupercoinStockInlineKeyboard('https://fkrt.co/x', PID);
-  assert.equal(rows.length, 2);
-  assert.equal(rows[0]?.[1]?.callback_data, manualSupercoinPinsCallbackData(PID, 0));
-  assert.equal(rows[1]?.[0]?.text, '📍 Last known locations');
-  assert.equal(rows[1]?.[0]?.callback_data, manualSupercoinLastPinsCallbackData(PID, 0));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.length, 2);
+  assert.equal(rows[0]?.[0]?.text, '📍 View locations');
+  assert.equal(rows[0]?.[0]?.callback_data, manualSupercoinPinsCallbackData(PID, 0));
+  assert.equal(rows[0]?.[1]?.text, '📍 Last known locations');
+  assert.equal(rows[0]?.[1]?.callback_data, manualSupercoinLastPinsCallbackData(PID, 0));
+  assert.ok(!JSON.stringify(rows).includes('Buy on Flipkart'));
 });
 
 test('last pins page copy labels snapshot + seller + as-of', () => {

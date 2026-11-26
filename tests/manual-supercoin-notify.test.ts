@@ -230,6 +230,10 @@ test('formats price-change Telegram headers in English', () => {
     increased,
     /Affiliate link: <a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/,
   );
+  assert.match(
+    increased,
+    /<b>EXTRI X6066-C Analog Watch - For Men<\/b>\n\nAffiliate link:/,
+  );
   assert.doesNotMatch(increased, /Back in stock/);
 
   const decreased = formatManualSupercoinStockTelegramMessage({
