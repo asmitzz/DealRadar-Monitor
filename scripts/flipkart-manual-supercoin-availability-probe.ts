@@ -21,8 +21,6 @@ import {
   readProductPageSeller,
 } from '../src/lib/flipkart-supercoins';
 import {
-  armManualSupercoinFlickerConfirm,
-  getManualSupercoinFlickerPending,
   maybeConfirmOrRetractManualSupercoinFlicker,
 } from '../src/lib/manual-supercoin-flicker-confirm';
 import {
@@ -373,9 +371,8 @@ async function applyProbeStockAndMaybeNotify(input: {
     ? Math.max(1, Number(watch.stockDeliverableCount ?? 0) || 1)
     : 0;
 
-  // Fast post / confirmed alert → if buyable flips off: edit caption to
-  // stock body + ⏱️ Went out of stock in … (never delete). fallbackMessageId
-  // covers probe restarts / post-confirm OOS when in-memory pending is gone.
+  // Stock alert already posted → if buyable flips off: edit that caption to
+  // stock body + ⏱️ Went out of stock in … (never delete). No confirm window.
   if (telegramEnabled) {
     const liveAtMs = watch.lastStockNotifiedAt
       ? Date.parse(watch.lastStockNotifiedAt)
@@ -390,11 +387,9 @@ async function applyProbeStockAndMaybeNotify(input: {
       supercoinPercentage: watch.supercoinPercentage,
       seller: seller ?? watch.seller,
       fallbackMessageId: inStock ? null : watch.lastTelegramMessageId,
-      // Only edit OOS when a real stock notify was stamped (not after prior retract cleared it).
       fallbackLiveAtMs: Number.isFinite(liveAtMs) ? liveAtMs : null,
     });
     if (flicker.action === 'retracted') {
-      // Only mirror DB clears into in-memory watch after Telegram succeeded.
       if (flicker.ok) {
         watch.lastStockNotifiedAt = null;
         watch.lastTelegramMessageId = flicker.messageId;
@@ -415,19 +410,13 @@ async function applyProbeStockAndMaybeNotify(input: {
         }
       }
       console.log(JSON.stringify({
-        event: 'availability_telegram_flicker_retracted',
+        event: 'availability_telegram_oos_edited',
         pid: watch.productId,
         messageId: flicker.messageId,
         mode: flicker.mode,
         ok: flicker.ok,
-        via: flicker.via,
         blinkedMs: flicker.blinkedMs,
         error: flicker.error,
-      }));
-    } else if (flicker.action === 'confirmed') {
-      console.log(JSON.stringify({
-        event: 'availability_telegram_flicker_confirmed',
-        pid: watch.productId,
       }));
     }
   }
@@ -439,12 +428,8 @@ async function applyProbeStockAndMaybeNotify(input: {
     streak: notifyDebounceStreaks.get(watch.productId),
   });
   notifyDebounceStreaks.set(watch.productId, debounced.streak);
-  // Only Notify Me (confident not-buyable) resets cadence. Thin/no-banner OOS
-  // used to clear last_stock_notified_at and restock-spam duplicate posts.
-  // Debounced watches need 3 consecutive Notify Me passes before clear.
-  // While flicker pending (unretracted fast post), never clear cadence or re-send.
-  const flickerPending = Boolean(getManualSupercoinFlickerPending(watch.productId));
-  const clearNotified = debounced.clearNotified && !flickerPending;
+  // Only Notify Me (confident not-buyable) resets cadence.
+  const clearNotified = debounced.clearNotified;
   const notifyInStock = debounced.notifyInStock;
   // In-memory cadence clear only after a successful DB stock write (below).
 
@@ -486,9 +471,6 @@ async function applyProbeStockAndMaybeNotify(input: {
     notifyOutcome = { sent: false, reason: 'notify_debounced' };
   } else if (!seller) {
     notifyOutcome = { sent: false, reason: 'no_seller' };
-  } else if (flickerPending) {
-    // Unretracted fast post still in channel — do not claim/send a second alert.
-    notifyOutcome = { sent: false, reason: 'flicker_pending' };
   } else if (!wantNotify || !decision.kind) {
     notifyOutcome = { sent: false, reason: 'already_alerted' };
   } else {
@@ -605,16 +587,6 @@ async function applyProbeStockAndMaybeNotify(input: {
           // Unconditional re-stamp ASAP so a later stock-write failure cannot re-alert.
           await markManualSupercoinStockNotified(watch.productId).catch(() => undefined);
           watch.lastStockNotifiedAt = new Date().toISOString();
-          armManualSupercoinFlickerConfirm({
-            productId: watch.productId,
-            messageId: result.messageId,
-            label: watch.title || watch.label,
-            buyUrl,
-            price: nextPrice,
-            coinAmount: offer.coinAmount ?? watch.coinAmount,
-            supercoinPercentage: watch.supercoinPercentage,
-            seller,
-          });
           console.log(JSON.stringify({
             event: 'availability_telegram_notified',
             pid: watch.productId,
@@ -625,7 +597,6 @@ async function applyProbeStockAndMaybeNotify(input: {
             previousPrice,
             price: nextPrice,
             messageId: result.messageId ?? undefined,
-            flickerConfirm: true,
           }));
           notifyOutcome = { sent: true, kind, messageId: result.messageId };
         } else {

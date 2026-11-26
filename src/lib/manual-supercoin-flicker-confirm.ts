@@ -6,23 +6,6 @@ import {
   getTelegramConfig,
 } from './telegram';
 
-/** Pending fast Telegram posts awaiting sustained buyable confirmation. */
-export type ManualSupercoinFlickerPending = {
-  productId: string;
-  messageId: number;
-  postedAtMs: number;
-  /** Original stock alert text — kept for logs only. */
-  label?: string | null;
-  /** Affiliate buy URL shown under the title on OOS edit. */
-  buyUrl?: string | null;
-  /** Flipkart price kept on OOS edit (same as stock alert). */
-  price?: number | null;
-  coinAmount?: number | null;
-  supercoinPercentage?: number | null;
-  seller?: string | null;
-};
-
-const pendingByProduct = new Map<string, ManualSupercoinFlickerPending>();
 /** Avoid re-hitting Telegram every probe pass after a successful OOS edit. */
 const retractedMessageIds = new Set<number>();
 
@@ -31,82 +14,19 @@ function isTelegramNotModified(error: unknown): boolean {
   return /message is not modified/i.test(message);
 }
 
-/**
- * Confirm window after a fast stock post: still buyable past this → drop pending.
- * OOS at any age always edits the channel post (never deletes).
- */
-export const AVAILABILITY_PROBE_FLICKER_CONFIRM_MS_DEFAULT = 12_000;
-
-const CONFIRM_MS_MIN = 1_000;
-const CONFIRM_MS_MAX = 120_000;
-
-export function availabilityProbeFlickerConfirmMs(env: NodeJS.ProcessEnv = process.env) {
-  const raw = Number(env.AVAILABILITY_PROBE_FLICKER_CONFIRM_MS ?? '');
-  if (Number.isFinite(raw) && raw > 0) {
-    return Math.min(CONFIRM_MS_MAX, Math.max(CONFIRM_MS_MIN, Math.trunc(raw)));
-  }
-  return AVAILABILITY_PROBE_FLICKER_CONFIRM_MS_DEFAULT;
-}
-
-/** When false, skip arm/retract (tests / emergency). Default on. */
-export function availabilityProbeFlickerConfirmEnabled(env: NodeJS.ProcessEnv = process.env) {
+/** When false, skip OOS caption edits (tests / emergency). Default on. */
+export function availabilityProbeOosEditEnabled(env: NodeJS.ProcessEnv = process.env) {
   const raw = (env.AVAILABILITY_PROBE_FLICKER_CONFIRM ?? 'on').trim().toLowerCase();
   return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'no');
 }
 
-export function armManualSupercoinFlickerConfirm(input: {
-  productId: string;
-  messageId: number | null | undefined;
-  label?: string | null;
-  buyUrl?: string | null;
-  price?: number | null;
-  coinAmount?: number | null;
-  supercoinPercentage?: number | null;
-  seller?: string | null;
-  nowMs?: number;
-}) {
-  if (!availabilityProbeFlickerConfirmEnabled()) return;
-  if (input.messageId == null || !Number.isFinite(input.messageId)) return;
-  const existing = pendingByProduct.get(input.productId);
-  // New post replaced an older pending alert — edit orphan to OOS copy (never delete).
-  if (existing && existing.messageId !== input.messageId) {
-    const blinkedMs = Math.max(0, (input.nowMs ?? Date.now()) - existing.postedAtMs);
-    void editManualSupercoinFlickerGoneMessage({
-      messageId: existing.messageId,
-      label: existing.label,
-      productId: existing.productId,
-      buyUrl: existing.buyUrl,
-      price: existing.price,
-      coinAmount: existing.coinAmount,
-      supercoinPercentage: existing.supercoinPercentage,
-      seller: existing.seller,
-      blinkedMs,
-    });
-  }
-  pendingByProduct.set(input.productId, {
-    productId: input.productId,
-    messageId: input.messageId,
-    postedAtMs: input.nowMs ?? Date.now(),
-    label: input.label ?? null,
-    buyUrl: input.buyUrl ?? null,
-    price: input.price ?? null,
-    coinAmount: input.coinAmount ?? null,
-    supercoinPercentage: input.supercoinPercentage ?? null,
-    seller: input.seller ?? null,
-  });
+/** @deprecated use {@link availabilityProbeOosEditEnabled}. */
+export function availabilityProbeFlickerConfirmEnabled(env: NodeJS.ProcessEnv = process.env) {
+  return availabilityProbeOosEditEnabled(env);
 }
 
-export function getManualSupercoinFlickerPending(productId: string) {
-  return pendingByProduct.get(productId) ?? null;
-}
-
-export function clearManualSupercoinFlickerPending(productId: string) {
-  pendingByProduct.delete(productId);
-}
-
-/** Test helper — wipe in-memory pending map. */
+/** Test helper. */
 export function resetManualSupercoinFlickerConfirmForTests() {
-  pendingByProduct.clear();
   retractedMessageIds.clear();
 }
 
@@ -146,24 +66,19 @@ export function formatFlickerBlinkSeconds(ageMs: number) {
 }
 
 /**
- * OOS edit copy — same body as stock alert, then timing:
+ * OOS edit copy — stock body + timing:
  * Title → Affiliate → Price → SuperCoins → Seller → Tap View locations →
  * `⏱️ Went out of stock in 2min 15s`
- * No False alert / Out of stock header.
  */
 export function formatManualSupercoinFlickerGoneMessage(input: {
   label?: string | null;
   productId?: string | null;
-  /** Affiliate / buy URL shown under the title (same as stock alert). */
   buyUrl?: string | null;
-  /** Flipkart price — kept on OOS edit like the live stock alert. */
   price?: number | null;
   coinAmount?: number | null;
   supercoinPercentage?: number | null;
   seller?: string | null;
-  /** How long the deal was live before OOS (ms since Telegram post). */
   blinkedMs?: number | null;
-  /** When true, drop the timing line (old-message cleanup). */
   omitTiming?: boolean;
 }) {
   const name = escapeHtml((input.label || input.productId || 'Deal').trim() || 'Deal');
@@ -211,7 +126,7 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
 
 /**
  * Best-effort OOS caption edit (stock body + Went out of stock timing).
- * Photo posts need caption edit; text posts use editMessageText.
+ * Never deletes. Always keeps location buttons.
  */
 export async function editManualSupercoinFlickerGoneMessage(input: {
   messageId: number;
@@ -240,7 +155,6 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
     blinkedMs: input.blinkedMs,
     omitTiming: input.omitTiming,
   });
-  // Always keep View locations / Last known locations.
   const productId = String(input.productId || '').trim();
   const inlineKeyboard = productId
     ? manualSupercoinStockInlineKeyboard('', productId)
@@ -288,13 +202,11 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
 }
 
 /**
- * Call each probe pass for a product.
- * - Still buyable inside confirm window → keep pending.
- * - Past window still buyable → confirm (drop pending).
- * - Not buyable → edit channel post to stock body + Went out of stock timing (never delete).
- * - After confirm / probe restart → same edit via fallbackMessageId only when
- *   fallbackLiveAtMs is set (real stock notify was stamped).
- * - Telegram fail → keep pending for retry when pending existed.
+ * Simple OOS path:
+ * - Still in stock → no-op
+ * - OOS after a real stock notify → edit that Telegram message (never delete)
+ *
+ * Uses DB `last_telegram_message_id` + `last_stock_notified_at` (no 12s confirm window).
  */
 export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
   productId: string;
@@ -306,99 +218,72 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
   supercoinPercentage?: number | null;
   seller?: string | null;
   nowMs?: number;
-  confirmMs?: number;
-  /**
-   * When in-memory pending was lost (restart / confirmed), still edit this channel
-   * message on OOS. Typically `last_telegram_message_id`.
-   * Requires {@link fallbackLiveAtMs} — OOS edit only after a real stock notify.
-   */
+  /** Channel message from the stock alert (`last_telegram_message_id`). */
   fallbackMessageId?: number | null;
-  /** Epoch ms when the deal first went LIVE (e.g. last_stock_notified_at). */
+  /** When the stock alert was stamped (`last_stock_notified_at`). */
   fallbackLiveAtMs?: number | null;
 }): Promise<
   | { action: 'none' }
-  | { action: 'confirmed' }
   | {
       action: 'retracted';
       mode: 'edited';
       ok: boolean;
       messageId: number;
       error?: string;
-      /** Live → OOS duration used in the edited copy. */
       blinkedMs?: number;
-      via?: 'pending' | 'fallback';
+      via?: 'fallback';
     }
 > {
-  if (!availabilityProbeFlickerConfirmEnabled()) return { action: 'none' };
-  const pending = pendingByProduct.get(input.productId);
-  const now = input.nowMs ?? Date.now();
-  const windowMs = input.confirmMs ?? availabilityProbeFlickerConfirmMs();
+  if (!availabilityProbeOosEditEnabled()) return { action: 'none' };
+  if (input.inStock) return { action: 'none' };
 
-  if (input.inStock) {
-    if (!pending) return { action: 'none' };
-    const age = now - pending.postedAtMs;
-    if (age >= windowMs) {
-      pendingByProduct.delete(input.productId);
-      return { action: 'confirmed' };
-    }
-    return { action: 'none' };
-  }
-
-  // OOS — prefer in-memory pending; else DB message id **with** live stamp only.
-  const fallbackLiveOk = input.fallbackLiveAtMs != null && Number.isFinite(input.fallbackLiveAtMs);
-  const fallbackIdOk = input.fallbackMessageId != null && Number.isFinite(input.fallbackMessageId);
-  const messageId = pending?.messageId
-    ?? (fallbackLiveOk && fallbackIdOk ? Number(input.fallbackMessageId) : null);
-  if (messageId == null) return { action: 'none' };
+  const messageId = input.fallbackMessageId != null && Number.isFinite(input.fallbackMessageId)
+    ? Number(input.fallbackMessageId)
+    : null;
+  const liveAtMs = input.fallbackLiveAtMs != null && Number.isFinite(input.fallbackLiveAtMs)
+    ? Number(input.fallbackLiveAtMs)
+    : null;
+  if (messageId == null || liveAtMs == null) return { action: 'none' };
   if (retractedMessageIds.has(messageId)) return { action: 'none' };
 
-  const via = pending ? 'pending' as const : 'fallback' as const;
-  const liveAtMs = pending?.postedAtMs
-    ?? (fallbackLiveOk ? Number(input.fallbackLiveAtMs) : null);
-  if (liveAtMs == null) return { action: 'none' };
+  const now = input.nowMs ?? Date.now();
   const age = Math.max(0, now - liveAtMs);
-
-  const mode = 'edited' as const;
   const edit = await editManualSupercoinFlickerGoneMessage({
     messageId,
-    label: input.label ?? pending?.label,
+    label: input.label,
     productId: input.productId,
-    buyUrl: input.buyUrl ?? pending?.buyUrl,
-    price: input.price ?? pending?.price,
-    coinAmount: input.coinAmount ?? pending?.coinAmount,
-    supercoinPercentage: input.supercoinPercentage ?? pending?.supercoinPercentage,
-    seller: input.seller ?? pending?.seller,
+    buyUrl: input.buyUrl,
+    price: input.price,
+    coinAmount: input.coinAmount,
+    supercoinPercentage: input.supercoinPercentage,
+    seller: input.seller,
     blinkedMs: age,
   });
   const ok = edit.edited;
   const error = edit.edited ? undefined : ('error' in edit ? edit.error : edit.reason);
 
   if (!ok) {
-    // Keep pending (if any) so a later pass can retry Telegram.
     return {
       action: 'retracted',
-      mode,
+      mode: 'edited',
       ok: false,
       messageId,
       error,
-      blinkedMs: age ?? undefined,
-      via,
+      blinkedMs: age,
+      via: 'fallback',
     };
   }
 
-  if (pending) pendingByProduct.delete(input.productId);
-
-  // Only mutate DB notify cadence after Telegram succeeded (avoids duplicate spam).
   const watches = await import('./manual-supercoin-watches');
   await watches.clearManualSupercoinStockNotified(input.productId).catch(() => undefined);
   await watches.setManualSupercoinTelegramMessageId(input.productId, messageId).catch(() => undefined);
 
   return {
     action: 'retracted',
-    mode,
+    mode: 'edited',
     ok: true,
     messageId,
-    blinkedMs: age ?? undefined,
-    via,
+    blinkedMs: age,
+    via: 'fallback',
   };
 }
