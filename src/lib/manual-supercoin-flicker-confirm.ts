@@ -231,7 +231,9 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
     coinLine,
     coinLine ? `` : null,
     sellerLine,
-    sellerLine && timing ? `` : null,
+    ``,
+    `Tap View locations for delivery pincodes.`,
+    timing ? `` : null,
     timing,
   ].filter((line) => line != null).join('\n');
 }

@@ -30,6 +30,11 @@ test('OOS copy: 1s/2min 4s + Price + title/affiliate gap; <12s False alert', () 
   assert.match(early, /Price: ₹1,999/);
   assert.match(early, /SuperCoins back: ₹1,481 \(99\.06%\)/);
   assert.match(early, /Seller: BrillareScience/);
+  assert.match(early, /Tap View locations for delivery pincodes\./);
+  assert.match(
+    early,
+    /Seller: BrillareScience\n\nTap View locations for delivery pincodes\.\n\n⏱️ Went OOS in 9s/,
+  );
   assert.match(
     early,
     /Affiliate link: <a href="https:\/\/fkrt\.co\/exampleBuy">https:\/\/fkrt\.co\/exampleBuy<\/a>/,
