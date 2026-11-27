@@ -31,10 +31,10 @@ test('OOS copy: title → affiliate → Price → SuperCoins → Seller → Tap 
       '',
       'Tap View locations for delivery pincodes.',
       '',
-      '⏱️ Went out of stock in 9s',
+      '⏱️ False alert · Went out of stock in 9s',
     ].join('\n'),
   );
-  assert.doesNotMatch(early, /False alert|<b>Out of stock<\/b>|Went OOS in/i);
+  assert.doesNotMatch(early, /<b>Out of stock<\/b>|Went OOS in/i);
 
   const sustained = formatManualSupercoinFlickerGoneMessage({
     label: 'Titan Analog Watch',
@@ -43,6 +43,14 @@ test('OOS copy: title → affiliate → Price → SuperCoins → Seller → Tap 
     blinkedMs: 135_000,
   });
   assert.match(sustained, /⏱️ Went out of stock in 2min 15s/);
+  assert.doesNotMatch(sustained, /False alert/i);
+
+  const boundary = formatManualSupercoinFlickerGoneMessage({
+    label: 'Boundary',
+    blinkedMs: 10_000,
+  });
+  assert.match(boundary, /⏱️ Went out of stock in 10s/);
+  assert.doesNotMatch(boundary, /False alert/i);
 });
 
 test('formatFlickerLiveDuration uses 1s / 2min 4s / 1hr 2min 2s', () => {
