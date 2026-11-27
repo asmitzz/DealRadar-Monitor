@@ -87,7 +87,7 @@ export type ManualSupercoinWatch = {
   scanNotify: boolean;
   /** When true, probe needs 3 consecutive matching passes before Telegram notify / Notify-Me clear. */
   notifyDebounce: boolean;
-  /** Availability-probe shard: worker-1…worker-16 (hot 1-SKU on 1–15, rest on 16). */
+  /** Availability-probe shard: worker-1…worker-19 (hot 1-SKU on 1–15, rest on 16–19). */
   probeWorker: string;
 };
 
@@ -435,7 +435,7 @@ export async function listManualSupercoinWatches(options?: {
   bannerOnly?: boolean;
   /** When false, skip heavy stock_pins payloads (panel polling). Default true. */
   includeStockPins?: boolean;
-  /** Availability-probe shard filter (worker-1…worker-16). */
+  /** Availability-probe shard filter (worker-1…worker-19). */
   probeWorker?: string | null;
 }) {
   const clauses: string[] = [];
@@ -814,11 +814,12 @@ export async function upsertManualSupercoinWatch(check: ManualSupercoinCheck, ac
         (
           SELECT probe_worker
           FROM flipkart_manual_supercoin_watches
+          WHERE probe_worker IN ('worker-16', 'worker-17', 'worker-18', 'worker-19')
           GROUP BY probe_worker
           ORDER BY COUNT(*) ASC, probe_worker ASC
           LIMIT 1
         ),
-        'worker-1'
+        'worker-16'
       )
     )
     ON CONFLICT (product_id) DO UPDATE SET

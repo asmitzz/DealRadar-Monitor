@@ -55,7 +55,7 @@ import { publishExtensionAutoBuyEvent } from '../src/lib/extension-auto-buy';
 import { createNotifyCadenceStore } from '../src/lib/manual-supercoin-notify-cadence';
 
 /**
- * Shard only via CLI `--worker=worker-1|…|worker-16` (pm2 args).
+ * Shard only via CLI `--worker=worker-1|…|worker-19` (pm2 args).
  * Shared `.env` AVAILABILITY_PROBE_WORKER is ignored so a legacy single probe
  * cannot accidentally filter to half the catalogue.
  */

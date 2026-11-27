@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Availability-probe shards on the VM (after git pull + db:migrate).
 # Hot: dealradar-probe-1..15 (1 SKU each, concurrency 1)
-# Rest: dealradar-probe-16 (remaining catalogue, concurrency 24)
+# Rest: dealradar-probe-16..19 (remaining catalogue, concurrency 8 each)
 #
 # Shard id is CLI-only (--worker=). Do NOT put AVAILABILITY_PROBE_WORKER in shared .env.
 #
@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 pm2 delete dealradar-probe 2>/dev/null || true
-for i in $(seq 1 16); do
+for i in $(seq 1 19); do
   pm2 delete "dealradar-probe-$i" 2>/dev/null || true
 done
 
@@ -30,8 +30,10 @@ start_probe() {
 for i in $(seq 1 15); do
   start_probe "$i" 1
 done
-start_probe 16 24
+for i in $(seq 16 19); do
+  start_probe "$i" 8
+done
 
 pm2 save
-echo "Started probe-1..15 (hot c=1) + probe-16 (rest c=24)."
-echo "Logs: /tmp/availability-probe-worker-{1..16}.log"
+echo "Started probe-1..15 (hot c=1) + probe-16..19 (rest c=8)."
+echo "Logs: /tmp/availability-probe-worker-{1..19}.log"

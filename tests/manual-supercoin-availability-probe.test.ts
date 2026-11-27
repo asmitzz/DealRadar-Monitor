@@ -37,7 +37,7 @@ function row(productId: string): AvailabilityProbeRow {
 }
 
 function shard(
-  worker: 'worker-1' | 'worker-2' | 'worker-3' | 'worker-4' | 'worker-16',
+  worker: 'worker-1' | 'worker-2' | 'worker-3' | 'worker-4' | 'worker-16' | 'worker-19',
   overrides: Partial<AvailabilityProbeReport> = {},
 ): AvailabilityProbeReport {
   return {
@@ -63,7 +63,7 @@ test('mergeAvailabilityProbeReports exposes per-worker progress', () => {
   assert.equal(merged.pass, 9);
   assert.equal(merged.done, 25);
   assert.equal(merged.total, 109);
-  assert.equal(merged.workers?.length, 16);
+  assert.equal(merged.workers?.length, 19);
   assert.equal(merged.workers?.[0]?.worker, 'worker-1');
   assert.equal(merged.workers?.[0]?.done, 20);
   assert.equal(merged.workers?.[1]?.worker, 'worker-2');
@@ -72,6 +72,8 @@ test('mergeAvailabilityProbeReports exposes per-worker progress', () => {
   assert.equal(merged.workers?.[2]?.status, 'stopped');
   assert.equal(merged.workers?.[15]?.worker, 'worker-16');
   assert.equal(merged.workers?.[15]?.status, 'stopped');
+  assert.equal(merged.workers?.[18]?.worker, 'worker-19');
+  assert.equal(merged.workers?.[18]?.status, 'stopped');
 });
 
 test('markStaleAvailabilityProbeReport stops expired running shards', () => {
@@ -128,10 +130,11 @@ test('resolveAvailabilityProbeReports warns when one dual shard is stopped', () 
     legacy: null,
     nowMs: Date.parse('2026-11-22T00:05:00.000Z'),
   });
-  // worker-2 file existed but is stale/stopped; padded worker-3..16 are not warned.
+  // worker-2 file existed but is stale/stopped; padded worker-3..19 are not warned.
   assert.equal(resolved.warning, 'incomplete_shards:worker-2');
   assert.equal(resolved.workers?.[1]?.status, 'stopped');
   assert.equal(resolved.workers?.[15]?.worker, 'worker-16');
+  assert.equal(resolved.workers?.[18]?.worker, 'worker-19');
   assert.equal(resolved.status, 'running');
 });
 

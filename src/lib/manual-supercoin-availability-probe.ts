@@ -10,8 +10,10 @@ export const AVAILABILITY_BANNER_MIN_PERCENT = 50;
 export const AVAILABILITY_PROBE_FILE = '.dealradar/manual-supercoin-availability-probe.json';
 export const AVAILABILITY_PROBE_PID = '.dealradar/manual-supercoin-availability-probe.pid';
 
-/** Hot 1-SKU shards worker-1..15 + rest catalogue on worker-16. */
-export const AVAILABILITY_PROBE_WORKER_COUNT = 16;
+/** Hot 1-SKU shards worker-1..15 + rest catalogue split across worker-16..19. */
+export const AVAILABILITY_PROBE_WORKER_COUNT = 19;
+/** First rest shard index (1-based worker number). */
+export const AVAILABILITY_PROBE_REST_WORKER_START = 16;
 
 export const AVAILABILITY_PROBE_WORKERS = Array.from(
   { length: AVAILABILITY_PROBE_WORKER_COUNT },
@@ -21,7 +23,12 @@ export const AVAILABILITY_PROBE_WORKERS = Array.from(
   'worker-5', 'worker-6', 'worker-7', 'worker-8',
   'worker-9', 'worker-10', 'worker-11', 'worker-12',
   'worker-13', 'worker-14', 'worker-15', 'worker-16',
+  'worker-17', 'worker-18', 'worker-19',
 ];
+
+export const AVAILABILITY_PROBE_REST_WORKERS = AVAILABILITY_PROBE_WORKERS.slice(
+  AVAILABILITY_PROBE_REST_WORKER_START - 1,
+) as readonly ['worker-16', 'worker-17', 'worker-18', 'worker-19'];
 
 export type AvailabilityProbeWorkerId = (typeof AVAILABILITY_PROBE_WORKERS)[number];
 
@@ -38,7 +45,7 @@ export function availabilityProbeTelegramEnabled(env: NodeJS.ProcessEnv = proces
 
 /**
  * Shard id for this process. Empty / unset = load all watches (legacy single probe).
- * pm2 probes should pass `--worker=worker-1|…|worker-16` (CLI); do not put this in shared `.env`.
+ * pm2 probes should pass `--worker=worker-1|…|worker-19` (CLI); do not put this in shared `.env`.
  */
 export function availabilityProbeWorkerId(
   env: NodeJS.ProcessEnv = process.env,
@@ -48,7 +55,7 @@ export function availabilityProbeWorkerId(
   const normalized = raw.startsWith('worker-') ? raw : `worker-${raw}`;
   if (isAvailabilityProbeWorkerId(normalized)) return normalized;
   throw new Error(
-    `Invalid AVAILABILITY_PROBE_WORKER=${raw} (use worker-1…worker-16 or empty)`,
+    `Invalid AVAILABILITY_PROBE_WORKER=${raw} (use worker-1…worker-19 or empty)`,
   );
 }
 
@@ -254,7 +261,7 @@ export function resolveAvailabilityProbeReports(input: {
     const merged = mergeAvailabilityProbeReports([...byWorker.values()]);
     // Only warn when a shard *file* was readable but is not live (dead PID / stale
     // heartbeat). Padded empty slots for workers with no report file yet are not
-    // failures — important once we have many hot 1-SKU shards (worker-1..16).
+    // failures — important once we have many hot 1-SKU shards (worker-1..19).
     const stopped = [...byWorker.values()]
       .filter(report => report.status !== 'running')
       .map(report => report.worker)

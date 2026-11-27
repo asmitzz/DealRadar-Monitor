@@ -13,7 +13,7 @@ function workerLabel(worker: AvailabilityProbeWorkerProgress['worker']) {
   if (match) {
     const n = Number(match[1]);
     if (n >= 1 && n <= 15) return `Hot ${n}`;
-    if (n === 16) return 'Rest';
+    if (n >= 16 && n <= 19) return `Rest ${n - 15}`;
     return `Worker ${n}`;
   }
   return 'Probe';
