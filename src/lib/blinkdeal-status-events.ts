@@ -1,3 +1,4 @@
+import type { BlinkDealProduct } from './blinkdeal';
 import type { BlinkDealAppStatus } from './blinkdeal-status';
 
 export type BlinkDealStatusEvent =
@@ -19,8 +20,9 @@ export type BlinkDealStatusEvent =
     };
 
 /**
- * Stable compare for app_settings.blinkdeal_status — same value ⇒ no Telegram.
- * Intentionally ignores `products` / `products_fetched_at` so catalogue refreshes do not spam alerts.
+ * Stable compare for app_settings.blinkdeal_status — same value ⇒ no Live/End Telegram.
+ * Intentionally ignores `products` / `products_fetched_at` so catalogue refreshes do not
+ * re-fire Live/End; product changes drive in-place Live message edits instead.
  */
 export function blinkDealStatusEqual(
   left: BlinkDealAppStatus,
@@ -34,6 +36,30 @@ export function blinkDealStatusEqual(
     && left.coupon_codes.length === right.coupon_codes.length
     && left.coupon_codes.every((code, index) => code === right.coupon_codes[index])
   );
+}
+
+/** Fingerprint for Live Top-N catalogue — stock/price/eligibility edits only. */
+export function blinkDealProductsFingerprint(products: BlinkDealProduct[]): string {
+  return JSON.stringify(
+    (products || []).map((product) => ([
+      product.productId,
+      product.available ?? null,
+      product.inventoryCount ?? null,
+      product.couponPrice,
+      product.sellingPrice,
+      product.effectivePricePerFineGram,
+      product.weightGrams,
+      product.couponCode,
+      product.brand,
+    ])),
+  );
+}
+
+export function blinkDealProductsEqual(
+  left: BlinkDealProduct[] | null | undefined,
+  right: BlinkDealProduct[] | null | undefined,
+): boolean {
+  return blinkDealProductsFingerprint(left || []) === blinkDealProductsFingerprint(right || []);
 }
 
 function liveDurationMs(previous: BlinkDealAppStatus, next: BlinkDealAppStatus): number | null {

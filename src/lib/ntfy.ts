@@ -9,22 +9,28 @@ export async function sendNtfy(input: {
   const raw = String(process.env.NTFY_TOPIC || '').trim();
   if (!raw) return { ok: false, error: 'NTFY_TOPIC not set' };
 
-  const url = /^https?:\/\//i.test(raw)
-    ? raw
-    : `https://ntfy.sh/${encodeURIComponent(raw)}`;
+  // JSON publish supports UTF-8 titles (⚡ etc). Header-based publish is Latin-1 only
+  // and throws ByteString errors on emoji.
+  const { publishUrl, topic } = resolveNtfyPublishTarget(raw);
+  if (!topic) return { ok: false, error: 'NTFY_TOPIC has no topic name' };
+
   const timeoutMs = Math.max(1_000, Number(input.timeoutMs) || 8_000);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(url, {
+    const response = await fetch(publishUrl, {
       method: 'POST',
       headers: {
-        title: input.title,
-        priority: String(input.priority ?? 4),
-        ...(input.tags?.length ? { tags: input.tags.join(',') } : {}),
+        'content-type': 'application/json; charset=utf-8',
       },
-      body: input.message,
+      body: JSON.stringify({
+        topic,
+        title: input.title,
+        message: input.message,
+        priority: input.priority ?? 4,
+        ...(input.tags?.length ? { tags: input.tags } : {}),
+      }),
       cache: 'no-store',
       signal: controller.signal,
     });
@@ -43,4 +49,17 @@ export async function sendNtfy(input: {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function resolveNtfyPublishTarget(raw: string): { publishUrl: string; topic: string | null } {
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const url = new URL(raw);
+      const topic = url.pathname.replace(/^\/+/, '').split('/')[0]?.trim() || null;
+      return { publishUrl: url.origin, topic };
+    } catch {
+      return { publishUrl: 'https://ntfy.sh', topic: null };
+    }
+  }
+  return { publishUrl: 'https://ntfy.sh', topic: raw };
 }

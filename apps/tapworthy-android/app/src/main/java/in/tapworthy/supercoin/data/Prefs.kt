@@ -51,6 +51,35 @@ class Prefs(context: Context) {
     get() = sp.getBoolean(KEY_NOTIFY, true)
     set(value) = sp.edit().putBoolean(KEY_NOTIFY, value).apply()
 
+  /** When true, bridge applies SuperCoin (CNC) NEP offer before cart/checkout. Default off. */
+  var applyOffersEnabled: Boolean
+    get() = sp.getBoolean(KEY_APPLY_OFFERS, false)
+    set(value) = sp.edit().putBoolean(KEY_APPLY_OFFERS, value).apply()
+
+  /**
+   * Test-only: skip live SuperCoin banner gate (>50% on this Flipkart login).
+   * Default off = require banner before cart/order. On = buy even without offer.
+   */
+  var skipScBannerCheck: Boolean
+    get() = sp.getBoolean(KEY_SKIP_SC_BANNER, false)
+    set(value) = sp.edit().putBoolean(KEY_SKIP_SC_BANNER, value).apply()
+
+  /**
+   * Preferred Flipkart payment rail at checkout: `card` | `cod`.
+   * Card keeps API Pay → OTP when a card is saved; COD opens `/payments` and auto-selects.
+   * Legacy stored values (e.g. `upi`) normalize to `card` and are rewritten once.
+   */
+  var paymentMethod: String
+    get() {
+      val raw = sp.getString(KEY_PAY_METHOD, "card")
+      val normalized = normalizePaymentMethod(raw)
+      if (raw != null && raw != normalized) {
+        sp.edit().putString(KEY_PAY_METHOD, normalized).apply()
+      }
+      return normalized
+    }
+    set(value) = sp.edit().putString(KEY_PAY_METHOD, normalizePaymentMethod(value)).apply()
+
   var pauseUntil: Long
     get() = sp.getLong(KEY_PAUSE, 0L)
     set(value) = sp.edit().putLong(KEY_PAUSE, value).apply()
@@ -197,12 +226,22 @@ class Prefs(context: Context) {
     private const val KEY_CARD_NUMBER = "card_number"
     private const val KEY_CARD_EXPIRY = "card_expiry"
     private const val KEY_CARD_CVV = "card_cvv"
+    private const val KEY_PAY_METHOD = "payment_method"
     private const val KEY_WATCHES = "my_watches"
     private const val KEY_NOTIFY = "notify_enabled"
+    private const val KEY_APPLY_OFFERS = "apply_offers_enabled"
+    private const val KEY_SKIP_SC_BANNER = "skip_sc_banner_check"
     private const val KEY_PAUSE = "pause_until"
     private const val KEY_TAB = "ui_tab"
     private const val KEY_PANEL = "home_panel_expanded"
     private const val KEY_WHY = "why_not_log"
     private const val KEY_LAST_EVENT = "last_event"
+
+    fun normalizePaymentMethod(raw: String?): String {
+      return when (raw?.trim()?.lowercase()) {
+        "cod", "cash", "cash_on_delivery" -> "cod"
+        else -> "card" // includes legacy "upi"
+      }
+    }
   }
 }

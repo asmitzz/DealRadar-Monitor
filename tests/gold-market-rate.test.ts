@@ -39,12 +39,14 @@ const samplePayload = {
   },
 };
 
-test('parseDharunBullion24k picks 999 / 24K per-gram', () => {
+test('parseDharunBullion24k picks 999 / 24K and adds 3% GST', () => {
   const rate = parseDharunBullion24k(samplePayload, '2026-11-26T12:00:00.000Z');
   assert.ok(rate);
-  assert.equal(rate!.ratePerGram, 13_000);
+  assert.equal(rate!.ratePerGramExGst, 13_000);
+  assert.equal(rate!.ratePerGram, 13_390); // 13000 * 1.03
+  assert.equal(rate!.gstRate, 0.03);
   assert.equal(rate!.karat, '24K');
-  assert.equal(rate!.sourceName, 'IBJA');
+  assert.equal(rate!.sourceName, 'IBJA + 3% GST');
 });
 
 test('compareProductRateToMarket normalizes via fine-gram rates', () => {
@@ -74,7 +76,8 @@ test('fetchIndian24kGoldMarketRate caches and never fabricates on hard failure',
 
   const first = await fetchIndian24kGoldMarketRate(okFetcher);
   assert.equal(first.ok, true);
-  assert.equal(first.rate?.ratePerGram, 13_000);
+  assert.equal(first.rate?.ratePerGramExGst, 13_000);
+  assert.equal(first.rate?.ratePerGram, 13_390);
   assert.equal(first.rate?.cached, false);
 
   const second = await fetchIndian24kGoldMarketRate(okFetcher);

@@ -22,6 +22,7 @@ const LID = /[?&]lid=([^&#]+)/i;
 
 /** Indian 24K IBJA rate — cached so Android Gold Deals can poll safely. */
 const GOLD_MARKET_API = 'https://api.dharun.dev/v1/bullion';
+const GOLD_GST_RATE = 0.03;
 const GOLD_MARKET_CACHE_TTL_MS = 5 * 60 * 1000;
 const GOLD_MARKET_MAX_STALE_MS = 6 * 60 * 60 * 1000;
 /** @type {{ atMs: number, payload: Record<string, unknown> } | null} */
@@ -39,10 +40,14 @@ function goldMarketPublicFromBullion(body, fetchedAt, cached, stale) {
     perGram = Number(row.rupees) / 10;
   }
   if (!(perGram >= 8000 && perGram <= 30000)) return null;
-  const source = body?.meta?.source || {};
+  const exGst = Math.round(perGram * 10) / 10;
+  const withGst = Math.round(exGst * (1 + GOLD_GST_RATE) * 10) / 10;
   return {
     ok: true,
-    ratePerGram: Math.round(perGram * 10) / 10,
+    ratePerGram: withGst,
+    ratePerGramExGst: exGst,
+    gstRate: GOLD_GST_RATE,
+    gstPct: 3,
     purity: String(row.purity || '999'),
     karat: String(row.karat || '24K'),
     currency: 'INR',
@@ -52,11 +57,11 @@ function goldMarketPublicFromBullion(body, fetchedAt, cached, stale) {
     cached,
     stale,
     source: {
-      name: source.name || 'IBJA',
-      url: source.url || 'https://ibjarates.com/',
+      name: 'IBJA + 3% GST',
+      url: 'https://ibjarates.com/',
       api: GOLD_MARKET_API,
-      attribution: source.attribution
-        || 'Rates as published by the India Bullion and Jewellers Association (ibjarates.com), without GST and making charges.',
+      attribution:
+        'IBJA 24K benchmark (ibjarates.com) + 3% GST for retail comparison. Making charges not included.',
     },
   };
 }

@@ -1,6 +1,7 @@
 package `in`.tapworthy.supercoin.ui
 
 import android.app.Application
+import android.util.Log
 import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -20,7 +21,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-enum class AppTab { Home, Deals, Card, Help }
+private const val BUY_TAG = "TapworthyBuy"
+
+enum class AppTab { Home, Flipkart, Deals, Card, Help }
 enum class CheckoutStage {
   Idle, Alert, Offer, Checkout, Payment, Otp, Failed, Cancelled
 }
@@ -41,7 +44,13 @@ data class ShellUiState(
   val cardExpiry: String = "",
   val cardCvv: String = "",
   val hasCard: Boolean = false,
+  /** Preferred Flipkart rail: card | cod */
+  val paymentMethod: String = "card",
   val notifyEnabled: Boolean = true,
+  /** Home preference: apply SuperCoin CNC offer before cart. Default off. */
+  val applyOffersEnabled: Boolean = false,
+  /** COD test: skip SuperCoin banner / offer page-fetch before cart. Default off. */
+  val skipScBannerCheck: Boolean = false,
   val paused: Boolean = false,
   val pauseLabel: String = "",
   val tab: AppTab = AppTab.Home,
@@ -73,6 +82,7 @@ sealed interface WebCommand {
   data class LoadUrl(val url: String) : WebCommand
   data class EvalJs(val js: String) : WebCommand
   data object InjectBridge : WebCommand
+  data object Reload : WebCommand
 }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -87,6 +97,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
   val commands: SharedFlow<WebCommand> = _commands.asSharedFlow()
 
   fun savedCardJson(): String? = prefs.savedCardJsonOrNull()
+
+  fun paymentMethod(): String = prefs.paymentMethod
 
   /** Called from Activity.onPause so card fields hit disk before process death. */
   fun persistSensitivePrefs() {
@@ -110,6 +122,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
   @Volatile
   private var pendingResumeInFlight: Boolean = false
 
+  /** True after start_buy_ack / Applying — block re-arm on extra onPageFinished. */
+  @Volatile
+  private var buyAcked: Boolean = false
+
   init {
     AlertNotifier.ensureChannel(getApplication())
     if (prefs.autoBuyEnabled && !prefs.isPaused()) startPolling()
@@ -126,13 +142,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
       cardExpiry = prefs.cardExpiry.filter { it.isDigit() }.take(4),
       cardCvv = prefs.cardCvv.filter { it.isDigit() }.take(4),
       hasCard = prefs.hasCard(),
+      paymentMethod = prefs.paymentMethod,
       notifyEnabled = prefs.notifyEnabled,
+      applyOffersEnabled = prefs.applyOffersEnabled,
+      skipScBannerCheck = prefs.skipScBannerCheck,
       paused = prefs.isPaused(),
       pauseLabel = pauseLabel(),
       tab = when (prefs.uiTab) {
+        "flipkart", "fk", "browse" -> AppTab.Flipkart
         "deals" -> AppTab.Deals
-        "card", "checkout" -> AppTab.Card
         "help" -> AppTab.Help
+        // Legacy "card" tab merged into Home.
         else -> AppTab.Home
       },
       watchingSummary = watchingSummaryText(),
@@ -162,7 +182,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     return when {
       prefs.isPaused() -> pauseLabel()
       prefs.autoBuyEnabled -> watchingSummaryText()
-      !signedIn -> "Sign in to Flipkart below, then turn Auto checkout on."
+      !signedIn -> "Open Flipkart tab, sign in, then turn Auto checkout on."
       n == 0 -> "Signed in · pick deals in My deals, then turn Auto checkout on."
       else -> "Signed in · $n deal${if (n == 1) "" else "s"} ready — turn Auto checkout on."
     }
@@ -216,13 +236,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   fun setTab(tab: AppTab) {
-    prefs.uiTab = when (tab) {
+    val resolved = if (tab == AppTab.Card) AppTab.Home else tab
+    prefs.uiTab = when (resolved) {
+      AppTab.Flipkart -> "flipkart"
       AppTab.Deals -> "deals"
-      AppTab.Card -> "card"
       AppTab.Help -> "help"
       else -> "home"
     }
-    _ui.update { it.copy(tab = tab) }
+    _ui.update { it.copy(tab = resolved) }
+  }
+
+  /** Show Flipkart WebView — only when we actually need the user on that surface. */
+  private fun showFlipkartForCheckout() {
+    prefs.uiTab = "flipkart"
+    _ui.update { it.copy(tab = AppTab.Flipkart, panelExpanded = true) }
+  }
+
+  private fun isFlipkartPaymentsUrl(url: String?): Boolean {
+    val u = url.orEmpty().lowercase()
+    return u.contains("pay.flipkart.com") && u.contains("/payments")
   }
 
   fun setCardNumber(value: String) {
@@ -243,12 +275,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     _ui.update { it.copy(cardCvv = digits, hasCard = prefs.hasCard()) }
   }
 
+  fun setPaymentMethod(method: String) {
+    prefs.paymentMethod = method
+    _ui.update { it.copy(paymentMethod = prefs.paymentMethod) }
+  }
+
   fun setNotifyEnabled(enabled: Boolean) {
     prefs.notifyEnabled = enabled
     _ui.update { it.copy(notifyEnabled = enabled) }
     if (enabled) {
       AlertNotifier.ensureChannel(getApplication())
     }
+  }
+
+  fun setApplyOffersEnabled(enabled: Boolean) {
+    prefs.applyOffersEnabled = enabled
+    _ui.update { it.copy(applyOffersEnabled = enabled) }
+  }
+
+  fun setSkipScBannerCheck(enabled: Boolean) {
+    prefs.skipScBannerCheck = enabled
+    _ui.update { it.copy(skipScBannerCheck = enabled) }
   }
 
   fun setAutoBuyEnabled(enabled: Boolean) {
@@ -414,8 +461,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   fun openHome() {
+    setTab(AppTab.Flipkart)
     viewModelScope.launch {
       _commands.emit(WebCommand.LoadUrl(ShellUiState.START_URL))
+    }
+  }
+
+  /** Flipkart tab pull-to-refresh → reload current page (not home). */
+  fun pullRefreshFlipkartPage() {
+    pendingBuy = null
+    pendingResumeInFlight = false
+    setStage(CheckoutStage.Idle, "")
+    _ui.update { it.copy(status = "Refreshing page…") }
+    viewModelScope.launch {
+      _commands.emit(WebCommand.Reload)
     }
   }
 
@@ -455,66 +514,222 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val error = Regex(""""error"\s*:\s*"([^"]*)"""").find(raw)?.groupValues?.getOrNull(1)
     when (type) {
       "bridge_ready", "ready" -> {
+        // onBridgeInjected already resumes — avoid double startBuy race.
         _ui.update { it.copy(bridgeReady = true) }
-        maybeResumePendingBuy(_ui.value.pageUrl)
       }
       "start_buy_ack" -> {
-        // Checkout actually started in the WebView — drop pending so we don't double-fire.
-        pendingBuy = null
+        // Keep pendingBuy until checkout_result so a busy overlap can't orphan the alert.
+        Log.i(BUY_TAG, "start_buy_ack")
+        buyAcked = true
         pendingResumeInFlight = false
-        setStage(CheckoutStage.Checkout, "Starting checkout…")
-        _ui.update { it.copy(status = "Starting checkout…", panelExpanded = true) }
+        showFlipkartForCheckout()
+        setStage(CheckoutStage.Offer, "Getting your deal ready…")
+        _ui.update { it.copy(status = "Getting your deal ready…") }
+      }
+      "navigate" -> {
+        val navUrl = Regex(""""url"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.getOrNull(1)
+          ?.replace("\\u0026", "&")
+          ?.replace("\\/", "/")
+          ?.trim()
+          .orEmpty()
+        if (navUrl.startsWith("http")) {
+          Log.i(BUY_TAG, "navigate ${navUrl.take(100)}")
+          showFlipkartForCheckout()
+          if (isFlipkartPaymentsUrl(navUrl) || navUrl.contains("/payments", ignoreCase = true)) {
+            setStage(CheckoutStage.Payment, "Almost there!")
+            _ui.update { it.copy(status = "Almost there!") }
+          }
+          viewModelScope.launch {
+            _commands.emit(WebCommand.LoadUrl(navUrl))
+          }
+        } else {
+          Log.i(BUY_TAG, "navigate ignored (bad url) raw=${raw.take(120)}")
+        }
       }
       "status" -> {
         if (!message.isNullOrBlank()) {
+          Log.i(BUY_TAG, "status $message")
+          // Bridge is alive — don't let EvalJs watchdog re-fire startBuy.
+          if (
+            message.contains("Applying", true) ||
+            message.contains("Checking offers", true) ||
+            message.contains("Getting your deal ready", true) ||
+            message.contains("Almost there", true)
+          ) {
+            buyAcked = true
+          }
+          pendingResumeInFlight = false
           when {
-            message.contains("SuperCoin", true) || message.contains("cashback", true) ->
+            message.contains("Checking offers", true) ||
+              message.contains("Applying discounts", true) ||
+              message.contains("offer", true) ||
+              message.contains("SuperCoin", true) ||
+              message.contains("Applying", true) ->
               setStage(CheckoutStage.Offer, message)
-            message.contains("Address", true) || message.contains("delivery", true) ->
-              setStage(CheckoutStage.Checkout, message)
-            message.contains("Cart", true) || message.contains("checkout", true) ||
-              message.contains("Starting checkout", true) || message.contains("Opening deal", true) ->
-              setStage(CheckoutStage.Checkout, message)
-            message.contains("Pay", true) || message.contains("OTP", true) ||
-              message.contains("Card Pay", true) || message.contains("payment", true) ->
+            message.contains("Almost there", true) ||
+              message.contains("Confirming your order", true) ||
+              message.contains("Order confirmed", true) ||
+              message.contains("Cash on Delivery", true) ->
               setStage(CheckoutStage.Payment, message)
+            message.contains("Getting your deal ready", true) ||
+              message.contains("Preparing", true) ->
+              setStage(CheckoutStage.Checkout, message)
             else -> Unit
           }
           _ui.update { it.copy(status = message) }
         }
       }
       "checkout_result" -> {
-        pendingBuy = null
         pendingResumeInFlight = false
         val ok = raw.contains("\"ok\":true") || raw.contains("\"ok\": true")
-        val paymentPage =
-          raw.contains("\"paymentPage\":true") || raw.contains("\"paymentPage\": true")
-        if (ok && paymentPage) {
-          // No saved card (or API Pay skipped) — user finishes on Flipkart payment.
-          setStage(CheckoutStage.Payment, "Flipkart payment")
-          rememberEvent(
-            _ui.value.lastEventTitle ?: "Deal",
-            "",
-            "Payment page — enter card / OTP",
-          )
-          _ui.update {
-            it.copy(status = "On Flipkart payment — enter card / OTP")
+        val retryable = raw.contains("\"retryable\":true") || error.equals("busy", true)
+        // Real https payments URL only — ignore "paymentsUrl":null substring matches.
+        val paymentsUrl = Regex(""""paymentsUrl"\s*:\s*"(https?://[^"]+)"""")
+          .find(raw)
+          ?.groupValues
+          ?.getOrNull(1)
+          .orEmpty()
+        val openedPay = paymentsUrl.contains("/payments", ignoreCase = true) &&
+          (paymentsUrl.contains("pay.flipkart.com", ignoreCase = true) ||
+            paymentsUrl.contains("token=", ignoreCase = true))
+        if (ok) {
+          pendingBuy = null
+          // Keep acked while payments load so a late PDP onPageFinished can't re-arm.
+          buyAcked = openedPay
+          showFlipkartForCheckout()
+          if (openedPay) {
+            setStage(CheckoutStage.Payment, "Almost there!")
+            rememberEvent(
+              _ui.value.lastEventTitle ?: "Deal",
+              "",
+              "Opened Flipkart payments",
+            )
+            _ui.update {
+              it.copy(
+                status = message?.takeIf { m -> m.isNotBlank() } ?: "Almost there!",
+              )
+            }
+          } else {
+            val otp = raw.contains("\"otp\":true") || raw.contains("\"otp\": true")
+            buyAcked = false
+            if (otp) {
+              setStage(CheckoutStage.Payment, "Almost there!")
+              rememberEvent(
+                _ui.value.lastEventTitle ?: "Deal",
+                "",
+                "Card Pay → bank OTP",
+              )
+            } else {
+              setStage(CheckoutStage.Checkout, "Almost there!")
+              rememberEvent(
+                _ui.value.lastEventTitle ?: "Deal",
+                "",
+                "Checkout ready",
+              )
+            }
+            _ui.update {
+              it.copy(
+                status = message?.takeIf { m -> m.isNotBlank() } ?: "Almost there!",
+              )
+            }
           }
-          maybeNotify(
-            "Tapworthy SuperCoins — payment",
-            "Finish card / OTP on Flipkart",
-          )
-        } else if (ok) {
-          setStage(CheckoutStage.Otp, "Enter OTP on this page")
-          rememberEvent(_ui.value.lastEventTitle ?: "Deal", "", "Opened payment — enter OTP")
-          _ui.update { it.copy(status = "OTP / bank page — enter OTP") }
-          maybeNotify("Tapworthy SuperCoins — enter OTP", "Complete payment on Flipkart")
+        } else if (retryable) {
+          // Overlap / bridge not ready — don't start a second buy; primary or next inject wins.
+          Log.i(BUY_TAG, "checkout_result retryable error=$error")
+          _ui.update { it.copy(status = message ?: "Getting your deal ready…") }
         } else {
-          setStage(CheckoutStage.Failed, error ?: "Checkout failed")
-          prefs.pushWhyNot(error ?: "Checkout failed", _ui.value.lastEventTitle.orEmpty())
+          buyAcked = false
+          pendingBuy = null
+          val friendlyFail = when {
+            error.equals("no_banner", true) -> "No SuperCoin offer on this account"
+            error.equals("notify_me", true) -> "Not available right now"
+            !message.isNullOrBlank() -> message
+            else -> "Couldn’t prepare your deal"
+          }
+          setStage(CheckoutStage.Failed, friendlyFail)
+          prefs.pushWhyNot(friendlyFail, _ui.value.lastEventTitle.orEmpty())
           _ui.update {
             it.copy(
-              status = error ?: "Checkout finished (check Flipkart page)",
+              status = friendlyFail,
+              whyNot = prefs.whyNotLog(),
+            )
+          }
+        }
+      }
+      "cod_result" -> {
+        // Step 8 — COD rail open (place/cancel comes next).
+        Log.i(BUY_TAG, "cod_result ok=${raw.contains("\"ok\":true")} err=$error")
+        val codOk = raw.contains("\"ok\":true") || raw.contains("\"ok\": true")
+        showFlipkartForCheckout()
+        if (codOk) {
+          setStage(CheckoutStage.Payment, "Almost there!")
+          _ui.update {
+            it.copy(status = message?.takeIf { m -> m.isNotBlank() } ?: "Almost there!")
+          }
+        } else {
+          setStage(CheckoutStage.Payment, "Almost there!")
+          prefs.pushWhyNot(
+            error ?: "COD select failed — tap Cash on Delivery",
+            _ui.value.lastEventTitle.orEmpty(),
+          )
+          _ui.update {
+            it.copy(
+              status = message?.takeIf { m -> m.isNotBlank() }
+                ?: "Almost there — pick Cash on Delivery",
+              whyNot = prefs.whyNotLog(),
+            )
+          }
+        }
+      }
+      "cod_cancel_result", "cod_place_result" -> {
+        // Sheet action: cancel (dry-run) or confirm (places COD order).
+        val via = runCatching {
+          org.json.JSONObject(raw).optString("via", "")
+        }.getOrDefault("")
+        Log.i(BUY_TAG, "cod_place_result ok=${raw.contains("\"ok\":true")} via=$via err=$error")
+        val ok = raw.contains("\"ok\":true") || raw.contains("\"ok\": true")
+        showFlipkartForCheckout()
+        if (ok && via == "confirm") {
+          setStage(CheckoutStage.Payment, "Order confirmed!")
+          rememberEvent(_ui.value.lastEventTitle ?: "Deal", "", "COD Confirm order tapped")
+          _ui.update {
+            it.copy(status = message?.takeIf { m -> m.isNotBlank() } ?: "Order confirmed!")
+          }
+        } else if (ok) {
+          setStage(CheckoutStage.Payment, "Cancelled")
+          rememberEvent(_ui.value.lastEventTitle ?: "Deal", "", "COD Cancel OK (not placed)")
+          _ui.update {
+            it.copy(
+              status = message?.takeIf { m -> m.isNotBlank() } ?: "Cancelled — order not placed",
+            )
+          }
+        } else {
+          setStage(CheckoutStage.Payment, "Something went wrong")
+          _ui.update {
+            it.copy(status = message?.takeIf { m -> m.isNotBlank() } ?: "Something went wrong — try again")
+          }
+        }
+      }
+      "card_result" -> {
+        // Card path: fkpay CREDIT → bank OTP (no payments page).
+        Log.i(BUY_TAG, "card_result ok=${raw.contains("\"ok\":true")} err=$error")
+        val ok = raw.contains("\"ok\":true") || raw.contains("\"ok\": true")
+        showFlipkartForCheckout()
+        if (ok) {
+          setStage(CheckoutStage.Payment, "Almost there!")
+          rememberEvent(_ui.value.lastEventTitle ?: "Deal", "", "Card Pay → bank OTP")
+          _ui.update {
+            it.copy(status = message?.takeIf { m -> m.isNotBlank() } ?: "Almost there!")
+          }
+        } else {
+          setStage(CheckoutStage.Failed, error ?: "Card pay failed")
+          prefs.pushWhyNot(
+            error ?: "Card pay failed",
+            _ui.value.lastEventTitle.orEmpty(),
+          )
+          _ui.update {
+            it.copy(
+              status = "Couldn’t complete payment — try again",
               whyNot = prefs.whyNotLog(),
             )
           }
@@ -525,21 +740,108 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
   fun onBridgeInjected() {
     _ui.update { it.copy(bridgeReady = true) }
-    maybeResumePendingBuy(_ui.value.pageUrl)
+    // startBuy usually already ran appended to inject. Only EvalJs-fallback if not.
+    if (pendingBuy != null && !pendingResumeInFlight) {
+      Log.i(BUY_TAG, "onBridgeInjected → EvalJs fallback resume")
+      maybeResumePendingBuy(_ui.value.pageUrl)
+    } else {
+      Log.i(BUY_TAG, "onBridgeInjected (startBuy chained or idle)")
+    }
+  }
+
+  /**
+   * Called from WebView onPageFinished before evaluateJavascript(bridge).
+   * Returns startBuy IIFE to append in the SAME eval — avoids 2nd-eval queue lag.
+   */
+  fun bridgeInjectExtra(): String {
+    val js = takeStartBuyJsOrNull() ?: return ""
+    Log.i(BUY_TAG, "bridgeInjectExtra startBuy chained")
+    return js
   }
 
   private fun flipkartPageReadyForCheckout(url: String, productId: String): Boolean {
     val u = url.lowercase()
     if (!u.contains("flipkart.com")) return false
     if (u.contains("login") || u.contains("signup") || u.contains("oauth")) return false
+    // Require this product on the URL — bare "/p/" fires too early on redirect hops.
     val pid = productId.lowercase()
-    return pid.isNotEmpty() && (
-      u.contains(pid) ||
-        u.contains("pid=$pid") ||
-        u.contains("/p/") ||
-        u.contains("viewcheckout") ||
-        u.contains("/checkout")
-      )
+    if (pid.isEmpty()) return false
+    return u.contains(pid) || u.contains("pid=$pid")
+  }
+
+  private fun listingIdFromUrl(url: String): String {
+    return Regex("[?&]lid=([^&#]+)", RegexOption.IGNORE_CASE)
+      .find(url)
+      ?.groupValues
+      ?.getOrNull(1)
+      ?.let { android.net.Uri.decode(it) }
+      .orEmpty()
+      .ifBlank {
+        Regex("LST[A-Z0-9]{10,}", RegexOption.IGNORE_CASE).find(url)?.value.orEmpty()
+      }
+  }
+
+  /** Build startBuy JS once; marks in-flight. Null if not ready. */
+  private fun takeStartBuyJsOrNull(): String? {
+    val pending = pendingBuy ?: return null
+    if (System.currentTimeMillis() - pending.at > 120_000L) {
+      pendingBuy = null
+      pendingResumeInFlight = false
+      setStage(CheckoutStage.Failed, "Timed out")
+      _ui.update { it.copy(status = "This took too long — wait for the next alert") }
+      return null
+    }
+    val page = _ui.value.pageUrl
+    if (!flipkartPageReadyForCheckout(page, pending.productId)) {
+      Log.i(BUY_TAG, "startBuy skip: page not ready ${page.take(100)}")
+      return null
+    }
+    if (pendingResumeInFlight) {
+      Log.i(BUY_TAG, "startBuy skip: already in flight")
+      return null
+    }
+    if (buyAcked) {
+      Log.i(BUY_TAG, "startBuy skip: already acked")
+      return null
+    }
+    val liveLid = listingIdFromUrl(page)
+    // Require lid on the live PDP URL — event listingId alone fires on redirect hops too early.
+    if (liveLid.isBlank()) {
+      Log.i(BUY_TAG, "startBuy skip: waiting for lid on URL")
+      return null
+    }
+    val lidForBuy = liveLid
+    pendingResumeInFlight = true
+    setStage(CheckoutStage.Offer, pending.title)
+    showFlipkartForCheckout()
+    _ui.update { it.copy(status = "Getting your deal ready…") }
+    val payMethod = prefs.paymentMethod
+    val skipBanner = prefs.skipScBannerCheck
+    // Banner-skip forces no Apply/page-fetch even if Apply toggle is on.
+    val applyOffers = prefs.applyOffersEnabled && !skipBanner
+    Log.i(
+      BUY_TAG,
+      "startBuy armed pid=${pending.productId} lid=${lidForBuy.take(24)} applyOffers=$applyOffers skipBanner=$skipBanner",
+    )
+    return """
+      (function(){
+        if (window.TapworthyCheckout && window.TapworthyCheckout.startBuy) {
+          window.TapworthyCheckout.startBuy({
+            productId: ${jsonString(pending.productId)},
+            buyUrl: ${jsonString(pending.buyUrl)},
+            listingId: ${jsonString(lidForBuy)},
+            paymentMethod: ${jsonString(payMethod)},
+            applyOffers: ${if (applyOffers) "true" else "false"},
+            skipBannerCheck: ${if (skipBanner) "true" else "false"},
+            alreadyOnPage: true
+          });
+        } else if (window.TapworthyNative && window.TapworthyNative.postMessage) {
+          window.TapworthyNative.postMessage(JSON.stringify({
+            type: 'checkout_result', ok: false, retryable: true, error: 'busy'
+          }));
+        }
+      })();
+    """.trimIndent()
   }
 
   private fun maybeResumePendingBuy(url: String?) {
@@ -547,52 +849,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     if (System.currentTimeMillis() - pending.at > 120_000L) {
       pendingBuy = null
       pendingResumeInFlight = false
-      setStage(CheckoutStage.Failed, "Checkout timed out")
-      _ui.update { it.copy(status = "Checkout timed out — wait for the next alert") }
+      setStage(CheckoutStage.Failed, "Timed out")
+      _ui.update { it.copy(status = "This took too long — wait for the next alert") }
       return
     }
-    val page = url.orEmpty()
+    val page = url.orEmpty().ifBlank { _ui.value.pageUrl }
     if (!flipkartPageReadyForCheckout(page, pending.productId)) return
     if (!_ui.value.bridgeReady) return
-    if (pendingResumeInFlight) return
-    pendingResumeInFlight = true
-    // Keep pendingBuy until start_buy_ack — if EvalJs races before the bridge exists, we retry.
+    if (pendingResumeInFlight || buyAcked) return
+    val js = takeStartBuyJsOrNull() ?: run {
+      // lid may still be missing — brief retry (stop once acked)
+      viewModelScope.launch {
+        delay(400)
+        if (pendingBuy != null && !pendingResumeInFlight && !buyAcked) {
+          maybeResumePendingBuy(_ui.value.pageUrl)
+        }
+      }
+      return
+    }
     viewModelScope.launch {
-      // Short settle after deal-link → Flipkart redirect (cookies / dc).
-      delay(320)
-      val still = pendingBuy
-      if (still == null || still.productId != pending.productId) {
-        pendingResumeInFlight = false
-        return@launch
-      }
-      if (!_ui.value.bridgeReady) {
-        pendingResumeInFlight = false
-        return@launch
-      }
-      setStage(CheckoutStage.Checkout, still.title)
-      _ui.update {
-        it.copy(
-          status = "Starting checkout…",
-          panelExpanded = true,
-          tab = AppTab.Home,
-        )
-      }
-      val js = """
-        (function(){
-          if (window.TapworthyCheckout && window.TapworthyCheckout.startBuy) {
-            window.TapworthyCheckout.startBuy({
-              productId: ${jsonString(still.productId)},
-              buyUrl: ${jsonString(still.buyUrl)},
-              listingId: ${jsonString(still.listingId)},
-              alreadyOnPage: true
-            });
-          }
-        })();
-      """.trimIndent()
+      Log.i(BUY_TAG, "EvalJs fallback emit")
       _commands.emit(WebCommand.EvalJs(js))
-      // If start_buy_ack never arrives, allow another resume after re-inject / retry.
-      delay(2_000)
+      // Short watchdog — chained inject should ack fast; missing bridge posts retryable.
+      delay(800)
       if (pendingBuy != null && pendingResumeInFlight) {
+        Log.i(BUY_TAG, "watchdog: no ack, retry")
         pendingResumeInFlight = false
         maybeResumePendingBuy(_ui.value.pageUrl)
       }
@@ -777,13 +1058,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     setStage(CheckoutStage.Alert, title)
     rememberEvent(title, pid, "Alert received")
+    // Jump Home → Flipkart immediately so status strip + WebView stay active for COD/card.
+    showFlipkartForCheckout()
     _ui.update {
       it.copy(
         lastEventTitle = title,
         lastEventOutcome = "Alert received",
         status = "Alert · $title",
         panelExpanded = true,
-        tab = AppTab.Home,
       )
     }
     maybeNotify("Tapworthy SuperCoins", title)
@@ -797,6 +1079,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // Always open the event buyUrl first (short deal link) — never skip to cart on a cold page.
     pendingResumeInFlight = false
+    buyAcked = false
     pendingBuy = PendingBuy(
       productId = pid,
       listingId = listingId,
@@ -805,11 +1088,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     )
     setStage(CheckoutStage.Checkout, title)
     _ui.update {
-      it.copy(
-        status = "Opening deal…",
-        panelExpanded = true,
-        tab = AppTab.Home,
-      )
+      it.copy(status = "Opening deal…")
     }
     // Only navigate — checkout starts after Flipkart lands + bridge inject.
     _commands.emit(WebCommand.LoadUrl(buyUrl))

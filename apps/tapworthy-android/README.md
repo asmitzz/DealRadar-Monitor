@@ -4,9 +4,9 @@ Kotlin / Jetpack Compose + Flipkart WebView. Package `in.tapworthy.supercoin`.
 
 ## UX (0.2.2+)
 
-- **Home** — Auto checkout toggle (default **off**), pause, phone alerts, Flipkart WebView
-- **My deals** — full-screen pick list + search (not “watches”)
-- **Card** — optional card for faster OTP path (on-device only)
+- **Home** — Auto checkout, payment method (**Card** / **COD**), optional saved card
+- **Deals** — full-screen pick list + search
+- **Flipkart** — immersive WebView (no Tapworthy header); session + checkout
 - **Help** — plain steps
 
 Auto-buy stays **off** after install / onboarding until the user turns it on.

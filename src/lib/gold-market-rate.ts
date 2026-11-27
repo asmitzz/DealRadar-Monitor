@@ -3,13 +3,53 @@
  * Prefer this over USD spot APIs (xaus) or estimated retail markups (goldprice.earth).
  */
 
+/** India GST on gold jewellery / coins — IBJA publishes ex-GST. */
+export const GOLD_GST_RATE = 0.03;
+
 export const GOLD_MARKET_RATE_SOURCE = {
-  name: 'IBJA',
+  name: 'IBJA + 3% GST',
   api: 'https://api.dharun.dev/v1/bullion',
   url: 'https://ibjarates.com/',
   attribution:
-    'Rates as published by the India Bullion and Jewellers Association (ibjarates.com), without GST and making charges.',
+    'IBJA 24K benchmark (ibjarates.com) + 3% GST for retail comparison. Making charges not included.',
 } as const;
+
+export function applyGoldGst(ratePerGramExGst: number): number {
+  return Math.round(ratePerGramExGst * (1 + GOLD_GST_RATE) * 10) / 10;
+}
+
+/** Build a rate object when only a single ₹/g figure is known (already comparison-ready). */
+export function goldMarketRateFromValue(
+  ratePerGram: number,
+  options: {
+    sourceName?: string;
+    sourceUrl?: string;
+    attribution?: string;
+    includesGst?: boolean;
+  } = {},
+): GoldMarketRate {
+  const includesGst = options.includesGst !== false;
+  const exGst = includesGst
+    ? Math.round((ratePerGram / (1 + GOLD_GST_RATE)) * 10) / 10
+    : ratePerGram;
+  const withGst = includesGst ? ratePerGram : applyGoldGst(ratePerGram);
+  return {
+    ratePerGram: withGst,
+    ratePerGramExGst: exGst,
+    gstRate: GOLD_GST_RATE,
+    purity: '999',
+    karat: '24K',
+    currency: 'INR',
+    rateDate: null,
+    session: null,
+    fetchedAt: new Date().toISOString(),
+    sourceName: options.sourceName ?? GOLD_MARKET_RATE_SOURCE.name,
+    sourceUrl: options.sourceUrl ?? GOLD_MARKET_RATE_SOURCE.url,
+    attribution: options.attribution ?? GOLD_MARKET_RATE_SOURCE.attribution,
+    cached: false,
+    stale: false,
+  };
+}
 
 /** Fresh cache window — IBJA posts AM/PM; avoid hammering the free API. */
 export const GOLD_MARKET_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -20,7 +60,11 @@ const RATE_MIN = 8_000;
 const RATE_MAX = 30_000;
 
 export type GoldMarketRate = {
+  /** Comparison rate — IBJA + GST (what we show as live market). */
   ratePerGram: number;
+  /** Raw IBJA ₹/g before GST. */
+  ratePerGramExGst: number;
+  gstRate: number;
   purity: string;
   karat: string;
   currency: 'INR';
@@ -110,18 +154,21 @@ export function parseDharunBullion24k(
   const perGram = perGramFromRow(row);
   if (perGram == null || perGram < RATE_MIN || perGram > RATE_MAX) return null;
 
-  const source = body.meta?.source;
+  const exGst = Math.round(perGram * 10) / 10;
   return {
-    ratePerGram: Math.round(perGram * 10) / 10,
+    ratePerGramExGst: exGst,
+    ratePerGram: applyGoldGst(exGst),
+    gstRate: GOLD_GST_RATE,
     purity: String(row.purity || '999'),
     karat: String(row.karat || '24K'),
     currency: 'INR',
     rateDate: typeof body.data?.date === 'string' ? body.data.date : null,
     session: typeof row.session === 'string' ? row.session : null,
     fetchedAt,
-    sourceName: source?.name?.trim() || GOLD_MARKET_RATE_SOURCE.name,
-    sourceUrl: source?.url?.trim() || GOLD_MARKET_RATE_SOURCE.url,
-    attribution: source?.attribution?.trim() || GOLD_MARKET_RATE_SOURCE.attribution,
+    // Always credit IBJA + GST for the comparison figure we publish.
+    sourceName: GOLD_MARKET_RATE_SOURCE.name,
+    sourceUrl: GOLD_MARKET_RATE_SOURCE.url,
+    attribution: GOLD_MARKET_RATE_SOURCE.attribution,
     cached: false,
     stale: false,
   };
@@ -274,6 +321,9 @@ export function goldMarketRatePublicJson(rate: GoldMarketRate) {
   return {
     ok: true as const,
     ratePerGram: rate.ratePerGram,
+    ratePerGramExGst: rate.ratePerGramExGst,
+    gstRate: rate.gstRate,
+    gstPct: Math.round(rate.gstRate * 100),
     purity: rate.purity,
     karat: rate.karat,
     currency: rate.currency,

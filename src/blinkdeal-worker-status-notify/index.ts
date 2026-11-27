@@ -1,6 +1,7 @@
 /**
  * Polls app_settings.blinkdeal_status every second.
  * Status changes only → Telegram Live + End on BLINKDEAL_TELEGRAM_CHAT_ID.
+ * While LIVE, product catalogue changes → edit existing Live message(s) in place.
  * ntfy is not used for BlinkDeal events (replaced by this channel).
  * Does not write status — cart worker / Android reporter write.
  */
@@ -8,14 +9,19 @@ import {
   BLINKDEAL_STATUS_SETTING_KEY,
   getBlinkDealAppStatus,
 } from '@/lib/blinkdeal-status';
-import { blinkDealStatusEqual } from '@/lib/blinkdeal-status-events';
-import { deriveBlinkDealStatusEvents } from '@/lib/blinkdeal-status-events';
+import {
+  blinkDealProductsEqual,
+  blinkDealStatusEqual,
+  deriveBlinkDealStatusEvents,
+} from '@/lib/blinkdeal-status-events';
 import {
   blinkdealTelegramAlertsEnabled,
   dispatchBlinkDealStatusTelegram,
   getBlinkDealTelegramChatId,
+  refreshBlinkDealTelegramLive,
   sendBlinkDealTelegramRaw,
 } from '@/lib/blinkdeal-telegram';
+import { getBlinkDealTelegramLiveState } from '@/lib/blinkdeal-telegram-live-state';
 import { getTelegramConfig } from '@/lib/telegram';
 
 const POLL_MS = Math.max(
@@ -62,6 +68,7 @@ async function main() {
     previous.status === 'inactive' && previous.last_ended_at
       ? `${previous.signature || 'none'}|${previous.last_ended_at}`
       : null;
+  let liveState = await getBlinkDealTelegramLiveState();
 
   log('blinkdeal_status_notify_started', {
     settingsKey: BLINKDEAL_STATUS_SETTING_KEY,
@@ -74,7 +81,8 @@ async function main() {
     hydratedCodes: previous.coupon_codes,
     hydratedSignature: previous.signature,
     hydratedProductCount: previous.products.length,
-    note: 'BlinkDeal Live/End → Telegram channel only (ntfy removed from this path)',
+    liveMessageIds: liveState.messageIds.length,
+    note: 'BlinkDeal Live/End → Telegram; product refreshes edit Live in place',
   });
 
   let failures = 0;
@@ -86,8 +94,10 @@ async function main() {
     let interval = POLL_MS;
     try {
       const next = await getBlinkDealAppStatus();
-      const changed = !blinkDealStatusEqual(previous, next);
-      if (changed) {
+      const statusChanged = !blinkDealStatusEqual(previous, next);
+      const productsChanged = !blinkDealProductsEqual(previous.products, next.products);
+
+      if (statusChanged) {
         const events = deriveBlinkDealStatusEvents(previous, next);
         const becameLive = events.some((event) => event.type === 'activated' || event.type === 'changed');
         const ended = events.some((event) => event.type === 'ended');
@@ -104,9 +114,9 @@ async function main() {
           if (ended) {
             liveTgSignature = null;
             endedTgKey = `${previous.signature || next.signature || 'none'}|${next.last_ended_at || ''}`;
+            liveState = { ...liveState, messageIds: [], contentFingerprint: '' };
           }
         } else {
-          // Always dispatch on status change; helper derives Live/End messages.
           const shouldLive = becameLive && next.signature && next.signature !== liveTgSignature;
           const endKey = `${previous.signature || next.signature || 'none'}|${next.last_ended_at || ''}`;
           const shouldEnd = ended && endKey !== endedTgKey;
@@ -121,15 +131,18 @@ async function main() {
               nextStatus: next.status,
               events: telegram.events.map((event) => event.type),
               sent: telegram.sent,
+              edited: telegram.edited,
               skipped: telegram.skipped,
               errors: telegram.errors,
               codes: next.coupon_codes,
               productCount: next.products.length,
+              liveMessageIds: telegram.liveState?.messageIds.length ?? 0,
               advancedCursor: dispatchOk,
             });
             if (dispatchOk) {
               previous = next;
               telegramFailStreak = 0;
+              if (telegram.liveState) liveState = telegram.liveState;
               if (shouldLive) {
                 liveTgSignature = next.signature;
                 endedTgKey = null;
@@ -137,6 +150,7 @@ async function main() {
               if (shouldEnd) {
                 liveTgSignature = null;
                 endedTgKey = endKey;
+                liveState = { ...liveState, messageIds: [], contentFingerprint: '' };
               }
             } else {
               telegramFailStreak += 1;
@@ -154,22 +168,66 @@ async function main() {
         log('blinkdeal_status_notify_tick', {
           status: next.status,
           changed: true,
+          productsChanged,
           telegramAlertsEnabled: blinkdealTelegramAlertsEnabled(),
           productCount: next.products.length,
           events: events.map((event) => event.type),
           durationMs: Date.now() - started,
         });
         lastHeartbeatAt = started;
+      } else if (
+        productsChanged
+        && next.status === 'active'
+        && blinkdealTelegramAlertsEnabled()
+      ) {
+        const telegram = await refreshBlinkDealTelegramLive({
+          previous,
+          next,
+          liveState,
+        });
+        const refreshOk = telegram.errors.length === 0;
+        log('blinkdeal_status_notify_telegram_live_refreshed', {
+          chatId: telegram.chatId,
+          sent: telegram.sent,
+          edited: telegram.edited,
+          skipped: telegram.skipped,
+          errors: telegram.errors,
+          productCount: next.products.length,
+          liveMessageIds: telegram.liveState?.messageIds.length
+            ?? liveState.messageIds.length,
+          advancedCursor: refreshOk,
+        });
+        if (refreshOk) {
+          previous = next;
+          telegramFailStreak = 0;
+          if (telegram.liveState) liveState = telegram.liveState;
+        } else if (telegram.skipped.includes('content_unchanged')
+          || telegram.skipped.includes('no_live_message_ids')) {
+          previous = next;
+        } else {
+          telegramFailStreak += 1;
+          await alertTelegram(
+            'Blinkdeal Telegram live refresh failed',
+            telegramFailStreak,
+            telegram.errors.join('; ') || telegram.skipped.join('; '),
+          );
+        }
+        lastHeartbeatAt = started;
+      } else if (productsChanged) {
+        // Inactive product snapshot write — keep cursor current, no Telegram.
+        previous = next;
       }
 
       failures = 0;
-      if (!changed && started - lastHeartbeatAt >= 60_000) {
+      if (!statusChanged && !productsChanged && started - lastHeartbeatAt >= 60_000) {
         lastHeartbeatAt = started;
         log('blinkdeal_status_notify_tick', {
           status: next.status,
           changed: false,
+          productsChanged: false,
           telegramAlertsEnabled: blinkdealTelegramAlertsEnabled(),
           productCount: next.products.length,
+          liveMessageIds: liveState.messageIds.length,
           durationMs: Date.now() - started,
         });
       }

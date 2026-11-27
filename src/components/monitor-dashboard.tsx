@@ -1,12 +1,13 @@
 'use client';
 import { useEffect, useLayoutEffect, useState } from 'react';
-import { BadgeIndianRupee, MapPin, Menu, Radar, ScanLine } from 'lucide-react';
+import { BadgeIndianRupee, MapPin, Menu, Radar, ScanLine, Sparkles } from 'lucide-react';
 import { AvailabilityProbePage } from '@/components/availability-probe-panel';
 import GoldCataloguePanel from '@/components/gold-catalogue-panel';
 import FlipkartPincodeStockPanel from '@/components/flipkart-pincode-stock-panel';
+import SupercoinDealFinderPanel from '@/components/supercoin-deal-finder-panel';
 
-type View = 'pincode-stock' | 'gold-catalogue' | 'availability';
-const VIEWS: View[] = ['pincode-stock', 'gold-catalogue', 'availability'];
+type View = 'pincode-stock' | 'gold-catalogue' | 'availability' | 'deal-finder';
+const VIEWS: View[] = ['pincode-stock', 'gold-catalogue', 'availability', 'deal-finder'];
 const VIEW_KEY = 'dealradar-view';
 const GOLD_RATE_CACHE_KEY = 'dealradar-gold-market-rate';
 const GOLD_RATE_POLL_MS = 5 * 60 * 1000;
@@ -27,12 +28,14 @@ const viewTitle: Record<View, string> = {
   'pincode-stock': 'Pincode stock',
   'gold-catalogue': 'Gold catalogue',
   availability: 'Availability',
+  'deal-finder': 'Deal finder',
 };
 
 const viewBlurb: Record<View, string> = {
   'pincode-stock': 'Paste a Flipkart product link and see the city pincodes where that listing can be delivered.',
   'gold-catalogue': 'Scan your saved 24K catalogue for live price, stock, and ₹/g deals under your threshold.',
   availability: 'One logged-in page per Manual SuperCoins watch. Banner on and Notify off means it is buyable somewhere.',
+  'deal-finder': 'Hunt Flipkart search pages for SuperCoin cashback — filter warm (≥20%) or hot (>50%). Discovery only; probe alerts stay >50%.',
 };
 
 export default function MonitorDashboard() {
@@ -116,6 +119,12 @@ export default function MonitorDashboard() {
           >
             <ScanLine size={17} />Availability
           </button>
+          <button
+            className={view === 'deal-finder' ? 'nav-link active' : 'nav-link'}
+            onClick={() => openView('deal-finder')}
+          >
+            <Sparkles size={17} />Deal finder
+          </button>
         </nav>
       </aside>
       <main className="main-area">
@@ -151,6 +160,7 @@ export default function MonitorDashboard() {
           {view === 'pincode-stock' && <FlipkartPincodeStockPanel />}
           {view === 'gold-catalogue' && <GoldCataloguePanel />}
           {view === 'availability' && <AvailabilityProbePage />}
+          {view === 'deal-finder' && <SupercoinDealFinderPanel />}
         </div>
       </main>
     </div>

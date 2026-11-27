@@ -1,118 +1,341 @@
 /**
- * Tapworthy checkout bridge — injected into Flipkart WebView.
- * Slim port of extension: cart → checkout → fkpay → bank OTP.
+ * Hop ack (native LoadUrl) + page/fetch → Rome NEP_OFFER Apply.
  */
 (function () {
   if (window.__tapworthyBridgeInstalled) return;
   window.__tapworthyBridgeInstalled = true;
 
-  var BUY_CART_PATH = '/api/5/cart';
-  var BUY_CHECKOUT_PATH = '/api/5/checkout?infoLevel=order_summary';
-  var romeDc = '1';
   var busy = false;
+  var dc = '2';
 
   function post(type, payload) {
     try {
-      if (window.TapworthyNative && window.TapworthyNative.postMessage) {
-        window.TapworthyNative.postMessage(
-          JSON.stringify(Object.assign({ type: type }, payload || {})),
-        );
-      }
-    } catch (_e) {}
+      if (!window.TapworthyNative || !window.TapworthyNative.postMessage) return false;
+      window.TapworthyNative.postMessage(
+        JSON.stringify(Object.assign({ type: type }, payload || {})),
+      );
+      return true;
+    } catch (_e) {
+      return false;
+    }
   }
 
-  function validDc(value) {
-    var id = String(value || '').trim();
-    return /^[A-Za-z0-9-]{1,16}$/.test(id) ? id : '';
+  function ua() {
+    var u = String(navigator.userAgent || '');
+    return /FKUA\//i.test(u) ? u : u + ' FKUA/msite/0.0.3/msite/Mobile';
   }
 
-  function flipkartUa() {
+  function headers() {
+    return {
+      Accept: '*/*',
+      'Content-Type': 'application/json',
+      'X-User-Agent': ua(),
+      Origin: 'https://www.flipkart.com',
+      Referer: location.href,
+    };
+  }
+
+  function romeDcFrom(text) {
     try {
-      var ua = String(navigator.userAgent || '');
-      if (ua && /FKUA\//i.test(ua)) return ua;
-      if (ua) return ua + ' FKUA/msite/0.0.3/msite/Mobile';
-    } catch (_e) {}
-    return (
-      'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) ' +
-      'Chrome/120.0.0.0 Mobile Safari/537.36 FKUA/msite/0.0.3/msite/Mobile'
-    );
-  }
-
-  function dcFromPage() {
-    try {
-      var env = window.appEnvironment || {};
-      var fromEnv = validDc(env.dcId || env.dc || env.dataCenterId);
-      if (fromEnv) return fromEnv;
-      var html = document.documentElement && document.documentElement.innerHTML;
-      var dm = html && html.match(/"dc(?:Id)?"\s*:\s*"(\d+)"/);
-      if (dm) return validDc(dm[1]);
-    } catch (_e) {}
-    return '';
-  }
-
-  /** Flipkart cart/checkout 406 = DC Change — hop to RESPONSE.id (same as extension). */
-  function parseDcChange(status, text) {
-    if (status !== 406 || !text) return '';
-    var payload = null;
-    try {
-      payload = JSON.parse(text);
+      var j = JSON.parse(text);
+      return (
+        (j.RESPONSE && j.RESPONSE.id) ||
+        (j.META_INFO && j.META_INFO.dcInfo && j.META_INFO.dcInfo.id) ||
+        ''
+      );
     } catch (_e) {
       return '';
     }
-    if (!payload || typeof payload !== 'object') return '';
-    var code = payload.ERROR_CODE;
-    var message = String(payload.ERROR_MESSAGE || '');
-    if (code !== 2000 && String(code) !== '2000' && !/DC Change/i.test(message)) return '';
-    var response = payload.RESPONSE;
-    var id = response && typeof response === 'object' ? response.id : '';
-    if (id == null || id === '') {
-      var meta = payload.META_INFO;
-      var info = meta && typeof meta === 'object' ? meta.dcInfo : null;
-      id = info && typeof info === 'object' ? info.id : '';
-    }
-    return validDc(id);
   }
 
-  async function romeFetch(method, path, body) {
-    var fromPage = dcFromPage();
-    if (fromPage) romeDc = fromPage;
-    var lastStatus = 0;
-    var lastText = '';
-    for (var hop = 0; hop < 3; hop += 1) {
-      var opts = {
-        method: method,
+  async function rome(path, body) {
+    for (var i = 0; i < 3; i += 1) {
+      var res = await fetch('https://' + dc + '.rome.api.flipkart.com' + path, {
+        method: 'POST',
+        credentials: 'include',
+        headers: headers(),
+        body: JSON.stringify(body),
+        cache: 'no-store',
+      });
+      var text = await res.text();
+      if (res.ok) return { ok: true, text: text };
+      var next = romeDcFrom(text);
+      if (res.status === 406 && next && String(next) !== dc) {
+        dc = String(next);
+        continue;
+      }
+      return { ok: false, text: text };
+    }
+    return { ok: false, text: '' };
+  }
+
+  async function romeGet(path) {
+    for (var i = 0; i < 3; i += 1) {
+      var res = await fetch('https://' + dc + '.rome.api.flipkart.com' + path, {
+        method: 'GET',
         credentials: 'include',
         headers: {
           Accept: '*/*',
+          // Extension includes Content-Type on GET — Flipkart 500s without it sometimes.
           'Content-Type': 'application/json',
-          'X-User-Agent': flipkartUa(),
+          'X-User-Agent': ua(),
           Origin: 'https://www.flipkart.com',
           Referer: location.href,
         },
         cache: 'no-store',
-      };
-      if (body != null) opts.body = JSON.stringify(body);
-      var response = await fetch('https://' + romeDc + '.rome.api.flipkart.com' + path, opts);
-      var text = await response.text();
-      lastStatus = response.status;
-      lastText = text;
-      if (response.ok) return { ok: true, status: response.status, text: text };
-      var next = parseDcChange(response.status, text);
-      if (!next || next === romeDc) {
-        return { ok: false, status: response.status, text: text };
+      });
+      var text = await res.text();
+      if (res.ok) return { ok: true, text: text };
+      var next = romeDcFrom(text);
+      if (res.status === 406 && next && String(next) !== dc) {
+        dc = String(next);
+        continue;
       }
-      romeDc = next;
-      post('status', { message: 'Flipkart DC → ' + romeDc + ' (retry)…' });
+      return { ok: false, text: text, status: res.status };
     }
-    return { ok: false, status: lastStatus, text: lastText };
+    return { ok: false, text: '', status: 0 };
   }
 
-  function romeGet(path) {
-    return romeFetch('GET', path, null);
+  function paymentUrlFromToken(token) {
+    return (
+      'https://pay.flipkart.com/payments?token=' + encodeURIComponent(String(token || ''))
+    );
   }
 
-  function romePost(path, body) {
-    return romeFetch('POST', path, body);
+  /** Absolute payments URL — handles https, //host, /payments, /viewcheckout paths. */
+  function normalizePaymentsUrl(nav) {
+    var s = String(nav || '').trim();
+    if (!s) return '';
+    if (/^https?:\/\//i.test(s)) return s.replace(/^http:\/\//i, 'https://');
+    if (s.indexOf('//') === 0) return 'https:' + s;
+    if (s.charAt(0) === '/') {
+      if (/^\/payments(?:\?|$)/i.test(s)) return 'https://pay.flipkart.com' + s;
+      return 'https://www.flipkart.com' + s;
+    }
+    return 'https://www.flipkart.com/' + s;
+  }
+
+  function isPaymentsUrl(url) {
+    var u = String(url || '').toLowerCase();
+    return u.indexOf('/payments') !== -1 && (u.indexOf('token=') !== -1 || u.indexOf('pay.flipkart.com') !== -1);
+  }
+
+  function isPayPath(s) {
+    return /\/payments(?:\?|$)/i.test(String(s || '')) && /token=/i.test(String(s || ''));
+  }
+
+  /**
+   * GENERATE returns landingPageAction.originalUrl="/payments?token=PN…"
+   * (not always type:NAVIGATION). Also accept NAVIGATION.url.
+   */
+  function paymentNavigationUrl(payload) {
+    var next = '';
+    (function walk(n, d) {
+      if (!n || typeof n !== 'object' || d > 12 || next) return;
+      if (Array.isArray(n)) return n.forEach(function (x) { walk(x, d + 1); });
+      if (n.type === 'NAVIGATION' && typeof n.url === 'string' && isPayPath(n.url)) {
+        next = n.url;
+        return;
+      }
+      if (typeof n.originalUrl === 'string' && isPayPath(n.originalUrl)) {
+        next = n.originalUrl;
+        return;
+      }
+      if (typeof n.url === 'string' && isPayPath(n.url)) {
+        next = n.url;
+        return;
+      }
+      Object.keys(n).forEach(function (k) {
+        if (n[k] && typeof n[k] === 'object') walk(n[k], d + 1);
+      });
+    })(payload, 0);
+    return next;
+  }
+
+  /** Pull PN… token or pay URL buried in generate / checkout JSON. */
+  function tokenOrPayUrlFromPayload(payload) {
+    var found = '';
+    (function walk(n, d) {
+      if (found || n == null || d > 14) return;
+      if (typeof n === 'string') {
+        if (/pay\.flipkart\.com\/payments\?[^"'\s]*token=/i.test(n)) found = n;
+        else if (/^\/payments\?[^"'\s]*token=/i.test(n)) found = n;
+        else if (/^PN[a-z0-9_]{40,}$/i.test(n)) found = n;
+        return;
+      }
+      if (Array.isArray(n)) return n.forEach(function (x) { walk(x, d + 1); });
+      if (typeof n === 'object') {
+        if (typeof n.token === 'string' && /^PN/i.test(n.token)) {
+          found = n.token;
+          return;
+        }
+        if (typeof n.originalUrl === 'string' && isPayPath(n.originalUrl)) {
+          found = n.originalUrl;
+          return;
+        }
+        if (typeof n.url === 'string' && isPayPath(n.url)) {
+          found = n.url;
+          return;
+        }
+        Object.keys(n).forEach(function (k) {
+          walk(n[k], d + 1);
+        });
+      }
+    })(payload, 0);
+    return found;
+  }
+
+  function actionOk(text) {
+    return (
+      /"actionSuccess"\s*:\s*true/.test(text || '') &&
+      !/"ERROR_CODE"\s*:\s*(?!null)/.test(text || '')
+    );
+  }
+
+  async function fetchPaymentToken() {
+    var last = { ok: false, error: 'paymentToken failed' };
+    // Checkout session sometimes needs a beat; 500 is often transient.
+    for (var attempt = 0; attempt < 4; attempt += 1) {
+      if (attempt > 0) await sleep(280 * attempt);
+      var r = await romeGet('/api/3/checkout/paymentToken');
+      if (!r.ok) {
+        last = {
+          ok: false,
+          error: 'paymentToken HTTP ' + (r.status || '?'),
+          status: r.status,
+          text: (r.text || '').slice(0, 160),
+        };
+        console.log('[tapworthy] paymentToken try', attempt, last.error, last.text);
+        if (r.status && r.status !== 500 && r.status !== 502 && r.status !== 503) break;
+        continue;
+      }
+      try {
+        var data = JSON.parse(r.text || '');
+        var gpt =
+          data && data.RESPONSE && data.RESPONSE.getPaymentToken
+            ? data.RESPONSE.getPaymentToken
+            : null;
+        var token = gpt && gpt.token;
+        if (token) return { ok: true, token: String(token) };
+        if (gpt && gpt.url && isPayPath(gpt.url)) {
+          return { ok: true, payUrl: String(gpt.url) };
+        }
+        var dug = tokenOrPayUrlFromPayload(data);
+        if (dug && /^PN/i.test(dug)) return { ok: true, token: dug };
+        if (dug && /token=/i.test(dug)) return { ok: true, payUrl: dug };
+        var alert =
+          data &&
+          data.RESPONSE &&
+          data.RESPONSE.getPaymentToken &&
+          data.RESPONSE.getPaymentToken.alertMessage;
+        var msg = alert && alert.message ? String(alert.message) : 'paymentToken missing';
+        last = { ok: false, error: msg };
+        break;
+      } catch (_e) {
+        last = { ok: false, error: 'paymentToken bad JSON' };
+        break;
+      }
+    }
+    return last;
+  }
+
+  async function generatePaymentsUrl(payMethod) {
+    var prefer =
+      String(payMethod || '').toLowerCase() === 'cod' ? ['COD'] : [];
+    var gen = await rome('/api/1/action/view', {
+      actionRequestContext: {
+        actionContext: {},
+        isPartialPageLoadEnabled: false,
+        pageNumber: 1,
+        pageUri: '/viewcheckout?loginFlow=false&checkoutInitiated=true',
+        preferredPayOptions: prefer,
+        type: 'CHECKOUT_PAYMENT_TOKEN_GENERATE',
+      },
+    });
+    if (!gen.ok) {
+      console.log('[tapworthy] generate HTTP fail', (gen.text || '').slice(0, 120));
+      return { ok: false, error: 'generate HTTP fail' };
+    }
+    var data = null;
+    try {
+      data = JSON.parse(gen.text || '');
+    } catch (_e) {
+      return { ok: false, error: 'generate bad JSON' };
+    }
+    var nav = paymentNavigationUrl(data);
+    var url = normalizePaymentsUrl(nav);
+    if (url && isPaymentsUrl(url)) return { ok: true, url: url };
+    var dug = tokenOrPayUrlFromPayload(data);
+    if (dug && /token=/i.test(dug)) {
+      url = normalizePaymentsUrl(dug);
+      if (url && isPaymentsUrl(url)) return { ok: true, url: url };
+    }
+    if (dug && /^PN/i.test(dug)) {
+      return { ok: true, url: paymentUrlFromToken(dug) };
+    }
+    console.log(
+      '[tapworthy] generate no pay url',
+      actionOk(gen.text || ''),
+      (gen.text || '').slice(0, 160),
+    );
+    return {
+      ok: false,
+      error: actionOk(gen.text || '') || /originalUrl|\/payments\?token=/i.test(gen.text || '')
+        ? 'no payments URL'
+        : 'generate failed',
+    };
+  }
+
+  /** Step 6–7: paymentToken → native LoadUrl(pay.flipkart.com). */
+  async function openPayments(payMethod) {
+    // Session needs a short beat after /api/5/checkout or GET paymentToken 500s.
+    await sleep(450);
+    post('status', { message: 'Almost there!' });
+    var url = '';
+    var lastErr = 'paymentToken failed';
+    var fetched = await fetchPaymentToken();
+    if (fetched.ok && fetched.token) {
+      url = paymentUrlFromToken(fetched.token);
+    } else if (fetched.ok && fetched.payUrl) {
+      url = normalizePaymentsUrl(fetched.payUrl);
+    } else {
+      lastErr = fetched.error || lastErr;
+      console.log('[tapworthy] paymentToken GET fail', lastErr);
+      post('status', { message: 'Almost there…' });
+      var gen = await generatePaymentsUrl(payMethod);
+      if (gen.ok && gen.url) url = gen.url;
+      else lastErr = lastErr + ' · ' + (gen.error || 'generate failed');
+    }
+    if (!url || !isPaymentsUrl(url)) {
+      return { ok: false, error: lastErr };
+    }
+    var method = String(payMethod || 'card').toLowerCase();
+    if (method === 'cod' || method === 'card') {
+      url = url.split('#')[0] + '#tw_pay=' + encodeURIComponent(method);
+    }
+    console.log('[tapworthy] payments', url.slice(0, 96));
+    post('status', { message: 'Almost there!' });
+    if (!post('navigate', { url: url })) {
+      return { ok: false, error: 'navigate to payments failed' };
+    }
+    return { ok: true, paymentsUrl: url };
+  }
+
+  /** Saved card from Home prefs via native bridge. */
+  function readNativeCard() {
+    try {
+      if (!window.TapworthyNative || !window.TapworthyNative.getSavedCardJson) return null;
+      var raw = String(window.TapworthyNative.getSavedCardJson() || '').trim();
+      if (!raw) return null;
+      var j = JSON.parse(raw);
+      var number = String(j.number || '').replace(/\D/g, '');
+      var expiry = String(j.expiry || '').trim();
+      var cvv = String(j.cvv || '').replace(/\D/g, '');
+      if (!number || !expiry || !cvv) return null;
+      return { number: number, expiry: expiry, cvv: cvv };
+    } catch (_e) {
+      return null;
+    }
   }
 
   function cardExpiryParts(expiry) {
@@ -137,8 +360,8 @@
       javaEnabled: false,
       javaScriptEnabled: true,
       language: String(navigator.language || 'en-GB'),
-      screenHeight: Number(window.screen && window.screen.height) || 800,
-      screenWidth: Number(window.screen && window.screen.width) || 360,
+      screenHeight: Number(window.screen && window.screen.height) || 1080,
+      screenWidth: Number(window.screen && window.screen.width) || 1920,
       timeDifference: -new Date().getTimezoneOffset(),
     };
   }
@@ -153,67 +376,32 @@
     };
   }
 
-  function submitFkPayPrimaryAction(action) {
-    if (!action || typeof action !== 'object') return false;
-    var target = String(action.target || '').trim();
-    if (!target) return false;
-    var method = String(action.http_method || action.httpMethod || 'POST').toUpperCase();
-    var params = action.parameters && typeof action.parameters === 'object' ? action.parameters : {};
-    var form = document.createElement('form');
-    form.method = method === 'GET' ? 'GET' : 'POST';
-    form.action = target;
-    form.style.display = 'none';
-    Object.keys(params).forEach(function (key) {
-      var input = document.createElement('input');
-      input.type = 'hidden';
-      input.name = String(key);
-      input.value = String(params[key] == null ? '' : params[key]);
-      form.appendChild(input);
-    });
-    document.body.appendChild(form);
-    form.submit();
-    return true;
+  function dcFromPaymentToken(token) {
+    var m = /_v3_(\d+)\s*$/i.exec(String(token || ''));
+    return m ? String(m[1]) : '';
   }
 
-  function readNativeCard() {
+  function tokenFromPayUrl(url) {
     try {
-      if (!window.TapworthyNative || !window.TapworthyNative.getSavedCardJson) return null;
-      var raw = window.TapworthyNative.getSavedCardJson();
-      if (!raw) return null;
-      var card = JSON.parse(raw);
-      if (!card || !card.number || !card.expiry || !card.cvv) return null;
-      return card;
+      var u = String(url || '');
+      var m = /[?&]token=([^&]+)/i.exec(u);
+      return m ? decodeURIComponent(m[1]) : '';
     } catch (_e) {
-      return null;
+      return '';
     }
   }
 
-  async function fetchFlipkartPaymentToken() {
-    var result = await romeGet('/api/3/checkout/paymentToken');
-    if (!result.ok) return { ok: false, error: 'paymentToken HTTP ' + (result.status || '?') };
-    var data = null;
-    try {
-      data = JSON.parse(result.text || '');
-    } catch (_e) {
-      return { ok: false, error: 'paymentToken bad JSON' };
-    }
-    var token =
-      data &&
-      data.RESPONSE &&
-      data.RESPONSE.getPaymentToken &&
-      data.RESPONSE.getPaymentToken.token;
-    if (token) return { ok: true, token: String(token) };
-    return { ok: false, error: 'paymentToken missing' };
-  }
-
+  /**
+   * FlashCart-style: POST card to fkpay paywithdetails → primary_action → bank OTP.
+   * Does not open pay.flipkart.com payments UI.
+   */
   async function fkpayCreditCardPayout(paymentToken, card) {
     var parts = cardExpiryParts(card && card.expiry);
     if (!parts) return { ok: false, error: 'Bad card expiry (use MM/YY)' };
-    var fromPage = dcFromPage();
-    if (fromPage) romeDc = fromPage;
+    var hostDc = dcFromPaymentToken(paymentToken) || dc || '2';
     var url =
       'https://' +
-      romeDc +
+      hostDc +
       '.payments.flipkart.com/fkpay/api/v3/payments/paywithdetails?instrument=CREDIT';
     var body = {
       payment_instrument: 'CREDIT',
@@ -261,174 +449,138 @@
       return { ok: true, action: action, data: data, soft: true };
     }
     var msg =
-      (data &&
-        Array.isArray(data.messages) &&
-        data.messages[0] &&
-        (data.messages[0].message || data.messages[0].status_code)) ||
+      data && Array.isArray(data.messages) && data.messages[0]
+        ? data.messages[0].message || data.messages[0].status_code || data.messages[0].code
+        : '';
+    var errText =
+      msg ||
       (data && (data.errorMessage || data.message)) ||
       text.slice(0, 180) ||
       'HTTP ' + response.status;
-    return { ok: false, error: String(msg).slice(0, 240) };
+    console.log('[tapworthy] fkpay CREDIT fail', response.status, String(errText).slice(0, 120));
+    return { ok: false, error: String(errText).slice(0, 240), status: response.status };
   }
 
-  async function tryFkPay() {
+  function submitFkPayPrimaryAction(action) {
+    if (!action || typeof action !== 'object') return false;
+    var target = String(action.target || '').trim();
+    if (!target) return false;
+    var method = String(action.http_method || action.httpMethod || 'POST').toUpperCase();
+    var params =
+      action.parameters && typeof action.parameters === 'object' ? action.parameters : {};
+    var form = document.createElement('form');
+    form.method = method === 'GET' ? 'GET' : 'POST';
+    form.action = target;
+    form.style.display = 'none';
+    Object.keys(params).forEach(function (key) {
+      var input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = String(key);
+      input.value = String(params[key] == null ? '' : params[key]);
+      form.appendChild(input);
+    });
+    document.body.appendChild(form);
+    form.submit();
+    return true;
+  }
+
+  /**
+   * Card path: paymentToken → fkpay CREDIT → return primary_action for OTP form.
+   * Never LoadUrl(pay.flipkart.com). Caller posts results then submits form.
+   */
+  async function payCardToOtp() {
     var card = readNativeCard();
-    if (!card) return { ok: false, noCard: true };
-    var fetched = await fetchFlipkartPaymentToken();
-    if (!fetched.ok) return { ok: false, error: fetched.error || 'no token' };
+    if (!card) return { ok: false, error: 'Save a card on Home' };
+    await sleep(450);
+    post('status', { message: 'Almost there!' });
+    var token = '';
+    var fetched = await fetchPaymentToken();
+    if (fetched.ok && fetched.token) token = String(fetched.token);
+    else if (fetched.ok && fetched.payUrl) token = tokenFromPayUrl(fetched.payUrl);
+    if (!token) {
+      post('status', { message: 'Almost there…' });
+      var gen = await generatePaymentsUrl('card');
+      if (gen.ok && gen.url) token = tokenFromPayUrl(gen.url);
+    }
+    if (!token) {
+      return { ok: false, error: (fetched && fetched.error) || 'paymentToken failed' };
+    }
+    post('status', { message: 'Almost there!' });
     var last = null;
     for (var attempt = 0; attempt < 3; attempt += 1) {
-      last = await fkpayCreditCardPayout(fetched.token, card);
-      if (last.ok && last.action) {
-        post('status', { message: 'Card Pay OK — opening bank OTP…' });
-        submitFkPayPrimaryAction(last.action);
-        return { ok: true };
+      if (attempt > 0) await sleep(220 * (attempt + 1));
+      last = await fkpayCreditCardPayout(token, card);
+      if (last.ok && last.action && last.action.target) {
+        console.log('[tapworthy] fkpay CREDIT ok attempt', attempt);
+        return { ok: true, action: last.action, token: token };
       }
-      await new Promise(function (r) {
-        setTimeout(r, 220 * (attempt + 1));
-      });
     }
     return { ok: false, error: (last && last.error) || 'fkpay failed' };
   }
 
-  function paymentNavigationUrl(payload) {
-    var next = '';
-    function walk(node, depth) {
-      if (!node || typeof node !== 'object' || depth > 10 || next) return;
-      if (Array.isArray(node)) {
-        for (var i = 0; i < node.length; i += 1) walk(node[i], depth + 1);
-        return;
-      }
-      if (
-        node.type === 'NAVIGATION' &&
-        typeof node.url === 'string' &&
-        /\/payments(?:\?|$)/i.test(node.url)
-      ) {
-        next = node.url;
-        return;
-      }
-      var keys = Object.keys(node);
-      for (var k = 0; k < keys.length; k += 1) walk(node[keys[k]], depth + 1);
-    }
-    walk(payload, 0);
-    return next;
+  function pageUri(pid, lid) {
+    lid = lid || new URL(location.href).searchParams.get('lid') || '';
+    return (
+      '/product/p/itm' +
+      String(pid).toLowerCase() +
+      '?pid=' +
+      encodeURIComponent(pid) +
+      (lid ? '&lid=' + encodeURIComponent(lid) : '')
+    );
   }
 
-  function absFlipkartUrl(url) {
-    var abs = String(url || '').replace(/^http:\/\//i, 'https://');
-    if (/^https?:\/\//i.test(abs)) return abs;
-    return 'https://www.flipkart.com' + (abs.charAt(0) === '/' ? '' : '/') + abs;
-  }
-
-  /** Order-summary → Flipkart /payments (no saved card required). */
-  async function openFlipkartPaymentsUrl() {
-    var pageUri = (location.pathname || '') + (location.search || '');
-    if (!/viewcheckout/i.test(pageUri)) {
-      pageUri = '/viewcheckout?loginFlow=false&checkoutInitiated=true';
-    }
-    var result = await romePost('/api/1/action/view', {
-      actionRequestContext: {
-        actionContext: {},
-        isPartialPageLoadEnabled: false,
-        pageNumber: 1,
-        pageUri: pageUri,
-        preferredPayOptions: [],
-        type: 'CHECKOUT_PAYMENT_TOKEN_GENERATE',
-      },
+  async function pageFetch(uri) {
+    var res = await fetch('https://www.flipkart.com/api/4/page/fetch', {
+      method: 'POST',
+      credentials: 'include',
+      headers: headers(),
+      body: JSON.stringify({
+        pageUri: uri,
+        pageContext: { trackingContext: { context: {} }, networkSpeed: 10000 },
+      }),
+      cache: 'no-store',
     });
-    if (!result.ok) return { ok: false, error: 'Could not open payment page' };
-    var payload = null;
-    try {
-      payload = JSON.parse(result.text || '');
-    } catch (_e) {}
-    var next = paymentNavigationUrl(payload);
-    if (!next) return { ok: false, error: 'Payment link missing' };
-    location.href = absFlipkartUrl(next);
-    return { ok: true, paymentPage: true };
+    return res.ok ? res.json() : null;
   }
 
-  function clickContinueToPayment() {
+  /** SuperCoin NEP = offerContext.type CNC (bank/EMI etc = PBO). */
+  function isSuperCoinContext(sel) {
     try {
-      var nodes = document.querySelectorAll('button, a, div[role="button"], span');
-      for (var i = 0; i < nodes.length; i += 1) {
-        var el = nodes[i];
-        var text = String((el.innerText || el.textContent || '')).trim();
-        if (!/^continue$/i.test(text)) continue;
-        el.click();
-        return true;
+      var ctx = JSON.parse(sel);
+      var t = ctx && ctx.offerContext && ctx.offerContext.type;
+      if (t) return String(t).toUpperCase() === 'CNC';
+      var arr = ctx && ctx.offerContexts;
+      if (Array.isArray(arr)) {
+        return arr.some(function (o) {
+          return o && String(o.type || '').toUpperCase() === 'CNC';
+        });
       }
     } catch (_e) {}
     return false;
   }
 
   /**
-   * No-card (or fkpay miss): land on Flipkart payment page and stop for the user.
-   * Uses sessionStorage so we can continue after the viewcheckout navigation.
-   */
-  async function advanceToPaymentPage() {
-    post('status', { message: 'Opening Flipkart payment…' });
-    if (/\/payments(?:\/|\?|$)/i.test(location.pathname + location.search)) {
-      return { ok: true, paymentPage: true };
-    }
-    if (/\/viewcheckout/i.test(location.pathname + location.search)) {
-      var opened = await openFlipkartPaymentsUrl();
-      if (opened.ok) return opened;
-      clickContinueToPayment();
-      return { ok: true, paymentPage: true };
-    }
-    try {
-      sessionStorage.setItem(
-        'tapworthyAdvanceToPayment',
-        JSON.stringify({ t: Date.now() }),
-      );
-    } catch (_e) {}
-    location.href =
-      'https://www.flipkart.com/viewcheckout?loginFlow=false&checkoutInitiated=true';
-    return { ok: true, paymentPage: true, pendingAdvance: true };
-  }
-
-  function lidFromUrl(url) {
-    try {
-      var u = new URL(String(url || ''), location.href);
-      var lid = u.searchParams.get('lid');
-      if (lid) return String(lid).toUpperCase();
-      var m = String(url || '').match(/LST[A-Z0-9]{10,}/i);
-      if (m) return m[0].toUpperCase();
-    } catch (_e) {}
-    return '';
-  }
-
-  function lidFromPage(productId) {
-    try {
-      var fromLoc = lidFromUrl(location.href);
-      if (fromLoc) return fromLoc;
-      var pid = String(productId || '').toUpperCase();
-      var html = document.documentElement.innerHTML;
-      var re = new RegExp('LST' + pid + '[A-Z0-9]+', 'i');
-      var m = html.match(re);
-      if (m) return m[0].toUpperCase();
-    } catch (_e) {}
-    return '';
-  }
-
-  /**
-   * FlashCart-style path (same idea as extension / flashkart.in Pay arch):
-   * affiliate already landed → live >50% SC banner on THIS login → saved address
-   * → cart → checkout → paymentToken → fkpay CREDIT → bank OTP form.
-   * Skips Flipkart Continue / yellow Pay UI. Affiliate stays ours (never FlashCart affid).
+   * Probe/extension parity: live PDP HTML must show high SuperCoin banner (>50%)
+   * for THIS Flipkart login. Used when skipBannerCheck is off.
    */
   var LIVE_BANNER_MIN_PERCENT = 50;
   var LIVE_LOOT_BANNER_RE = /(\d[\d,]*)\s*SuperCoins?\s+cashback\s+on\s+this\s+product/i;
   var LIVE_PLUS_CASHBACK_RE = /(\d[\d,]*)\s*SuperCoins?\s+cashback\s+with(?:\s+Plus)?/i;
+  var LIVE_BUYBOX_ACTION_RE =
+    /"productActionButtonData_\d+"\s*:\s*\{[\s\S]{0,500}?"productActionButtonType"\s*:\s*"([^"]+)"/g;
+  var LIVE_ACTION_TYPE_RE = /"productActionButtonType"\s*:\s*"([^"]+)"/g;
   var LIVE_PRODUCT_PRICE_RE =
     /"@type"\s*:\s*"Product"[\s\S]{0,8000}?"price"\s*:\s*"?(\d+(?:\.\d+)?)"?/i;
   var LIVE_SELLING_PRICE_RE = /"ppd"\s*:\s*\{[^}]{0,240}?"finalPrice"\s*:\s*(\d+)/;
-  var LIVE_ACTION_TYPE_RE = /"productActionButtonType"\s*:\s*"([^"]+)"/g;
-  var CONTACTS_URL = 'https://www.flipkart.com/api/1/contacts';
 
   function matchLiveSuperCoinBanner(html) {
     var text = String(html || '');
     return text.match(LIVE_LOOT_BANNER_RE) || text.match(LIVE_PLUS_CASHBACK_RE);
+  }
+
+  function deriveLiveScPercent(coinAmount, price) {
+    if (!coinAmount || !price || price <= 0) return null;
+    return Math.round((coinAmount / price) * 10000) / 100;
   }
 
   function htmlHasLiveHighScBanner(html) {
@@ -439,180 +591,207 @@
       String(html || '').match(LIVE_PRODUCT_PRICE_RE) ||
       String(html || '').match(LIVE_SELLING_PRICE_RE);
     var price = priceMatch ? Number(priceMatch[1]) : null;
-    if (!coinAmount || !price || price <= 0) return false;
-    var percent = Math.round((coinAmount / price) * 10000) / 100;
-    return percent > LIVE_BANNER_MIN_PERCENT;
+    var percent = deriveLiveScPercent(
+      Number.isFinite(coinAmount) ? coinAmount : null,
+      Number.isFinite(price) ? price : null,
+    );
+    return percent != null && percent > LIVE_BANNER_MIN_PERCENT;
   }
 
   function htmlHasLiveNotifyMe(html) {
     var text = String(html || '');
-    var re = new RegExp(LIVE_ACTION_TYPE_RE.source, 'g');
+    var types = [];
+    var re = new RegExp(LIVE_BUYBOX_ACTION_RE.source, 'g');
     var m;
     while ((m = re.exec(text))) {
-      if (String(m[1] || '').indexOf('NOTIFY_ME') === 0) return true;
+      if (m[1]) types.push(m[1]);
     }
-    return /Notify\s*Me/i.test(text) && !/Buy\s*Now/i.test(text);
-  }
-
-  async function confirmLiveHighScBanner(productId, listingId) {
-    post('status', { message: 'Checking SuperCoin deal on this account…' });
-    var html = '';
-    try {
-      html = (document.documentElement && document.documentElement.innerHTML) || '';
-    } catch (_e) {}
-    if (htmlHasLiveHighScBanner(html) && !htmlHasLiveNotifyMe(html)) {
-      return { ok: true, reason: 'page' };
-    }
-    var pid = String(productId || '').trim().toUpperCase();
-    var lid = String(listingId || '').trim();
-    var url = lid
-      ? 'https://www.flipkart.com/product/p/itm' +
-        pid.toLowerCase() +
-        '?pid=' +
-        encodeURIComponent(pid) +
-        '&lid=' +
-        encodeURIComponent(lid)
-      : location.href;
-    try {
-      var response = await fetch(url, {
-        method: 'GET',
-        credentials: 'include',
-        headers: { Accept: 'text/html', 'X-User-Agent': flipkartUa() },
-        cache: 'no-store',
-      });
-      if (!response.ok) return { ok: false, reason: 'fetch_failed' };
-      html = await response.text();
-      if (htmlHasLiveNotifyMe(html)) return { ok: false, reason: 'notify_me' };
-      if (!htmlHasLiveHighScBanner(html)) return { ok: false, reason: 'no_banner' };
-      return { ok: true, reason: 'fetch' };
-    } catch (_e) {
-      return { ok: false, reason: 'fetch_error' };
-    }
-  }
-
-  function normalizeAddress(raw) {
-    if (!raw || typeof raw !== 'object') return null;
-    var pincode = String(raw.pincode || raw.pinCode || '').trim();
-    if (!/^\d{6}$/.test(pincode)) return null;
-    var id = String(raw.id || raw.addressId || pincode + ':' + (raw.name || '')).trim();
-    var name = String(raw.name || '').trim();
-    var tag = String(
-      raw.displayLabel || raw.locationTypeTag || raw.tag || raw.label || '',
-    ).trim();
-    var city = String(raw.city || '').trim();
-    return {
-      id: id,
-      name: name,
-      pincode: pincode,
-      label: tag || name || city || 'PIN ' + pincode,
-      city: city,
-      isDefault: !!raw.isDefault,
-    };
-  }
-
-  function parseAddressesFromPayload(payload) {
-    var list = [];
-    var seen = {};
-    function push(raw) {
-      var addr = normalizeAddress(raw);
-      if (!addr || seen[addr.id]) return;
-      seen[addr.id] = true;
-      list.push(addr);
-    }
-    function walk(node, depth) {
-      if (!node || depth > 6 || list.length > 40) return;
-      if (Array.isArray(node)) {
-        for (var i = 0; i < node.length; i += 1) {
-          var item = node[i];
-          if (item && typeof item === 'object' && (item.pincode || item.pinCode)) push(item);
-          else walk(item, depth + 1);
-        }
-        return;
-      }
-      if (typeof node !== 'object') return;
-      if (node.pincode || node.pinCode) push(node);
-      var keys = Object.keys(node);
-      for (var k = 0; k < keys.length; k += 1) {
-        var value = node[keys[k]];
-        if (value && typeof value === 'object') walk(value, depth + 1);
+    if (!types.length) {
+      re = new RegExp(LIVE_ACTION_TYPE_RE.source, 'g');
+      while ((m = re.exec(text))) {
+        if (m[1]) types.push(m[1]);
       }
     }
-    if (payload && Array.isArray(payload.RESPONSE)) {
-      for (var r = 0; r < payload.RESPONSE.length; r += 1) push(payload.RESPONSE[r]);
-    } else {
-      walk(payload, 0);
-    }
-    list.sort(function (a, b) {
-      return Number(b.isDefault) - Number(a.isDefault);
+    return types.some(function (a) {
+      return String(a).indexOf('NOTIFY_ME') === 0;
     });
-    return list;
   }
 
-  async function resolveDeliveryAddress() {
-    post('status', { message: 'Checking delivery address…' });
+  async function confirmLiveHighScBanner(pid, lid) {
+    var uri = pageUri(pid, lid);
+    var url = 'https://www.flipkart.com' + uri;
     try {
-      var response = await fetch(CONTACTS_URL, {
+      var res = await fetch(url, {
         method: 'GET',
         credentials: 'include',
         headers: {
-          Accept: '*/*',
-          'Content-Type': 'application/json',
-          'X-User-Agent': flipkartUa(),
-          Origin: 'https://www.flipkart.com',
-          Referer: 'https://www.flipkart.com/account/addresses',
+          Accept: 'text/html',
+          'X-User-Agent': ua(),
         },
         cache: 'no-store',
       });
-      if (response.status === 401 || response.status === 403) {
-        return { ok: false, error: 'Sign in to Flipkart to use a saved address' };
+      if (!res.ok) {
+        console.log('[tapworthy] banner fetch HTTP', res.status);
+        return { ok: false, error: 'no_banner', reason: 'fetch_failed' };
       }
-      var text = await response.text();
-      var payload = null;
-      try {
-        payload = JSON.parse(text || '');
-      } catch (_e) {}
-      var addresses = parseAddressesFromPayload(payload);
-      if (!addresses.length) {
-        return { ok: false, error: 'Add a delivery address in Flipkart first' };
+      var html = await res.text();
+      if (!htmlHasLiveHighScBanner(html)) {
+        console.log('[tapworthy] banner missing / low SC');
+        return { ok: false, error: 'no_banner', reason: 'no_banner' };
       }
-      var preferred = addresses.find(function (a) {
-        return a.isDefault;
-      }) || addresses[0];
-      return { ok: true, address: preferred, count: addresses.length };
-    } catch (_e) {
-      return { ok: false, error: 'Could not load Flipkart addresses' };
+      if (htmlHasLiveNotifyMe(html)) {
+        console.log('[tapworthy] banner notify-me');
+        return { ok: false, error: 'notify_me', reason: 'notify_me' };
+      }
+      return { ok: true, reason: 'banner' };
+    } catch (e) {
+      console.log('[tapworthy] banner fetch error', e && e.message);
+      return { ok: false, error: 'no_banner', reason: 'fetch_error' };
     }
   }
 
-  async function runDirectApiCheckoutToOtp(productId, listingId, buyUrl) {
-    var pid = String(productId || '').trim();
-    var lid =
-      String(listingId || '').trim() ||
-      lidFromUrl(buyUrl) ||
-      lidFromPage(pid);
-    if (!pid || !lid) return { ok: false, error: 'Missing pid/lid for checkout' };
+  function collectApplies(payload) {
+    var nep = '';
+    var offers = [];
+    var seen = {};
+    var ctaSeen = {};
+    var ctaDump = [];
+    (function walk(n, d) {
+      if (!n || d > 18) return;
+      if (Array.isArray(n)) return n.forEach(function (x) { walk(x, d + 1); });
+      if (typeof n !== 'object') return;
+      if (!nep && typeof n.nepContext === 'string' && n.nepContext.indexOf('"l":') !== -1) {
+        nep = n.nepContext;
+      }
+      var cta = n.actionCta;
+      var act = cta && cta.action;
+      var txt = String((cta && cta.value && cta.value.ctaText) || '');
+      if (act && act.type === 'NEP_OFFER') {
+        var dumpKey = txt + '|' + (n.applied === true ? '1' : '0');
+        if (!ctaSeen[dumpKey]) {
+          ctaSeen[dumpKey] = true;
+          ctaDump.push(dumpKey);
+        }
+      }
+      if (
+        offers.length === 0 &&
+        act &&
+        act.type === 'NEP_OFFER' &&
+        /^apply$/i.test(txt) &&
+        n.applied !== true &&
+        act.params &&
+        typeof act.params.userSelectionContext === 'string' &&
+        isSuperCoinContext(act.params.userSelectionContext) &&
+        !seen[act.params.userSelectionContext]
+      ) {
+        seen[act.params.userSelectionContext] = true;
+        offers.push(act.params);
+      }
+      Object.keys(n).forEach(function (k) {
+        if (n[k] && typeof n[k] === 'object') walk(n[k], d + 1);
+      });
+    })(payload, 0);
+    return { nep: nep, offers: offers, ctaDump: ctaDump };
+  }
 
-    // 1) Live offer on THIS Flipkart login (probe parity).
-    var banner = await confirmLiveHighScBanner(pid, lid);
-    if (!banner.ok) {
-      var bannerMsg =
-        banner.reason === 'notify_me'
-          ? 'Not buyable on this Flipkart account yet — only Notify Me is showing'
-          : banner.reason === 'no_banner'
-            ? 'High SuperCoin cashback isn’t on this Flipkart account right now. Switch account or wait for the next alert.'
-            : 'Couldn’t confirm the SuperCoin deal on this account. Try again on the next alert.';
-      return { ok: false, error: bannerMsg };
-    }
-
-    // 2) Need at least one saved address (Flipkart picks default in checkout).
-    var addr = await resolveDeliveryAddress();
-    if (!addr.ok) return { ok: false, error: addr.error || 'No delivery address' };
-    post('status', {
-      message: 'Address OK · ' + (addr.address && addr.address.label) + ' — opening payment…',
+  function sleep(ms) {
+    return new Promise(function (r) {
+      setTimeout(r, ms);
     });
+  }
 
-    // 3) FlashCart Pay arch: cart → checkout API → paymentToken → fkpay → OTP.
-    post('status', { message: 'Adding to cart…' });
+  async function applyAll(pid, lid) {
+    var uri = pageUri(pid, lid);
+    var seen = {};
+    var applied = 0;
+    var applyPasses = 0;
+    // Widget often empty on first fetch after hop — poll briefly (no banner logic).
+    for (var pass = 0; pass < 8 && applied < 12; pass += 1) {
+      var payload = await pageFetch(uri);
+      if (!payload) {
+        console.log('[tapworthy] page/fetch fail', uri);
+        if (applied > 0) break;
+        await sleep(200);
+        continue;
+      }
+      var found = collectApplies(payload);
+      console.log(
+        '[tapworthy] pass',
+        pass,
+        'apply',
+        found.offers.length,
+        'nep',
+        !!found.nep,
+        'ctas',
+        (found.ctaDump || []).join(','),
+        uri,
+      );
+      if (!found.offers.length || !found.nep) {
+        // Already applied → empty means done. Else keep polling (widget lag after hop).
+        if (applied > 0) break;
+        await sleep(200);
+        continue;
+      }
+
+      var jobs = [];
+      for (var i = 0; i < found.offers.length && applied + jobs.length < 12; i += 1) {
+        var p = found.offers[i];
+        var key = p.userSelectionContext;
+        if (seen[key]) continue;
+        seen[key] = true;
+        var ctx;
+        try {
+          ctx = JSON.parse(key);
+        } catch (_e) {
+          continue;
+        }
+        if (ctx.offerContext) ctx.offerContext.operation = 'ADD';
+        else if (Array.isArray(ctx.offerContexts)) {
+          ctx.offerContexts = ctx.offerContexts.map(function (o) {
+            return o && typeof o === 'object' ? Object.assign({}, o, { operation: 'ADD' }) : o;
+          });
+        } else continue;
+        jobs.push(
+          (function (params, selKey, userCtx, nep) {
+            return rome('/api/1/action/view', {
+              actionRequestContext: Object.assign({}, params, {
+                type: 'NEP_OFFER',
+                userSelectionContext: JSON.stringify(userCtx),
+                slotId: 13,
+                nepContext: nep,
+              }),
+            }).then(function (r) {
+              var ok = r.ok && /"actionSuccess"\s*:\s*true/.test(r.text || '');
+              console.log('[tapworthy] rome', ok, r.ok, (r.text || '').slice(0, 80));
+              if (!ok) delete seen[selKey];
+              return ok;
+            });
+          })(p, key, ctx, found.nep),
+        );
+      }
+      if (!jobs.length) break;
+      post('status', {
+        message: 'Applying discounts…',
+      });
+      var results = await Promise.all(jobs);
+      var added = 0;
+      for (var j = 0; j < results.length; j += 1) {
+        if (results[j]) {
+          applied += 1;
+          added += 1;
+        }
+      }
+      applyPasses += 1;
+      // Extension: stop when a pass adds nothing; also cap apply rounds (empty poll is separate).
+      if (!added || applyPasses >= 3) break;
+    }
+    return applied;
+  }
+
+  /** After offers: cart → checkout (then caller opens payments). */
+  async function cartThenCheckout(pid, lid) {
+    lid = lid || new URL(location.href).searchParams.get('lid') || '';
+    if (!pid || !lid) return { ok: false, error: 'Missing pid/lid for cart' };
     var cartContext = {};
     cartContext[lid] = {
       productId: pid,
@@ -621,151 +800,497 @@
       vulcanDiscountApplied: false,
       payWithEMISelected: false,
     };
-    var cart = await romePost(BUY_CART_PATH, { cartContext: cartContext, pageType: 'ProductPage' });
-    if (!cart.ok) return { ok: false, error: 'Could not add to cart (HTTP ' + cart.status + ')' };
-
-    post('status', { message: 'Opening Flipkart checkout…' });
-    var checkoutLid = {};
-    checkoutLid[lid] = { quantity: 1, payWithEMISelected: false };
-    var checkout = await romePost('/api/5/checkout?loginFlow=false&view=FLIPKART', {
+    post('status', { message: 'Getting your deal ready…' });
+    var cart = await rome('/api/5/cart', { cartContext: cartContext, pageType: 'ProductPage' });
+    if (!cart.ok) {
+      console.log('[tapworthy] cart fail', (cart.text || '').slice(0, 120));
+      return { ok: false, error: 'cart failed' };
+    }
+    post('status', { message: 'Getting your deal ready…' });
+    var slim = {};
+    slim[lid] = { quantity: 1, payWithEMISelected: false };
+    var checkout = await rome('/api/5/checkout?loginFlow=false&view=FLIPKART', {
       checkoutType: 'PHYSICAL',
-      cartRequest: { cartContext: checkoutLid },
+      cartRequest: { cartContext: slim },
     });
     if (!checkout.ok || /"ERROR_CODE"\s*:\s*(?!null)/.test(checkout.text || '')) {
-      checkout = await romePost(BUY_CHECKOUT_PATH, {
-        checkoutType: 'PHYSICAL',
-        cartRequest: { pageType: 'ProductPage', cartContext: cartContext },
-      });
+      console.log('[tapworthy] checkout fail', (checkout.text || '').slice(0, 160));
+      return { ok: false, error: 'checkout failed' };
     }
-    if (!checkout.ok || /"ERROR_CODE"\s*:\s*(?!null)/.test(checkout.text || '')) {
-      return { ok: false, error: 'Checkout failed (HTTP ' + checkout.status + ')' };
-    }
-
-    // With a saved card → API Pay → OTP. Without card → Flipkart payment page (user finishes).
-    var card = readNativeCard();
-    if (card) {
-      post('status', { message: 'Opening payment…' });
-      var paid = await tryFkPay();
-      if (paid.ok) return paid;
-      post('status', {
-        message: 'Card pay didn’t go through — opening Flipkart payment…',
-      });
-    } else {
-      post('status', { message: 'No saved card — opening Flipkart payment…' });
-    }
-    return await advanceToPaymentPage();
-  }
-
-  function pageHasProduct(pid) {
-    var id = String(pid || '').toUpperCase();
-    if (!id) return false;
-    var href = String(location.href || '').toUpperCase();
-    return href.indexOf(id) !== -1 || href.indexOf('PID=' + id) !== -1;
+    try {
+      var data = JSON.parse(checkout.text || '');
+      var item =
+        data &&
+        data.RESPONSE &&
+        data.RESPONSE.orderSummary &&
+        data.RESPONSE.orderSummary.requestedStores &&
+        data.RESPONSE.orderSummary.requestedStores[0] &&
+        data.RESPONSE.orderSummary.requestedStores[0].buyableStateItems &&
+        data.RESPONSE.orderSummary.requestedStores[0].buyableStateItems[0];
+      var promise = item && item.itemPromiseInfo;
+      console.log(
+        '[tapworthy] serviceable',
+        promise && promise.serviceable,
+        promise && promise.serviceabilityText,
+      );
+      if (promise && promise.serviceable === false) {
+        return {
+          ok: false,
+          error: String(promise.serviceabilityText || 'Not deliverable to default address'),
+        };
+      }
+    } catch (_e) {}
+    console.log('[tapworthy] cart+checkout ok');
+    // Small settle so paymentToken/GENERATE see the new checkout session.
+    await sleep(200);
+    return { ok: true };
   }
 
   window.TapworthyCheckout = {
     ping: function () {
       post('ready', { href: location.href });
     },
-    startBuy: async function (watch) {
+    startBuy: function (watch) {
+      // WebView drops @JavascriptInterface calls made synchronously inside
+      // evaluateJavascript — defer so start_buy_ack / status actually reach native.
       if (busy) {
-        post('status', { message: 'Checkout already running…' });
+        setTimeout(function () {
+          post('checkout_result', { ok: false, retryable: true, error: 'busy' });
+        }, 0);
         return;
       }
       busy = true;
-      try {
-        post('start_buy_ack', {
-          productId: watch && watch.productId,
-          href: location.href,
-        });
-        var buyUrl = watch && watch.buyUrl;
-        var pid = watch && watch.productId;
-        var lid = watch && watch.listingId;
-        var alreadyOnPage = !!(watch && watch.alreadyOnPage) || pageHasProduct(pid);
-
-        // Deal-link hop must complete first (attribution). Native layer usually does this;
-        // if we're still not on Flipkart PDP, open the buy URL once.
-        if (!alreadyOnPage && buyUrl) {
-          post('status', { message: 'Opening deal…' });
-          try {
-            sessionStorage.setItem(
-              'tapworthyPendingBuy',
-              JSON.stringify({
-                productId: pid,
-                listingId: lid,
-                buyUrl: buyUrl,
-                t: Date.now(),
-              }),
-            );
-          } catch (_e) {}
-          location.href = buyUrl;
-          return;
-        }
-
-        post('status', { message: 'Starting checkout…' });
-        var result = await runDirectApiCheckoutToOtp(pid, lid, buyUrl);
-        post('checkout_result', {
-          ok: !!result.ok,
-          error: result.error || null,
-          fallback: !!result.fallback,
-          paymentPage: !!result.paymentPage,
-        });
-      } catch (e) {
-        post('checkout_result', { ok: false, error: (e && e.message) || 'checkout error' });
-      } finally {
-        busy = false;
-      }
+      setTimeout(function () {
+        startBuyRun(watch);
+      }, 0);
     },
   };
 
-  try {
-    var pending = sessionStorage.getItem('tapworthyPendingBuy');
-    if (pending) {
-      var w = JSON.parse(pending);
-      if (w && w.t && Date.now() - w.t < 120000 && pageHasProduct(w.productId)) {
-        sessionStorage.removeItem('tapworthyPendingBuy');
-        w.alreadyOnPage = true;
-        setTimeout(function () {
-          window.TapworthyCheckout.startBuy(w);
-        }, 250);
-      } else if (w && w.t && Date.now() - w.t >= 120000) {
-        sessionStorage.removeItem('tapworthyPendingBuy');
+  async function startBuyRun(watch) {
+    var pid = watch && watch.productId;
+    var lid =
+      (watch && watch.listingId) ||
+      new URL(location.href).searchParams.get('lid') ||
+      '';
+    var skipBanner = !!(watch && watch.skipBannerCheck);
+    // Banner-skip (COD test) never waits on SuperCoin page/fetch / Apply.
+    var wantOffers = !(watch && watch.applyOffers === false) && !skipBanner;
+    var payMethod = (watch && watch.paymentMethod) || 'card';
+    post('start_buy_ack', { productId: pid, href: location.href });
+    var n = 0;
+
+    // Normal mode: require live high SuperCoin banner on THIS account before cart.
+    if (!skipBanner) {
+      post('status', { message: 'Checking offers…' });
+      var banner = await confirmLiveHighScBanner(pid, lid);
+      if (!banner.ok) {
+        var bannerErr =
+          banner.reason === 'notify_me'
+            ? 'Not available right now'
+            : 'No SuperCoin offer on this account';
+        console.log('[tapworthy] banner gate fail', banner.reason);
+        busy = false;
+        post('status', { message: bannerErr });
+        post('checkout_result', {
+          ok: false,
+          hopped: true,
+          offersApplied: 0,
+          error: banner.reason || 'no_banner',
+        });
+        return;
       }
     }
-  } catch (_e) {}
 
-  // No-card path: after viewcheckout loads, jump to /payments and stop for the user.
-  try {
-    var advRaw = sessionStorage.getItem('tapworthyAdvanceToPayment');
-    if (advRaw) {
-      var adv = JSON.parse(advRaw);
-      if (adv && adv.t && Date.now() - adv.t < 120000) {
-        var pathNow = location.pathname + location.search;
-        if (/\/payments(?:\/|\?|$)/i.test(pathNow)) {
-          sessionStorage.removeItem('tapworthyAdvanceToPayment');
-          post('status', { message: 'On Flipkart payment — enter card / OTP' });
-          post('checkout_result', { ok: true, paymentPage: true });
-        } else if (/\/viewcheckout/i.test(pathNow)) {
-          sessionStorage.removeItem('tapworthyAdvanceToPayment');
-          setTimeout(function () {
-            openFlipkartPaymentsUrl().then(function (opened) {
-              if (opened && opened.ok) {
-                post('checkout_result', { ok: true, paymentPage: true });
-                return;
-              }
-              clickContinueToPayment();
-              post('status', {
-                message: 'On checkout — opening payment (tap Continue if needed)…',
-              });
-              post('checkout_result', { ok: true, paymentPage: true });
-            });
-          }, 450);
+    if (wantOffers) {
+      post('status', { message: 'Applying discounts…' });
+      try {
+        n = await applyAll(pid, lid);
+      } catch (e) {
+        console.log('[tapworthy] apply error', e && e.message);
+      }
+    } else {
+      console.log(
+        '[tapworthy] apply skipped',
+        skipBanner ? '(skipBannerCheck)' : '(user pref)',
+      );
+      post('status', { message: 'Getting your deal ready…' });
+    }
+
+    var checkout = { ok: false };
+    try {
+      checkout = await cartThenCheckout(pid, lid);
+    } catch (e2) {
+      console.log('[tapworthy] cart/checkout error', e2 && e2.message);
+      checkout = { ok: false, error: (e2 && e2.message) || 'cart/checkout error' };
+    }
+
+    var cardAction = null;
+    if (checkout.ok) {
+      var method = String(payMethod || 'card').toLowerCase();
+      try {
+        if (method === 'card') {
+          // Direct OTP — never open pay.flipkart.com payments UI.
+          var cardPay = await payCardToOtp();
+          if (!cardPay.ok) {
+            checkout = { ok: false, error: cardPay.error || 'card pay failed' };
+            post('card_result', { ok: false, error: checkout.error });
+          } else {
+            checkout = { ok: true, otp: true };
+            cardAction = cardPay.action;
+            post('card_result', { ok: true, via: 'fkpay' });
+          }
+        } else {
+          var pay = await openPayments(payMethod);
+          if (!pay.ok) checkout = { ok: false, error: pay.error || 'payments open failed' };
+          else checkout = { ok: true, paymentsUrl: pay.paymentsUrl };
         }
-      } else {
-        sessionStorage.removeItem('tapworthyAdvanceToPayment');
+      } catch (e3) {
+        console.log('[tapworthy] pay error', e3 && e3.message);
+        checkout = { ok: false, error: (e3 && e3.message) || 'pay error' };
       }
     }
-  } catch (_e) {}
 
-  post('bridge_ready', { href: location.href, path: location.pathname });
+    busy = false;
+    var okMsg = checkout.otp
+      ? 'Almost there!'
+      : checkout.paymentsUrl
+        ? 'Almost there!'
+        : 'Getting your deal ready…';
+    var failMsg = 'Couldn’t prepare your deal';
+    post('status', {
+      message: checkout.ok ? okMsg : failMsg,
+    });
+    post('checkout_result', {
+      ok: !!checkout.ok,
+      hopped: true,
+      offersApplied: n,
+      paymentsUrl: checkout.paymentsUrl || null,
+      otp: !!checkout.otp,
+      error: checkout.ok ? null : checkout.error || 'cart/checkout failed',
+    });
+    // Form submit last so native gets results before WebView navigates to bank.
+    if (cardAction) {
+      post('status', { message: 'Almost there!' });
+      submitFkPayPrimaryAction(cardAction);
+    }
+  }
+
+  function paymentTokenFromUrl() {
+    try {
+      return String(new URLSearchParams(location.search).get('token') || '').trim();
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function preferredPayFromPage() {
+    try {
+      var m = /(?:^|[&#])tw_pay=([^&]*)/i.exec(String(location.hash || ''));
+      if (m && m[1]) return decodeURIComponent(m[1]).toLowerCase();
+    } catch (_e) {}
+    try {
+      if (window.TapworthyNative && window.TapworthyNative.getPaymentMethod) {
+        return String(window.TapworthyNative.getPaymentMethod() || '')
+          .trim()
+          .toLowerCase();
+      }
+    } catch (_e2) {}
+    return '';
+  }
+
+  function paymentsPageBroken() {
+    try {
+      var t = String((document.body && document.body.innerText) || '');
+      return /issue at our end|unable to process the transaction|please try again later/i.test(
+        t,
+      );
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function accordionItems() {
+    try {
+      return Array.prototype.slice.call(
+        document.querySelectorAll('[class*="AccordionItem-module_container"]'),
+      );
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  function accordionTitle(node) {
+    try {
+      var lines = String(node.innerText || '')
+        .split('\n')
+        .map(function (s) {
+          return s.trim();
+        })
+        .filter(Boolean);
+      return lines[0] || '';
+    } catch (_e2) {
+      return '';
+    }
+  }
+
+  function findCodAccordion() {
+    var items = accordionItems();
+    for (var i = 0; i < items.length; i += 1) {
+      if (/cash on delivery|pay on delivery|^COD$/i.test(accordionTitle(items[i]))) {
+        return items[i];
+      }
+    }
+    return null;
+  }
+
+  function isAccordionOpen(node) {
+    try {
+      return Math.round(node.getBoundingClientRect().height) > 110;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  /** Wait until payment rails render (or Flipkart error page). */
+  async function waitForPaymentRails(maxMs) {
+    var deadline = Date.now() + (maxMs || 12000);
+    while (Date.now() < deadline) {
+      if (paymentsPageBroken()) return { ok: false, error: 'payments error page' };
+      if (findCodAccordion() || accordionItems().length >= 2) return { ok: true };
+      await sleep(350);
+    }
+    return { ok: false, error: 'payment rails timeout' };
+  }
+
+  /**
+   * Step 8: open COD like a manual tap.
+   * Do NOT call fkpay instrument/select — early/wrong POSTs return HTML 500 and
+   * Flipkart replaces the page with "issue at our end" (Retry → rails → our
+   * select again → same error loop). Live probe: DOM + handleAccordionClick works.
+   */
+  async function selectCodViaUi() {
+    var node = findCodAccordion();
+    if (!node) return { ok: false, error: 'COD rail missing' };
+    if (isAccordionOpen(node)) return { ok: true, via: 'already-open' };
+
+    var clickable =
+      node.querySelector(
+        'button, [role="button"], [class*="AccordionItem-module_header"], [class*="header"]',
+      ) || node;
+    try {
+      clickable.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, view: window }),
+      );
+    } catch (_eClick) {
+      try {
+        clickable.click();
+      } catch (_e2) {}
+    }
+    await sleep(700);
+    if (paymentsPageBroken()) return { ok: false, error: 'payments error after click' };
+    node = findCodAccordion() || node;
+    if (isAccordionOpen(node)) return { ok: true, via: 'dom' };
+
+    // Same path Flipkart UI uses internally.
+    var fiberKey = null;
+    try {
+      fiberKey = Object.keys(node).find(function (k) {
+        return (
+          k.indexOf('__reactFiber') === 0 || k.indexOf('__reactInternalInstance') === 0
+        );
+      });
+    } catch (_eKey) {}
+    if (fiberKey) {
+      var fiber = node[fiberKey];
+      var depth = 0;
+      while (fiber && depth < 40) {
+        var props = fiber.memoizedProps;
+        if (props && typeof props.handleAccordionClick === 'function') {
+          try {
+            var p = props.handleAccordionClick(true);
+            if (p && typeof p.then === 'function') await p;
+          } catch (_eHandle) {}
+          break;
+        }
+        fiber = fiber.return;
+        depth += 1;
+      }
+    }
+    await sleep(900);
+    if (paymentsPageBroken()) return { ok: false, error: 'payments error after react' };
+    node = findCodAccordion();
+    if (node && isAccordionOpen(node)) return { ok: true, via: 'handleAccordionClick' };
+    return { ok: false, error: 'COD did not open' };
+  }
+
+  /** Find a visible button by exact label (Cancel / Place Order / Confirm order). */
+  function findVisibleButton(labelRe) {
+    var nodes = [];
+    try {
+      nodes = Array.prototype.slice.call(document.querySelectorAll('button'));
+    } catch (_e) {}
+    for (var i = 0; i < nodes.length; i += 1) {
+      var b = nodes[i];
+      var t = String(b.innerText || b.getAttribute('aria-label') || '').trim();
+      if (!labelRe.test(t)) continue;
+      try {
+        var r = b.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && !b.disabled) return b;
+      } catch (_e2) {}
+    }
+    return null;
+  }
+
+  function clickEl(el) {
+    if (!el) return false;
+    try {
+      el.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, view: window }),
+      );
+      return true;
+    } catch (_e) {
+      try {
+        el.click();
+        return true;
+      } catch (_e2) {
+        return false;
+      }
+    }
+  }
+
+  /**
+   * After COD open: Place Order opens bottom sheet → Cancel | Confirm order.
+   * 'confirm' = place COD order. Switch back to 'cancel' for dry runs.
+   */
+  var COD_SHEET_ACTION = 'confirm';
+
+  async function openCodConfirmSheet(maxMs) {
+    if (findVisibleButton(/^Cancel$/i) && findVisibleButton(/^Confirm order$/i)) {
+      return { ok: true, via: 'already-open' };
+    }
+    var place =
+      findVisibleButton(/^Place Order$/i) || findVisibleButton(/^Confirm Order$/i);
+    if (!place) {
+      // Place Order lives inside open COD accordion
+      var cod = findCodAccordion();
+      if (cod) {
+        try {
+          place =
+            Array.prototype.slice.call(cod.querySelectorAll('button')).find(function (b) {
+              return /^Place Order$/i.test(String(b.innerText || '').trim());
+            }) || null;
+        } catch (_e) {}
+      }
+    }
+    if (!place) return { ok: false, error: 'Place Order missing' };
+    clickEl(place);
+    var deadline = Date.now() + (maxMs || 8000);
+    while (Date.now() < deadline) {
+      if (paymentsPageBroken()) return { ok: false, error: 'payments error after Place Order' };
+      if (findVisibleButton(/^Cancel$/i) || findVisibleButton(/^Confirm order$/i)) {
+        return { ok: true, via: 'place-order' };
+      }
+      await sleep(300);
+    }
+    return { ok: false, error: 'confirm sheet timeout' };
+  }
+
+  async function clickCodSheetAction(action) {
+    var want = String(action || 'cancel').toLowerCase();
+    if (want === 'cancel') {
+      var cancelBtn = findVisibleButton(/^Cancel$/i);
+      if (!cancelBtn) return { ok: false, error: 'Cancel missing' };
+      clickEl(cancelBtn);
+      await sleep(600);
+      if (findVisibleButton(/^Confirm order$/i)) {
+        return { ok: false, error: 'Cancel did not dismiss sheet' };
+      }
+      return { ok: true, via: 'cancel' };
+    }
+    if (want === 'confirm') {
+      var confirmBtn = findVisibleButton(/^Confirm order$/i);
+      if (!confirmBtn) return { ok: false, error: 'Confirm order missing' };
+      clickEl(confirmBtn);
+      await sleep(800);
+      return { ok: true, via: 'confirm' };
+    }
+    return { ok: false, error: 'unknown sheet action' };
+  }
+
+  /** Payments-page boot: COD select → test Cancel (no place-order). */
+  async function maybeSelectCodOnPayments() {
+    if (!/pay\.flipkart\.com/i.test(location.hostname || '')) return;
+    if (!/\/payments/i.test(location.pathname || '')) return;
+    if (window.__tapworthyCodSelectDone) return;
+    var want = preferredPayFromPage();
+    if (want !== 'cod') {
+      console.log('[tapworthy] payments boot skip (want=' + want + ')');
+      return;
+    }
+    // If Flipkart already showing error (from a prior bad select), don't hammer again.
+    if (paymentsPageBroken()) {
+      console.log('[tapworthy] payments already broken — skip COD auto');
+      post('status', { message: 'Something went wrong — tap Retry' });
+      post('cod_result', { ok: false, error: 'payments error page' });
+      window.__tapworthyCodSelectDone = true;
+      return;
+    }
+    window.__tapworthyCodSelectDone = true;
+    post('status', { message: 'Almost there!' });
+    var ready = await waitForPaymentRails(14000);
+    if (!ready.ok) {
+      console.log('[tapworthy] COD wait fail', ready.error);
+      // Allow Retry reload to try once more on a fresh document.
+      window.__tapworthyCodSelectDone = false;
+      post('status', { message: 'Almost there…' });
+      post('cod_result', { ok: false, error: ready.error || 'rails timeout' });
+      return;
+    }
+    var r = await selectCodViaUi();
+    console.log('[tapworthy] COD UI', r.ok, r.via || r.error);
+    if (!r.ok) {
+      post('status', { message: 'Almost there — pick Cash on Delivery' });
+      post('cod_result', { ok: false, error: r.error || 'COD select failed' });
+      return;
+    }
+    post('cod_result', { ok: true, via: r.via || 'ui' });
+    post('status', { message: 'Almost there!' });
+    var sheet = await openCodConfirmSheet(8000);
+    console.log('[tapworthy] COD sheet', sheet.ok, sheet.via || sheet.error);
+    if (!sheet.ok) {
+      post('status', { message: 'Something went wrong — try again' });
+      post('cod_place_result', { ok: false, error: sheet.error || 'sheet failed' });
+      return;
+    }
+    var placing = COD_SHEET_ACTION === 'confirm';
+    post('status', {
+      message: placing ? 'Confirming your order…' : 'Almost there…',
+    });
+    var act = await clickCodSheetAction(COD_SHEET_ACTION);
+    console.log('[tapworthy] COD sheet action', act.ok, act.via || act.error);
+    if (!act.ok) {
+      post('status', {
+        message: placing
+          ? 'Couldn’t confirm — tap Confirm order'
+          : 'Something went wrong — tap Cancel',
+      });
+      post('cod_place_result', { ok: false, action: COD_SHEET_ACTION, error: act.error });
+      return;
+    }
+    if (placing) {
+      post('status', { message: 'Order confirmed!' });
+      post('cod_place_result', { ok: true, via: 'confirm' });
+    } else {
+      post('status', { message: 'Cancelled — order not placed' });
+      post('cod_place_result', { ok: true, via: 'cancel' });
+    }
+  }
+
+  post('bridge_ready', { href: location.href });
+  // pay.flipkart.com is a new document — auto COD select when #tw_pay=cod.
+  setTimeout(function () {
+    maybeSelectCodOnPayments().catch(function (e) {
+      console.log('[tapworthy] COD boot error', e && e.message);
+    });
+  }, 0);
 })();

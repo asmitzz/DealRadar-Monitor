@@ -2,7 +2,7 @@ import type { BlinkDealProduct } from './blinkdeal';
 
 export const BLINKDEAL_STATUS_SETTING_KEY = 'blinkdeal_status';
 
-/** Reuse last gold catalogue for Top 5 if a fresh fetch fails (cart writer). */
+/** Reuse last gold catalogue for Top 10 if a fresh fetch fails (cart/Android writer). */
 export const BLINKDEAL_PRODUCTS_MAX_AGE_MS = 30 * 60 * 1000;
 
 export type BlinkDealAppStatus = {
@@ -15,7 +15,7 @@ export type BlinkDealAppStatus = {
   /** Last observed deal signature — used to avoid restart false alerts. */
   signature: string | null;
   /**
-   * Gold-coin catalogue snapshot for Telegram Top 5 (written by cart; notify must not hit Myntra).
+   * Gold-coin catalogue snapshot for Telegram Top 10 (written by Android/cart; notify must not hit Myntra).
    * Product-only refreshes must not trigger Telegram (see blinkDealStatusEqual).
    */
   products: BlinkDealProduct[];

@@ -27,13 +27,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.ListAlt
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -84,27 +84,33 @@ fun ShellScreen(
       .background(Ink),
   ) {
     Column(Modifier.fillMaxSize()) {
-      TopBar(
-        state = state,
-        onHome = { viewModel.openHome() },
-        onTutorial = viewModel::openTutorial,
-      )
+      // Immersive Flipkart browse/checkout — no Tapworthy brand header on this tab.
+      if (state.tab != AppTab.Flipkart) {
+        TopBar(
+          state = state,
+          onHome = { viewModel.openHome() },
+          onTutorial = viewModel::openTutorial,
+        )
+      }
 
-      // Keep Flipkart WebView always composed. Leaving Home used to destroy it and
-      // drop Flipkart session cookies on many devices (looks like “logged out”).
+      // Keep Flipkart WebView always composed (session + checkout). Visible only on Flipkart tab.
       Box(Modifier.weight(1f).fillMaxWidth()) {
-        HomeScreen(state = state, viewModel = viewModel, webViewVisible = state.tab == AppTab.Home)
-        if (state.tab != AppTab.Home) {
+        FlipkartBrowseScreen(
+          state = state,
+          viewModel = viewModel,
+          visible = state.tab == AppTab.Flipkart,
+        )
+        if (state.tab != AppTab.Flipkart) {
           Box(
             modifier = Modifier
               .fillMaxSize()
               .background(Ink),
           ) {
             when (state.tab) {
+              AppTab.Home, AppTab.Card -> HomeScreen(state = state, viewModel = viewModel)
               AppTab.Deals -> DealsScreen(state, viewModel)
-              AppTab.Card -> CardScreen(state, viewModel)
               AppTab.Help -> HelpScreen()
-              AppTab.Home -> Unit
+              AppTab.Flipkart -> Unit
             }
           }
         }
@@ -173,7 +179,7 @@ private fun TopBar(
       Spacer(Modifier.width(4.dp))
       Text("Tutorial", color = Lime, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
-    if (state.tab == AppTab.Home) {
+    if (state.tab == AppTab.Flipkart) {
       IconButton(onClick = onHome) {
         Icon(Icons.Rounded.Home, "Flipkart home", tint = Cream)
       }
@@ -188,16 +194,18 @@ private fun BottomNav(tab: AppTab, onTab: (AppTab) -> Unit, pickedCount: Int) {
       .fillMaxWidth()
       .background(Panel)
       .border(1.dp, Line)
-      .padding(horizontal = 6.dp, vertical = 8.dp),
+      .padding(horizontal = 4.dp, vertical = 8.dp),
     horizontalArrangement = Arrangement.SpaceEvenly,
   ) {
-    NavItem("Home", Icons.Rounded.Home, tab == AppTab.Home) { onTab(AppTab.Home) }
+    NavItem("Home", Icons.Rounded.Home, tab == AppTab.Home || tab == AppTab.Card) {
+      onTab(AppTab.Home)
+    }
     NavItem(
-      label = if (pickedCount > 0) "Deals ($pickedCount)" else "My deals",
+      label = if (pickedCount > 0) "Deals ($pickedCount)" else "Deals",
       icon = Icons.Rounded.ListAlt,
       selected = tab == AppTab.Deals,
     ) { onTab(AppTab.Deals) }
-    NavItem("Card", Icons.Rounded.CreditCard, tab == AppTab.Card) { onTab(AppTab.Card) }
+    NavItem("Flipkart", Icons.Rounded.Public, tab == AppTab.Flipkart) { onTab(AppTab.Flipkart) }
     NavItem("Help", Icons.Rounded.HelpOutline, tab == AppTab.Help) { onTab(AppTab.Help) }
   }
 }
@@ -226,183 +234,275 @@ private fun NavItem(label: String, icon: ImageVector, selected: Boolean, onClick
 private fun HomeScreen(
   state: ShellUiState,
   viewModel: AppViewModel,
-  webViewVisible: Boolean,
 ) {
   val context = LocalContext.current
-  Column(Modifier.fillMaxSize()) {
-    if (webViewVisible) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 12.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      // Compact header — tap to expand Auto checkout / stage controls (default collapsed).
-      CardBox {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable { viewModel.toggleHomeControls() },
-        ) {
-          Column(Modifier.weight(1f)) {
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .verticalScroll(rememberScrollState())
+      .padding(horizontal = 12.dp, vertical = 8.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    CardBox {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+          .fillMaxWidth()
+          .clickable { viewModel.toggleHomeControls() },
+      ) {
+        Column(Modifier.weight(1f)) {
+          Text(
+            if (state.autoBuyEnabled) "Auto checkout · On" else "Auto checkout · Off",
+            color = Cream,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+          )
+          Text(
+            stageTitle(state.stage).let { stage ->
+              if (state.paused) state.pauseLabel.ifBlank { "Paused" }
+              else stage
+            },
+            color = when {
+              state.paused -> Color(0xFFF0D878)
+              state.autoBuyEnabled -> Lime
+              else -> Muted
+            },
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Switch(
+          checked = state.autoBuyEnabled,
+          onCheckedChange = viewModel::setAutoBuyEnabled,
+          colors = SwitchDefaults.colors(
+            checkedThumbColor = Ink,
+            checkedTrackColor = Lime,
+            uncheckedThumbColor = Cream,
+            uncheckedTrackColor = Line,
+          ),
+        )
+        Icon(
+          if (state.panelExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+          contentDescription = if (state.panelExpanded) "Hide controls" else "Show controls",
+          tint = Muted,
+        )
+      }
+
+      AnimatedVisibility(
+        visible = state.panelExpanded,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically(),
+      ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Spacer(Modifier.height(4.dp))
+          Text(
+            "When a picked deal goes live we open the affiliate product page, then cart → checkout. SuperCoin Apply is optional below.",
+            color = Muted,
+            fontSize = 12.sp,
+          )
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            OutlinedButton(
+              onClick = viewModel::togglePause,
+              border = BorderStroke(1.dp, Line),
+            ) {
+              Text(if (state.paused) "Resume" else "Pause 1 hour", color = Cream, fontSize = 12.sp)
+            }
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier.clickable {
+                if (state.notifyEnabled) viewModel.setNotifyEnabled(false)
+                else {
+                  (context as? MainActivity)?.requestNotifyPermissionFromUi()
+                    ?: viewModel.setNotifyEnabled(true)
+                }
+              },
+            ) {
+              Checkbox(
+                checked = state.notifyEnabled,
+                onCheckedChange = { on ->
+                  if (on) {
+                    (context as? MainActivity)?.requestNotifyPermissionFromUi()
+                      ?: viewModel.setNotifyEnabled(true)
+                  } else {
+                    viewModel.setNotifyEnabled(false)
+                  }
+                },
+                colors = CheckboxDefaults.colors(checkedColor = Lime, uncheckedColor = Muted, checkmarkColor = Ink),
+              )
+              Text("Phone alerts", color = Muted, fontSize = 12.sp)
+            }
+          }
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { viewModel.setApplyOffersEnabled(!state.applyOffersEnabled) },
+          ) {
+            Checkbox(
+              checked = state.applyOffersEnabled,
+              onCheckedChange = viewModel::setApplyOffersEnabled,
+              colors = CheckboxDefaults.colors(checkedColor = Lime, uncheckedColor = Muted, checkmarkColor = Ink),
+            )
+            Column(Modifier.weight(1f)) {
+              Text("Apply SuperCoin offer", color = Cream, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+              Text(
+                if (state.applyOffersEnabled) "On — Rome CNC Apply before cart"
+                else "Off — skip Apply, go straight to cart",
+                color = Muted,
+                fontSize = 11.sp,
+              )
+              Text(
+                "Tip: Apply the SuperCoin offer on the product page beforehand so you don’t miss extras at checkout. Leave this Off for a faster buy.",
+                color = Muted.copy(alpha = 0.85f),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 4.dp),
+              )
+            }
+          }
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { viewModel.setSkipScBannerCheck(!state.skipScBannerCheck) },
+          ) {
+            Checkbox(
+              checked = state.skipScBannerCheck,
+              onCheckedChange = viewModel::setSkipScBannerCheck,
+              colors = CheckboxDefaults.colors(checkedColor = Lime, uncheckedColor = Muted, checkmarkColor = Ink),
+            )
+            Column(Modifier.weight(1f)) {
+              Text(
+                "Skip SuperCoin banner check",
+                color = Cream,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+              )
+              Text(
+                if (state.skipScBannerCheck)
+                  "On — skip check for faster checkout"
+                else
+                  "Off — must see SuperCoin offer on this login or buy stops",
+                color = Muted,
+                fontSize = 11.sp,
+              )
+              Text(
+                "Tip: If you’re sure the SuperCoin offer is already on your account, turn this On for a faster checkout.",
+                color = Muted.copy(alpha = 0.85f),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 4.dp),
+              )
+            }
+          }
+
+          if (!state.lastEventTitle.isNullOrBlank()) {
+            Text("Last alert", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Text(
-              if (state.autoBuyEnabled) "Auto checkout · On" else "Auto checkout · Off",
+              state.lastEventTitle!!,
               color = Cream,
               fontWeight = FontWeight.SemiBold,
-              fontSize = 14.sp,
-            )
-            Text(
-              stageTitle(state.stage).let { stage ->
-                if (state.paused) state.pauseLabel.ifBlank { "Paused" }
-                else stage
-              },
-              color = when {
-                state.paused -> Color(0xFFF0D878)
-                state.autoBuyEnabled -> Lime
-                else -> Muted
-              },
-              fontSize = 12.sp,
+              fontSize = 13.sp,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
-          }
-          Switch(
-            checked = state.autoBuyEnabled,
-            onCheckedChange = viewModel::setAutoBuyEnabled,
-            colors = SwitchDefaults.colors(
-              checkedThumbColor = Ink,
-              checkedTrackColor = Lime,
-              uncheckedThumbColor = Cream,
-              uncheckedTrackColor = Line,
-            ),
-          )
-          Icon(
-            if (state.panelExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-            contentDescription = if (state.panelExpanded) "Hide controls" else "Show controls",
-            tint = Muted,
-          )
-        }
-
-        AnimatedVisibility(
-          visible = state.panelExpanded,
-          enter = fadeIn() + expandVertically(),
-          exit = fadeOut() + shrinkVertically(),
-        ) {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-              "When a picked deal goes live, we open Flipkart checkout. You enter the OTP.",
-              color = Muted,
-              fontSize = 12.sp,
-            )
-            Row(
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              OutlinedButton(
-                onClick = viewModel::togglePause,
-                border = BorderStroke(1.dp, Line),
-              ) {
-                Text(if (state.paused) "Resume" else "Pause 1 hour", color = Cream, fontSize = 12.sp)
-              }
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.clickable {
-                  if (state.notifyEnabled) viewModel.setNotifyEnabled(false)
-                  else {
-                    (context as? MainActivity)?.requestNotifyPermissionFromUi()
-                      ?: viewModel.setNotifyEnabled(true)
-                  }
-                },
-              ) {
-                Checkbox(
-                  checked = state.notifyEnabled,
-                  onCheckedChange = { on ->
-                    if (on) {
-                      (context as? MainActivity)?.requestNotifyPermissionFromUi()
-                        ?: viewModel.setNotifyEnabled(true)
-                    } else {
-                      viewModel.setNotifyEnabled(false)
-                    }
-                  },
-                  colors = CheckboxDefaults.colors(checkedColor = Lime, uncheckedColor = Muted, checkmarkColor = Ink),
-                )
-                Text("Phone alerts", color = Muted, fontSize = 12.sp)
-              }
-            }
-
-            StageStrip(state)
-
-            if (!state.lastEventTitle.isNullOrBlank()) {
-              Text("Last alert", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-              Text(
-                state.lastEventTitle!!,
-                color = Cream,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(state.lastEventOutcome.orEmpty(), color = Muted, fontSize = 11.sp)
-            }
+            Text(state.lastEventOutcome.orEmpty(), color = Muted, fontSize = 11.sp)
           }
         }
       }
+    }
 
+    Text(
+      text = state.status,
+      color = Cream,
+      fontSize = 13.sp,
+      maxLines = 3,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(12.dp))
+        .background(Panel)
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+    )
+
+    PaymentSection(state = state, viewModel = viewModel)
+
+    if (!state.flipkartSignedIn) {
       Button(
-        onClick = { viewModel.setTab(AppTab.Deals) },
+        onClick = { viewModel.setTab(AppTab.Flipkart) },
         modifier = Modifier.fillMaxWidth(),
         colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Ink),
       ) {
-        val n = state.selectedDealCount
-        Text(
-          if (n == 0) "Choose deals to buy" else "Manage my deals ($n)",
-          fontWeight = FontWeight.Bold,
-        )
+        Text("Open Flipkart to sign in", fontWeight = FontWeight.Bold)
       }
     }
+
+    Button(
+      onClick = { viewModel.setTab(AppTab.Deals) },
+      modifier = Modifier.fillMaxWidth(),
+      colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Ink),
+    ) {
+      val n = state.selectedDealCount
+      Text(
+        if (n == 0) "Choose deals to buy" else "Manage my deals ($n)",
+        fontWeight = FontWeight.Bold,
+      )
     }
 
+    OutlinedButton(
+      onClick = { viewModel.setTab(AppTab.Flipkart) },
+      modifier = Modifier.fillMaxWidth(),
+      border = BorderStroke(1.dp, Line),
+    ) {
+      Text("Browse Flipkart", color = Cream, fontWeight = FontWeight.SemiBold)
+    }
+  }
+}
+
+/** Dedicated Flipkart browse/checkout WebView — always mounted for session cookies. */
+@Composable
+private fun FlipkartBrowseScreen(
+  state: ShellUiState,
+  viewModel: AppViewModel,
+  visible: Boolean,
+) {
+  val checkoutLive = state.stage != CheckoutStage.Idle
+  Column(Modifier.fillMaxSize()) {
+    // Compact checkout header — one title + steps (no repeated “Watching N deals”).
+    if (visible) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .background(Panel)
+          .border(
+            width = 1.dp,
+            color = if (checkoutLive) Lime.copy(alpha = 0.55f) else Line,
+          )
+          .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        StageStrip(state = state, liveStatus = if (checkoutLive) state.status else null)
+      }
+    }
     Box(
       modifier = Modifier
         .weight(1f)
-        .fillMaxWidth()
-        .then(
-          if (webViewVisible) {
-            Modifier
-              .padding(horizontal = 10.dp, vertical = 4.dp)
-              .clip(RoundedCornerShape(18.dp))
-              .border(1.dp, Line, RoundedCornerShape(18.dp))
-          } else {
-            // Stay composed (session + alert checkout) but fully covered by other tabs.
-            Modifier
-          },
-        ),
+        .fillMaxWidth(),
     ) {
       FlipkartWebView(
         modifier = Modifier.fillMaxSize(),
         startUrl = ShellUiState.START_URL,
         commands = viewModel.commands,
         savedCardJson = viewModel::savedCardJson,
+        paymentMethod = viewModel::paymentMethod,
         onPage = viewModel::onPage,
         onBridgeMessage = viewModel::onBridgeMessage,
         onBridgeInjected = viewModel::onBridgeInjected,
+        bridgeInjectExtra = viewModel::bridgeInjectExtra,
+        onPullRefreshHome = viewModel::pullRefreshFlipkartPage,
       )
-    }
-
-    if (webViewVisible) {
-    Text(
-      text = state.status,
-      color = Cream,
-      fontSize = 12.sp,
-      maxLines = 2,
-      overflow = TextOverflow.Ellipsis,
-      modifier = Modifier
-        .fillMaxWidth()
-        .background(Panel)
-        .padding(horizontal = 14.dp, vertical = 10.dp),
-    )
     }
   }
 }
@@ -527,71 +627,112 @@ private fun DealsScreen(state: ShellUiState, viewModel: AppViewModel) {
 }
 
 @Composable
-private fun CardScreen(state: ShellUiState, viewModel: AppViewModel) {
+private fun PaymentSection(state: ShellUiState, viewModel: AppViewModel) {
   val fieldColors = fieldColors()
-  Column(
-    modifier = Modifier
-      .fillMaxSize()
-      .verticalScroll(rememberScrollState())
-      .padding(12.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    Text("Payment card", color = Cream, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+  val method = state.paymentMethod
+  CardBox {
+    Text("Payment", color = Cream, fontSize = 16.sp, fontWeight = FontWeight.Bold)
     Text(
-      "Saved only on this phone. Helps us reach the OTP screen faster. You always type the OTP.",
+      "We’ll select this on Flipkart. Card uses saved card → OTP; COD opens payments.",
       color = Muted,
-      fontSize = 13.sp,
+      fontSize = 12.sp,
+    )
+    Spacer(Modifier.height(4.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+      PaymentMethodChip("Card", selected = method == "card", modifier = Modifier.weight(1f)) {
+        viewModel.setPaymentMethod("card")
+      }
+      PaymentMethodChip("COD", selected = method == "cod", modifier = Modifier.weight(1f)) {
+        viewModel.setPaymentMethod("cod")
+      }
+    }
+    Text(
+      text = when (method) {
+        "cod" -> "COD — we open Flipkart payments and select Cash on Delivery when available."
+        else -> "Card — API Pay to bank OTP when a card is saved."
+      },
+      color = Lime,
+      fontSize = 12.sp,
+      fontWeight = FontWeight.Medium,
     )
 
-    OutlinedTextField(
-      value = state.cardNumber,
-      onValueChange = viewModel::setCardNumber,
-      modifier = Modifier.fillMaxWidth(),
-      singleLine = true,
-      label = { Text("Card number") },
-      placeholder = { Text("1234 5678 9012 3456") },
-      visualTransformation = CardNumberVisualTransformation,
-      keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-      colors = fieldColors,
-      shape = RoundedCornerShape(12.dp),
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (method == "card") {
+      Text(
+        "Saved only on this phone. You always type the OTP.",
+        color = Muted,
+        fontSize = 12.sp,
+      )
       OutlinedTextField(
-        value = state.cardExpiry,
-        onValueChange = viewModel::setCardExpiry,
-        modifier = Modifier.weight(1f),
+        value = state.cardNumber,
+        onValueChange = viewModel::setCardNumber,
+        modifier = Modifier.fillMaxWidth(),
         singleLine = true,
-        label = { Text("MM/YY") },
-        placeholder = { Text("MM/YY") },
-        visualTransformation = ExpiryVisualTransformation,
+        label = { Text("Card number") },
+        placeholder = { Text("1234 5678 9012 3456") },
+        visualTransformation = CardNumberVisualTransformation,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         colors = fieldColors,
         shape = RoundedCornerShape(12.dp),
       )
-      OutlinedTextField(
-        value = state.cardCvv,
-        onValueChange = viewModel::setCardCvv,
-        modifier = Modifier.weight(1f),
-        singleLine = true,
-        label = { Text("CVV") },
-        placeholder = { Text("123") },
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-        colors = fieldColors,
-        shape = RoundedCornerShape(12.dp),
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+          value = state.cardExpiry,
+          onValueChange = viewModel::setCardExpiry,
+          modifier = Modifier.weight(1f),
+          singleLine = true,
+          label = { Text("MM/YY") },
+          placeholder = { Text("MM/YY") },
+          visualTransformation = ExpiryVisualTransformation,
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+          colors = fieldColors,
+          shape = RoundedCornerShape(12.dp),
+        )
+        OutlinedTextField(
+          value = state.cardCvv,
+          onValueChange = viewModel::setCardCvv,
+          modifier = Modifier.weight(1f),
+          singleLine = true,
+          label = { Text("CVV") },
+          placeholder = { Text("123") },
+          visualTransformation = PasswordVisualTransformation(),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+          colors = fieldColors,
+          shape = RoundedCornerShape(12.dp),
+        )
+      }
+      Text(
+        text = if (state.hasCard) {
+          "Saved on this phone — only used at checkout"
+        } else {
+          "Optional — without a card we open Flipkart payment for you"
+        },
+        color = if (state.hasCard) Lime else Muted,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
       )
     }
+  }
+}
 
-    Text(
-      text = if (state.hasCard) {
-        "Saved on this phone — only used at checkout"
-      } else {
-        "Optional — fill the fields above when you’re ready"
-      },
-      color = if (state.hasCard) Lime else Muted,
-      fontSize = 13.sp,
-      fontWeight = FontWeight.Medium,
-    )
+@Composable
+private fun PaymentMethodChip(
+  label: String,
+  selected: Boolean,
+  modifier: Modifier = Modifier,
+  onClick: () -> Unit,
+) {
+  val bg = if (selected) Lime else Panel
+  val fg = if (selected) Ink else Cream
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(12.dp))
+      .background(bg)
+      .border(1.dp, if (selected) Lime else Line, RoundedCornerShape(12.dp))
+      .clickable(onClick = onClick)
+      .padding(vertical = 12.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    Text(label, color = fg, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
   }
 }
 
@@ -605,11 +746,11 @@ private fun HelpScreen() {
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     Text("How to use Tapworthy SuperCoins", color = Cream, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-    HelpStep("1", "Sign in to Flipkart on the Home screen once.")
-    HelpStep("2", "Open My deals and tick a few products you want.")
+    HelpStep("1", "Open the Flipkart tab and sign in once.")
+    HelpStep("2", "Open Deals and tick a few products you want.")
     HelpStep("3", "Turn Auto checkout on (Home). Keep the app open.")
-    HelpStep("4", "Optional: save a card under Card for faster checkout.")
-    HelpStep("5", "When a deal is live we open payment — you enter the bank OTP.")
+    HelpStep("4", "On Home, pick Card or COD. Save a card only if you want Card Pay.")
+    HelpStep("5", "When a deal is live we open the Flipkart tab — you finish OTP / COD.")
     Spacer(Modifier.height(8.dp))
     Text("Privacy: api.tapworthy.in/privacy", color = Muted, fontSize = 12.sp)
   }
@@ -670,7 +811,7 @@ private fun OnboardingOverlay(state: ShellUiState, viewModel: AppViewModel) {
         2 -> {
           Text("Turn Auto checkout on", color = Cream, fontSize = 22.sp, fontWeight = FontWeight.Bold)
           Text(
-            "It stays off until you flip the switch. Sign in to Flipkart on Home first.",
+            "It stays off until you flip the switch. Sign in on the Flipkart tab first.",
             color = Muted,
             fontSize = 14.sp,
           )
@@ -716,28 +857,43 @@ private fun OnboardingOverlay(state: ShellUiState, viewModel: AppViewModel) {
 }
 
 @Composable
-private fun StageStrip(state: ShellUiState) {
+private fun StageStrip(state: ShellUiState, liveStatus: String? = null) {
+  // Short flow: Alert → Offers/SC → Checkout ready (no payment steps yet).
   val steps = listOf(
     CheckoutStage.Alert,
     CheckoutStage.Offer,
     CheckoutStage.Checkout,
-    CheckoutStage.Payment,
-    CheckoutStage.Otp,
   )
   val activeIdx = when (state.stage) {
     CheckoutStage.Idle -> -1
-    CheckoutStage.Failed, CheckoutStage.Cancelled -> steps.indexOf(CheckoutStage.Offer).coerceAtLeast(0)
-    else -> steps.indexOf(state.stage)
+    CheckoutStage.Alert -> 0
+    CheckoutStage.Offer -> 1
+    CheckoutStage.Checkout, CheckoutStage.Payment, CheckoutStage.Otp -> 2
+    CheckoutStage.Failed, CheckoutStage.Cancelled -> 1
+  }
+  val title = stageTitle(state.stage)
+  // Prefer live bridge status; never repeat watchingSummary / idle fluff under the title.
+  val detail = when {
+    state.stage == CheckoutStage.Idle && liveStatus.isNullOrBlank() -> null
+    !liveStatus.isNullOrBlank() && !liveStatus.equals(title, ignoreCase = true) -> liveStatus.trim()
+    else -> state.stageDetail.trim().takeIf { d ->
+      d.isNotEmpty() &&
+        !d.equals(title, ignoreCase = true) &&
+        !d.equals(state.watchingSummary, ignoreCase = true) &&
+        !d.startsWith("Watching ", ignoreCase = true)
+    }
   }
   Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    Text(stageTitle(state.stage), color = Cream, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-    Text(
-      text = state.stageDetail.ifBlank { state.watchingSummary },
-      color = Muted,
-      fontSize = 11.sp,
-      maxLines = 2,
-      overflow = TextOverflow.Ellipsis,
-    )
+    Text(title, color = Cream, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+    if (!detail.isNullOrBlank()) {
+      Text(
+        text = detail,
+        color = if (liveStatus != null) Lime else Muted,
+        fontSize = 11.sp,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
     Spacer(Modifier.height(4.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       steps.forEachIndexed { i, _ ->
@@ -763,12 +919,11 @@ private fun StageStrip(state: ShellUiState) {
 
 private fun stageTitle(stage: CheckoutStage): String = when (stage) {
   CheckoutStage.Idle -> "Waiting for a deal"
-  CheckoutStage.Alert -> "Deal alert"
-  CheckoutStage.Offer -> "Checking offer"
-  CheckoutStage.Checkout -> "Opening checkout"
-  CheckoutStage.Payment -> "Payment"
-  CheckoutStage.Otp -> "Enter your OTP"
-  CheckoutStage.Failed -> "Couldn’t complete buy"
+  CheckoutStage.Alert -> "Affiliate hop"
+  CheckoutStage.Offer -> "Offers on product"
+  CheckoutStage.Checkout -> "Ready on product"
+  CheckoutStage.Payment, CheckoutStage.Otp -> "Ready on product"
+  CheckoutStage.Failed -> "Couldn’t prepare deal"
   CheckoutStage.Cancelled -> "Deal went away"
 }
 

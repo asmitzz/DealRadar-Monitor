@@ -20,8 +20,8 @@ android {
     applicationId = "in.tapworthy.supercoin"
     minSdk = 26
     targetSdk = 35
-    versionCode = 23
-    versionName = "0.2.21"
+    versionCode = 84
+    versionName = "0.2.82"
   }
 
   signingConfigs {
@@ -86,6 +86,7 @@ dependencies {
   implementation("androidx.compose.material3:material3")
   implementation("androidx.compose.material:material-icons-extended")
   implementation("androidx.webkit:webkit:1.11.0")
+  implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
   implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
   implementation("com.squareup.okhttp3:okhttp:4.12.0")
