@@ -20,6 +20,7 @@ import {
   readProductHtmlOffer,
   readProductPageSeller,
 } from '../src/lib/flipkart-supercoins';
+import { buildAvailabilityProbeOfferSync } from '../src/lib/manual-supercoin-offer-sync';
 import {
   maybeConfirmOrRetractManualSupercoinFlicker,
 } from '../src/lib/manual-supercoin-flicker-confirm';
@@ -666,6 +667,13 @@ async function applyProbeStockAndMaybeNotify(input: {
         || watch.listingId,
     )
     : null;
+  // Catalogue eligible/has_banner: promote only on confident high-SC banner;
+  // thin page/fetch leaves columns unchanged (null sentinels).
+  const offerSync = buildAvailabilityProbeOfferSync({
+    liveHighScBanner: eligible,
+    offer,
+    watch,
+  });
   try {
     await updateManualSupercoinStock({
       productId: watch.productId,
@@ -681,11 +689,17 @@ async function applyProbeStockAndMaybeNotify(input: {
       clearNotified: stockClearNotified,
       error: null,
       listingId: liveListingId,
+      offerSync,
     });
     // Mirror Notify Me clear into memory only after DB accepted it.
     if (stockClearNotified) {
       watch.lastStockNotifiedAt = null;
     }
+    if (offerSync.hasBanner === true) watch.hasBanner = true;
+    if (offerSync.eligible === true) watch.eligible = true;
+    if (offerSync.price != null) watch.price = offerSync.price;
+    if (offerSync.coinAmount != null) watch.coinAmount = offerSync.coinAmount;
+    if (offerSync.supercoinPercentage != null) watch.supercoinPercentage = offerSync.supercoinPercentage;
     if (liveListingId) {
       watch.listingId = liveListingId;
       console.log(JSON.stringify({

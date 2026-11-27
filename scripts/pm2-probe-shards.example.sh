@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Availability-probe shards on the VM (after git pull + db:migrate).
 # Hot: dealradar-probe-1..15 (1 SKU each, concurrency 1)
-# Rest: dealradar-probe-16 (remaining catalogue, concurrency 8)
+# Rest: dealradar-probe-16 (remaining catalogue, concurrency 24)
 #
 # Shard id is CLI-only (--worker=). Do NOT put AVAILABILITY_PROBE_WORKER in shared .env.
 #
@@ -30,8 +30,8 @@ start_probe() {
 for i in $(seq 1 15); do
   start_probe "$i" 1
 done
-start_probe 16 8
+start_probe 16 24
 
 pm2 save
-echo "Started probe-1..15 (hot c=1) + probe-16 (rest c=8)."
+echo "Started probe-1..15 (hot c=1) + probe-16 (rest c=24)."
 echo "Logs: /tmp/availability-probe-worker-{1..16}.log"

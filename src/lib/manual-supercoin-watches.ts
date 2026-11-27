@@ -993,13 +993,56 @@ export async function updateManualSupercoinStock(input: {
    * hits the buy-box that just showed high-SC + Buy Now. Omit to leave unchanged.
    */
   listingId?: string | null;
+  /**
+   * Live PDP parse from availability probe — keep catalogue `eligible` / banner
+   * columns in sync so Telegram View locations is not stuck on a stale false.
+   * Null fields mean "leave DB column unchanged" (thin page/fetch must not wipe).
+   */
+  offerSync?: {
+    hasBanner?: boolean | null;
+    eligible?: boolean | null;
+    price?: number | null;
+    coinAmount?: number | null;
+    supercoinPercentage?: number | null;
+    /** When true, write `bannerText` (including null clear). */
+    writeBannerText?: boolean;
+    bannerText?: string | null;
+    session?: string | null;
+  } | null;
 }) {
   const lease = scanLeaseBind();
+  const sync = input.offerSync ?? null;
   const guard = lease.token
-    ? `AND ${manualSupercoinScanLeaseGuardSql('$13', '$14')}`
+    ? `AND ${manualSupercoinScanLeaseGuardSql('$21', '$22')}`
     : '';
   // Restock / first in-stock without a fresh pin list: clear stock_pins so View
   // locations treats it as a miss (Fetching) instead of serving a stale [].
+  const params: unknown[] = [
+    input.productId,
+    input.inStock,
+    input.deliverableCount,
+    input.checked,
+    input.error?.slice(0, 1000) ?? null,
+    input.seller ?? null,
+    input.pins ? JSON.stringify(input.pins) : null,
+    input.previouslyInStock ?? null,
+    Boolean(input.markNotified),
+    input.pinsPartial ?? null,
+    // Probe passes clearNotified explicitly; scan/post keep legacy "any OOS clears".
+    Boolean(input.clearNotified ?? !input.inStock),
+    input.listingId?.trim() || null,
+    sync && sync.hasBanner != null ? Boolean(sync.hasBanner) : null,
+    sync && sync.eligible != null ? Boolean(sync.eligible) : null,
+    sync && sync.price != null && Number.isFinite(Number(sync.price)) ? Number(sync.price) : null,
+    sync && sync.coinAmount != null && Number.isFinite(Number(sync.coinAmount)) ? Number(sync.coinAmount) : null,
+    sync && sync.supercoinPercentage != null && Number.isFinite(Number(sync.supercoinPercentage))
+      ? Number(sync.supercoinPercentage)
+      : null,
+    Boolean(sync?.writeBannerText), // $18: only overwrite banner_text when confident
+    sync?.writeBannerText ? (sync.bannerText ?? null) : null, // $19
+    sync?.session ?? null, // $20 — session CASE still requires $18; use writeSession below
+  ];
+  if (lease.token) params.push(lease.token, lease.workerId);
   const result = await db.query(
     `UPDATE flipkart_manual_supercoin_watches
      SET in_stock = $2,
@@ -1058,25 +1101,17 @@ export async function updateManualSupercoinStock(input: {
            WHEN $12::text IS NOT NULL AND btrim($12) <> '' THEN btrim($12)
            ELSE listing_id
          END,
+         has_banner = CASE WHEN $13::boolean IS NOT NULL THEN $13 ELSE has_banner END,
+         eligible = CASE WHEN $14::boolean IS NOT NULL THEN $14 ELSE eligible END,
+         price = CASE WHEN $15::double precision IS NOT NULL THEN $15 ELSE price END,
+         coin_amount = CASE WHEN $16::double precision IS NOT NULL THEN $16 ELSE coin_amount END,
+         supercoin_percentage = CASE WHEN $17::double precision IS NOT NULL THEN $17 ELSE supercoin_percentage END,
+         banner_text = CASE WHEN $18::boolean THEN $19 ELSE banner_text END,
+         session = CASE WHEN $20::text IS NOT NULL THEN $20 ELSE session END,
          updated_at = now()
      WHERE product_id = $1
        ${guard}`,
-    [
-      input.productId,
-      input.inStock,
-      input.deliverableCount,
-      input.checked,
-      input.error?.slice(0, 1000) ?? null,
-      input.seller ?? null,
-      input.pins ? JSON.stringify(input.pins) : null,
-      input.previouslyInStock ?? null,
-      Boolean(input.markNotified),
-      input.pinsPartial ?? null,
-      // Probe passes clearNotified explicitly; scan/post keep legacy "any OOS clears".
-      Boolean(input.clearNotified ?? !input.inStock),
-      input.listingId?.trim() || null,
-      ...(lease.token ? [lease.token, lease.workerId] : []),
-    ],
+    params,
   );
   assertScanLeaseWrite(input.productId, result.rowCount);
 }
