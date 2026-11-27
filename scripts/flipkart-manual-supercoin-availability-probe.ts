@@ -51,6 +51,7 @@ import {
 } from '../src/lib/manual-supercoin-watches';
 import { query } from '../src/lib/db';
 import { publishExtensionAutoBuyEvent } from '../src/lib/extension-auto-buy';
+import { createNotifyCadenceStore } from '../src/lib/manual-supercoin-notify-cadence';
 
 /**
  * Shard only via CLI `--worker=worker-1|…|worker-16` (pm2 args).
@@ -96,6 +97,13 @@ const pidPath = path.join(process.cwd(), probePaths.pidFile);
 
 /** In-memory N-pass streaks for notify_debounce watches (lost on restart — OK). Default N=2. */
 const notifyDebounceStreaks = new Map<string, ManualSupercoinNotifyDebounceStreak>();
+
+/**
+ * Cross-pass notify cadence for overlapping fetch/post (hot 1-SKU).
+ * Pass N+1 may load watches before pass N's post stamps DB; per-PID post
+ * serialization + this store keeps flicker OOS edits from seeing stale nulls.
+ */
+const notifyCadence = createNotifyCadenceStore();
 
 function pageUriFromProductUrl(url: string): string | null {
   try {
@@ -319,7 +327,7 @@ async function loadProbeWatches(): Promise<ProbeWatch[]> {
   const byId = new Map(extra.rows.map(row => [row.productId, row]));
   return base.map(watch => {
     const row = byId.get(watch.productId);
-    return {
+    const merged: ProbeWatch = {
       ...watch,
       seller: row?.seller ?? watch.seller ?? null,
       listingId: row?.listingId ?? watch.listingId ?? null,
@@ -327,6 +335,10 @@ async function loadProbeWatches(): Promise<ProbeWatch[]> {
       lastStockNotifiedAt: row?.lastStockNotifiedAt ?? watch.lastStockNotifiedAt ?? null,
       lastTelegramMessageId: row?.lastTelegramMessageId ?? watch.lastTelegramMessageId ?? null,
     };
+    // Seed store from DB on first sight; if a trailing post already wrote newer
+    // cadence, overlay that onto this pass's closed-over watch object.
+    notifyCadence.mergeFromLoad(merged);
+    return merged;
   });
 }
 
@@ -354,6 +366,9 @@ async function applyProbeStockAndMaybeNotify(input: {
   alertListingId?: string | null;
 }) {
   const { watch, html, inStock, eligible, notifyMe, telegramEnabled } = input;
+  // Prefer in-process cadence from a prior trailing post over this pass's watch snapshot.
+  notifyCadence.hydrate(watch);
+  try {
   const alertListingId = String(input.alertListingId || '').trim().toUpperCase() || null;
   const offer = readProductHtmlOffer(html);
   // Live buy-box seller only — never fall back to a stored seller lock (probe is pid-only).
@@ -706,6 +721,9 @@ async function applyProbeStockAndMaybeNotify(input: {
   }
 
   return notifyOutcome;
+  } finally {
+    notifyCadence.remember(watch);
+  }
 }
 
 async function main() {
@@ -723,7 +741,21 @@ async function main() {
     `availability probe loop pid ${process.pid} worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
   );
 
+  // Post-work (DB/Telegram) trails the fetch pass so the next pass can start
+  // immediately after Flipkart fetches finish (~200–400ms saved on hot 1-SKU).
+  const postSem = createSemaphore(CONCURRENCY);
+  const postByProduct = new Map<string, Promise<void>>();
+  let postsTail: Promise<void> = Promise.resolve();
+  let postsInflight = 0;
+  let reportChain: Promise<void> = Promise.resolve();
+  const withReport = (fn: () => Promise<void>) => {
+    const run = reportChain.then(fn, fn);
+    reportChain = run.then(() => undefined, () => undefined);
+    return run;
+  };
+
   const stop = async () => {
+    await postsTail.catch(() => undefined);
     report.status = 'idle';
     report.current = null;
     report.finishedAt = new Date().toISOString();
@@ -753,26 +785,20 @@ async function main() {
     const ids = new Set(watches.map(watch => watch.productId));
     report.rows = report.rows.filter(row => ids.has(row.productId));
     report.pass += 1;
+    const passNo = report.pass;
     report.done = 0;
     report.total = watches.length;
     report.current = null;
     report.status = 'running';
     await save(report);
     console.log(
-      `pass ${report.pass} probing ${watches.length} worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
+      `pass ${passNo} probing ${watches.length} worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
     );
     const passWallStarted = Date.now();
 
     let cursor = 0;
-    // Post-fetch DB/Telegram runs in parallel with further fetches (bounded).
-    const postSem = createSemaphore(CONCURRENCY);
     const pendingPosts: Promise<void>[] = [];
-    let reportChain: Promise<void> = Promise.resolve();
-    const withReport = (fn: () => Promise<void>) => {
-      const run = reportChain.then(fn, fn);
-      reportChain = run.then(() => undefined, () => undefined);
-      return run;
-    };
+    const passRows: AvailabilityProbeRow[] = [];
 
     async function worker() {
       while (cursor < watches.length) {
@@ -800,7 +826,7 @@ async function main() {
           error: null,
         };
         await withReport(async () => {
-          report.current = watch.label;
+          if (report.pass === passNo) report.current = watch.label;
         });
         let html = '';
         let probeSource: 'page_fetch' | 'html' | null = null;
@@ -860,13 +886,28 @@ async function main() {
           row.error = error instanceof Error ? error.message : 'probe failed';
         }
 
-        // Reserve a post slot before releasing this fetch worker to the next product
-        // (bounds in-flight HTML + DB/Telegram work to ~2× CONCURRENCY).
-        await postSem.acquire();
+        passRows.push(row);
+        // Progress = fetch complete (not trailing DB/Telegram), so overlapping
+        // posts cannot leave done stuck at 0 after the next pass resets.
+        await withReport(async () => {
+          const existing = report.rows.findIndex(item => item.productId === row.productId);
+          if (existing >= 0) report.rows[existing] = row;
+          else report.rows.push(row);
+          if (report.pass === passNo) {
+            report.done += 1;
+            if (report.current === watch.label) report.current = null;
+          }
+          await save(report);
+          console.log(
+            `pass ${passNo} ${report.pass === passNo ? `${report.done}/${report.total}` : 'fetched'} ${watch.productId} banner=${row.banner} notify=${row.notify} change=${row.changeAddress} src=${probeSource ?? 'err'} ms=${row.ms ?? '-'}`,
+          );
+        });
         const capturedHtml = html;
-        const capturedSource = probeSource;
         const capturedAlertListingId = alertListingId;
-        const post = (async () => {
+        // Acquire inside the post task (not on the fetch worker) so the next pass
+        // can start fetching while DB/Telegram from this pass still drains.
+        const runPost = async () => {
+          await postSem.acquire();
           try {
             if (!row.error && capturedHtml) {
               try {
@@ -902,37 +943,39 @@ async function main() {
                 }));
               }
             }
-
-            await withReport(async () => {
-              const existing = report.rows.findIndex(item => item.productId === row.productId);
-              if (existing >= 0) report.rows[existing] = row;
-              else report.rows.push(row);
-              report.done += 1;
-              if (report.current === watch.label) report.current = null;
-              await save(report);
-              console.log(
-                `pass ${report.pass} ${report.done}/${report.total} ${watch.productId} banner=${row.banner} notify=${row.notify} change=${row.changeAddress} src=${capturedSource ?? 'err'} ms=${row.ms ?? '-'}`,
-              );
-            });
           } finally {
             postSem.release();
           }
-        })();
-        pendingPosts.push(post);
+        };
+        const prevPost = postByProduct.get(watch.productId) ?? Promise.resolve();
+        postsInflight += 1;
+        const post = prevPost.then(runPost, runPost).finally(() => {
+          postsInflight -= 1;
+          if (postByProduct.get(watch.productId) === post) postByProduct.delete(watch.productId);
+        });
+        postByProduct.set(watch.productId, post);
+        pendingPosts.push(post.then(() => undefined, () => undefined));
       }
     }
 
     const workers = Math.min(CONCURRENCY, Math.max(watches.length, 1));
     await Promise.all(Array.from({ length: workers }, () => worker()));
-    await Promise.all(pendingPosts);
+    // Do not await pendingPosts here — next pass fetches immediately.
+    postsTail = Promise.all([postsTail, ...pendingPosts]).then(() => undefined, () => undefined);
     await withReport(async () => {
-      report.current = null;
-      await save(report);
+      if (report.pass === passNo) {
+        report.current = null;
+        await save(report);
+      }
     });
-    const somewhere = report.rows.filter(row => row.availableSomewhere).length;
+    const somewhere = passRows.filter(row => row.availableSomewhere).length;
     console.log(
-      `pass ${report.pass} done somewhere=${somewhere} ms=${Date.now() - passWallStarted}`,
+      `pass ${passNo} done somewhere=${somewhere} ms=${Date.now() - passWallStarted}`,
     );
+    // Backpressure: don't let trailing posts/HTML pile up across passes.
+    if (postsInflight > CONCURRENCY * 2) {
+      await postsTail.catch(() => undefined);
+    }
   }
 }
 

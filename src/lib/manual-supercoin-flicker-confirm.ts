@@ -65,14 +65,13 @@ export function formatFlickerBlinkSeconds(ageMs: number) {
   return formatFlickerLiveDuration(ageMs);
 }
 
-/** Live → OOS under this age is labeled False alert (same timing line). */
+/** @deprecated Unused — OOS copy no longer labels short blinks as False alert. */
 export const FALSE_ALERT_OOS_MS = 10_000;
 
 /**
  * OOS edit copy — stock body + timing:
  * Title → Affiliate → Price → SuperCoins → Seller → Tap View locations →
- * `<10s`: `⏱️ False alert · Went out of stock in 1s`
- * `≥10s`: `⏱️ Went out of stock in 2min 15s`
+ * `⏱️ Went out of stock in 1s` / `⏱️ Went out of stock in 2min 15s`
  */
 export function formatManualSupercoinFlickerGoneMessage(input: {
   label?: string | null;
@@ -108,14 +107,11 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
   const hasDuration = input.blinkedMs != null && Number.isFinite(input.blinkedMs);
   const blinkedMs = hasDuration ? Number(input.blinkedMs) : null;
   const duration = blinkedMs != null ? formatFlickerLiveDuration(blinkedMs) : null;
-  const falseAlert = blinkedMs != null && blinkedMs < FALSE_ALERT_OOS_MS;
   const timing = input.omitTiming
     ? null
     : duration == null
-      ? (falseAlert ? `⏱️ False alert · Went out of stock` : `⏱️ Went out of stock`)
-      : falseAlert
-        ? `⏱️ False alert · Went out of stock in ${duration}`
-        : `⏱️ Went out of stock in ${duration}`;
+      ? `⏱️ Went out of stock`
+      : `⏱️ Went out of stock in ${duration}`;
 
   return [
     `<b>${name}</b>`,

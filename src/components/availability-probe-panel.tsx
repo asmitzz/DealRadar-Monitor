@@ -48,11 +48,11 @@ function ProgressBlock({
   const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
   return <div className="avail-progress">
     <div>
-      <span>{label} · {progressStatusLabel(status, pass)}</span>
+      <span>{label}</span>
       <b>{done}/{total}</b>
     </div>
     <div className="avail-bar"><i style={{ width: `${percent}%` }}/></div>
-    {current ? <small>{current}</small> : null}
+    <small>{progressStatusLabel(status, pass)}{current ? ` · ${current}` : ''}</small>
   </div>;
 }
 
@@ -265,12 +265,12 @@ export default function AvailabilityProbePanel({
 
   return <section className={`avail-probe avail-probe-${host.toLowerCase()}`}>
     <header>
-      <div>
+      <div className="avail-probe-heading">
         <b>Buy-box probe · {host}</b>
         <p>{blurb}</p>
       </div>
       {shardProgress ? (
-        <div className="avail-progress-stack">
+        <div className={`avail-progress-stack${shardProgress.length > 4 ? ' avail-progress-grid' : ''}`}>
           {shardProgress.map(worker => (
             <ProgressBlock
               key={worker.worker}
@@ -284,14 +284,16 @@ export default function AvailabilityProbePanel({
           ))}
         </div>
       ) : (
-        <ProgressBlock
-          label="Probe"
-          status={report?.status}
-          pass={report?.pass ?? 0}
-          done={report?.done ?? 0}
-          total={report?.total ?? 0}
-          current={report?.current}
-        />
+        <div className="avail-progress-stack">
+          <ProgressBlock
+            label="Probe"
+            status={report?.status}
+            pass={report?.pass ?? 0}
+            done={report?.done ?? 0}
+            total={report?.total ?? 0}
+            current={report?.current}
+          />
+        </div>
       )}
     </header>
     {error && <div className="gold-alert"><span>{error}</span></div>}
