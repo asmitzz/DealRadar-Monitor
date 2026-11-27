@@ -6,7 +6,6 @@ import {
   getTelegramBotUsername,
   sendTelegramDocument,
   sendTelegramMessage,
-  tryDeleteTelegramMessage,
   type TelegramInlineKeyboardButton,
 } from './telegram';
 import {
@@ -479,14 +478,11 @@ async function pushRefreshedPinsToUser(
       await editPlaceholderPinsMessage(target, 'Could not refresh locations right now. Try again in a moment.');
       return;
     }
-    // Confident OOS: drop the Fetching DM — OOS is shown as a channel alert popup,
-    // not as this copy in the bot chat.
+    // Confident OOS / 0 pins: keep the DM and replace "Fetching…" with a clear
+    // status. Deleting made Locations flash then vanish after View locations.
     if (target.chatId == null || target.messageId == null) return;
     if (target.priorPins.length === 0) {
-      await tryDeleteTelegramMessage({
-        chatId: target.chatId,
-        messageId: target.messageId,
-      });
+      await editPlaceholderPinsMessage(target, MANUAL_SUPERCOIN_NO_DELIVERY_LOCATIONS_MSG);
       return;
     }
     return;
