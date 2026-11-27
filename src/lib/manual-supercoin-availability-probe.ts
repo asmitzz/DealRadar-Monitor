@@ -10,7 +10,19 @@ export const AVAILABILITY_BANNER_MIN_PERCENT = 50;
 export const AVAILABILITY_PROBE_FILE = '.dealradar/manual-supercoin-availability-probe.json';
 export const AVAILABILITY_PROBE_PID = '.dealradar/manual-supercoin-availability-probe.pid';
 
-export const AVAILABILITY_PROBE_WORKERS = ['worker-1', 'worker-2', 'worker-3', 'worker-4'] as const;
+/** Hot 1-SKU shards worker-1..15 + rest catalogue on worker-16. */
+export const AVAILABILITY_PROBE_WORKER_COUNT = 16;
+
+export const AVAILABILITY_PROBE_WORKERS = Array.from(
+  { length: AVAILABILITY_PROBE_WORKER_COUNT },
+  (_, index) => `worker-${index + 1}`,
+) as readonly [
+  'worker-1', 'worker-2', 'worker-3', 'worker-4',
+  'worker-5', 'worker-6', 'worker-7', 'worker-8',
+  'worker-9', 'worker-10', 'worker-11', 'worker-12',
+  'worker-13', 'worker-14', 'worker-15', 'worker-16',
+];
+
 export type AvailabilityProbeWorkerId = (typeof AVAILABILITY_PROBE_WORKERS)[number];
 
 export function isAvailabilityProbeWorkerId(value: unknown): value is AvailabilityProbeWorkerId {
@@ -26,18 +38,18 @@ export function availabilityProbeTelegramEnabled(env: NodeJS.ProcessEnv = proces
 
 /**
  * Shard id for this process. Empty / unset = load all watches (legacy single probe).
- * pm2 probes should pass `--worker=worker-1|…|worker-4` (CLI); do not put this in shared `.env`.
+ * pm2 probes should pass `--worker=worker-1|…|worker-16` (CLI); do not put this in shared `.env`.
  */
 export function availabilityProbeWorkerId(
   env: NodeJS.ProcessEnv = process.env,
 ): AvailabilityProbeWorkerId | null {
   const raw = (env.AVAILABILITY_PROBE_WORKER ?? '').trim().toLowerCase();
   if (!raw) return null;
-  if (raw === 'worker-1' || raw === '1') return 'worker-1';
-  if (raw === 'worker-2' || raw === '2') return 'worker-2';
-  if (raw === 'worker-3' || raw === '3') return 'worker-3';
-  if (raw === 'worker-4' || raw === '4') return 'worker-4';
-  throw new Error(`Invalid AVAILABILITY_PROBE_WORKER=${raw} (use worker-1|worker-2|worker-3|worker-4 or empty)`);
+  const normalized = raw.startsWith('worker-') ? raw : `worker-${raw}`;
+  if (isAvailabilityProbeWorkerId(normalized)) return normalized;
+  throw new Error(
+    `Invalid AVAILABILITY_PROBE_WORKER=${raw} (use worker-1…worker-16 or empty)`,
+  );
 }
 
 /** Per-worker report/pid paths so two probes do not clobber each other. */
@@ -195,7 +207,7 @@ export function padAvailabilityProbeWorkers(
 
 /** Infer worker id from report path (`…worker-1.json`). */
 export function availabilityProbeWorkerFromPath(filePath: string): AvailabilityProbeWorkerId | null {
-  const match = /availability-probe\.(worker-[1-4])\.json$/i.exec(filePath.replace(/\\/g, '/'));
+  const match = /availability-probe\.(worker-\d+)\.json$/i.exec(filePath.replace(/\\/g, '/'));
   if (!match) return null;
   return isAvailabilityProbeWorkerId(match[1]) ? match[1] : null;
 }
@@ -240,13 +252,15 @@ export function resolveAvailabilityProbeReports(input: {
   // must not mask a live legacy monolith.
   if (byWorker.size >= 2) {
     const merged = mergeAvailabilityProbeReports([...byWorker.values()]);
-    // Only warn when a shard file was readable but is not live (dead PID / stale
-    // heartbeat). Do not warn for transient parse gaps — those are empty slots
-    // handled below, and mid-write races should be fixed by atomic report saves.
-    const stopped = (merged.workers ?? [])
-      .filter(worker => worker.status !== 'running')
-      .map(worker => worker.worker);
-    if (stopped.length && (merged.workers ?? []).some(worker => worker.status === 'running')) {
+    // Only warn when a shard *file* was readable but is not live (dead PID / stale
+    // heartbeat). Padded empty slots for workers with no report file yet are not
+    // failures — important once we have many hot 1-SKU shards (worker-1..16).
+    const stopped = [...byWorker.values()]
+      .filter(report => report.status !== 'running')
+      .map(report => report.worker)
+      .filter((worker): worker is AvailabilityProbeWorkerId => isAvailabilityProbeWorkerId(worker));
+    const anyRunning = [...byWorker.values()].some(report => report.status === 'running');
+    if (stopped.length && anyRunning) {
       return { ...merged, warning: `incomplete_shards:${stopped.join(',')}` };
     }
     return merged;

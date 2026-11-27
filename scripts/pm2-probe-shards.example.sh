@@ -1,60 +1,37 @@
 #!/usr/bin/env bash
 # Availability-probe shards on the VM (after git pull + db:migrate).
-# Stops legacy dealradar-probe, starts dealradar-probe-1 / -2 / -3 / -4.
+# Hot: dealradar-probe-1..15 (1 SKU each, concurrency 1)
+# Rest: dealradar-probe-16 (remaining catalogue, concurrency 8)
 #
-# Shard id is CLI-only (--worker=). Do NOT put AVAILABILITY_PROBE_WORKER in shared .env
-# (that would filter a legacy single probe to half the catalogue).
-# Each shard defaults to half of AVAILABILITY_PROBE_CONCURRENCY (override with
-# AVAILABILITY_PROBE_SHARD_CONCURRENCY if needed).
+# Shard id is CLI-only (--worker=). Do NOT put AVAILABILITY_PROBE_WORKER in shared .env.
 #
 #   bash scripts/pm2-probe-shards.example.sh
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+cd "$(dirname "$0")/.."
 
 pm2 delete dealradar-probe 2>/dev/null || true
-pm2 delete dealradar-probe-1 2>/dev/null || true
-pm2 delete dealradar-probe-2 2>/dev/null || true
-pm2 delete dealradar-probe-3 2>/dev/null || true
-pm2 delete dealradar-probe-4 2>/dev/null || true
+for i in $(seq 1 16); do
+  pm2 delete "dealradar-probe-$i" 2>/dev/null || true
+done
 
-# Drop stale legacy report so UI merge does not show old monolithic rows.
 rm -f .dealradar/manual-supercoin-availability-probe.json
 rm -f .dealradar/manual-supercoin-availability-probe.pid
 
-pm2 start node_modules/.bin/tsx \
-  --name dealradar-probe-1 \
-  --cwd "$ROOT" \
-  --output /tmp/availability-probe-worker-1.log \
-  --error /tmp/availability-probe-worker-1.log \
-  -- \
-  --env-file=.env scripts/flipkart-manual-supercoin-availability-probe.ts --worker=worker-1
+start_probe() {
+  local i="$1" conc="$2"
+  AVAILABILITY_PROBE_SHARD_CONCURRENCY="$conc" pm2 start ./node_modules/.bin/tsx \
+    --name "dealradar-probe-$i" \
+    --cwd "$PWD" \
+    --output "/tmp/availability-probe-worker-$i.log" \
+    --error "/tmp/availability-probe-worker-$i.log" \
+    -- --env-file=.env scripts/flipkart-manual-supercoin-availability-probe.ts --worker="worker-$i"
+}
 
-pm2 start node_modules/.bin/tsx \
-  --name dealradar-probe-2 \
-  --cwd "$ROOT" \
-  --output /tmp/availability-probe-worker-2.log \
-  --error /tmp/availability-probe-worker-2.log \
-  -- \
-  --env-file=.env scripts/flipkart-manual-supercoin-availability-probe.ts --worker=worker-2
-
-pm2 start node_modules/.bin/tsx \
-  --name dealradar-probe-3 \
-  --cwd "$ROOT" \
-  --output /tmp/availability-probe-worker-3.log \
-  --error /tmp/availability-probe-worker-3.log \
-  -- \
-  --env-file=.env scripts/flipkart-manual-supercoin-availability-probe.ts --worker=worker-3
-
-pm2 start node_modules/.bin/tsx \
-  --name dealradar-probe-4 \
-  --cwd "$ROOT" \
-  --output /tmp/availability-probe-worker-4.log \
-  --error /tmp/availability-probe-worker-4.log \
-  -- \
-  --env-file=.env scripts/flipkart-manual-supercoin-availability-probe.ts --worker=worker-4
+for i in $(seq 1 15); do
+  start_probe "$i" 1
+done
+start_probe 16 8
 
 pm2 save
-pm2 ls
-echo "Logs: /tmp/availability-probe-worker-{1,2,3,4}.log"
-echo "Per-shard concurrency defaults to ceil(AVAILABILITY_PROBE_CONCURRENCY/2)."
+echo "Started probe-1..15 (hot c=1) + probe-16 (rest c=8)."
+echo "Logs: /tmp/availability-probe-worker-{1..16}.log"

@@ -9,10 +9,13 @@ import type {
 } from '@/lib/manual-supercoin-availability-probe';
 
 function workerLabel(worker: AvailabilityProbeWorkerProgress['worker']) {
-  if (worker === 'worker-1') return 'Worker 1';
-  if (worker === 'worker-2') return 'Worker 2';
-  if (worker === 'worker-3') return 'Worker 3';
-  if (worker === 'worker-4') return 'Worker 4';
+  const match = /^worker-(\d+)$/i.exec(String(worker || ''));
+  if (match) {
+    const n = Number(match[1]);
+    if (n >= 1 && n <= 15) return `Hot ${n}`;
+    if (n === 16) return 'Rest';
+    return `Worker ${n}`;
+  }
   return 'Probe';
 }
 
@@ -252,7 +255,10 @@ export default function AvailabilityProbePanel({
 
   const somewhere = counts.inStock;
   const running = report?.status === 'running';
-  const shardProgress = report?.workers && report.workers.length > 1 ? report.workers : null;
+  // Hide padded empty slots; show hot 1-SKU shards + rest when they have work.
+  const shardProgress = report?.workers && report.workers.length > 1
+    ? report.workers.filter(worker => (worker.total || 0) > 0 || worker.status === 'running')
+    : null;
   const shardWarning = report?.warning?.startsWith('incomplete_shards:')
     ? `Incomplete shards: ${report.warning.slice('incomplete_shards:'.length)} (catalogue may be partial or stale).`
     : report?.warning || null;

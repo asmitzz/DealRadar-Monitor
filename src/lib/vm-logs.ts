@@ -13,13 +13,10 @@ const LOG_FILES: Record<VmLogSource, string> = {
 export const VM_AVAILABILITY_PROBE_FILE =
   '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.json';
 
-/** Per-shard reports when AVAILABILITY_PROBE_WORKER is set on each pm2 process. */
-export const VM_AVAILABILITY_PROBE_SHARD_FILES = [
-  '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-1.json',
-  '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-2.json',
-  '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-3.json',
-  '/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-4.json',
-] as const;
+/** Per-shard reports when AVAILABILITY_PROBE_WORKER is set on each pm2 process (worker-1..16). */
+export const VM_AVAILABILITY_PROBE_SHARD_FILES = Array.from({ length: 16 }, (_, index) => (
+  `/home/ubuntu/DealRadar-Monitor/.dealradar/manual-supercoin-availability-probe.worker-${index + 1}.json`
+));
 
 export function vmLogFile(source: VmLogSource) {
   return LOG_FILES[source];
