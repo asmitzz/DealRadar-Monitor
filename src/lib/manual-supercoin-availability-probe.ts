@@ -44,8 +44,8 @@ export function availabilityProbeTelegramEnabled(env: NodeJS.ProcessEnv = proces
 }
 
 /**
- * Hot shards (worker-1..15) only: hybrid cart + page/fetch.
- * Default off — set AVAILABILITY_PROBE_HOT_CART_STOCK=on to enable. Rest workers always page/fetch.
+ * All probe shards (Hot + Rest): hybrid cart + page/fetch when enabled.
+ * Default off — set AVAILABILITY_PROBE_HOT_CART_STOCK=on to enable.
  * - Cart OOS → mark OOS, skip page/fetch
  * - Cart IN → page/fetch for live high-SC banner (no Notify Me gate)
  * - DB in_stock + alert only when cart stock + live high-SC banner (+ seller)
@@ -341,11 +341,11 @@ export function resolveAvailabilityProbeReports(input: {
   // must not mask a live legacy monolith.
   if (byWorker.size >= 2) {
     const merged = mergeAvailabilityProbeReports([...byWorker.values()]);
-    // Only warn when a shard *file* was readable but is not live (dead PID / stale
-    // heartbeat). Padded empty slots for workers with no report file yet are not
-    // failures — important once we have many hot 1-SKU shards (worker-1..19).
+    // Only warn when a shard that still has catalogue work is not live (dead PID /
+    // stale heartbeat). Idle leftovers (total=0) from deleted hot shards must not
+    // flash incomplete_shards — common after shrinking Hot 15→5.
     const stopped = [...byWorker.values()]
-      .filter(report => report.status !== 'running')
+      .filter(report => report.status !== 'running' && (report.total || 0) > 0)
       .map(report => report.worker)
       .filter((worker): worker is AvailabilityProbeWorkerId => isAvailabilityProbeWorkerId(worker));
     const anyRunning = [...byWorker.values()].some(report => report.status === 'running');

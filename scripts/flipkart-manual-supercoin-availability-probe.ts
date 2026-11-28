@@ -7,7 +7,6 @@ import {
   availabilityProbePaths,
   availabilityProbeTelegramEnabled,
   availabilityProbeWorkerId,
-  isAvailabilityProbeHotWorker,
   hasBuyBoxPurchaseCta,
   isAvailableSomewhere,
   orderAlternateListingIds,
@@ -992,8 +991,7 @@ async function main() {
   report.error = null;
   await save(report);
   const telegramEnabled = availabilityProbeTelegramEnabled();
-  const hotCartStock = availabilityProbeHotCartStockEnabled()
-    && isAvailabilityProbeHotWorker(PROBE_WORKER);
+  const hotCartStock = availabilityProbeHotCartStockEnabled();
   console.log(
     `availability probe loop pid ${process.pid} worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY} hotCart=${hotCartStock ? 'on' : 'off'}`,
   );
