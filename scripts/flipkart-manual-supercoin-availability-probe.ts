@@ -3,11 +3,9 @@ import path from 'node:path';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
 import {
   availabilityProbeAlternateLidLimit,
-  availabilityProbeHotCartStockEnabled,
   availabilityProbePaths,
   availabilityProbeTelegramEnabled,
   availabilityProbeWorkerId,
-  hasBuyBoxPurchaseCta,
   isAvailableSomewhere,
   orderAlternateListingIds,
   primaryListingIdFromProductHtml,
@@ -147,226 +145,6 @@ async function probePageFetch(url: string, cookie: string): Promise<string> {
     throw new Error('page/fetch missing buy-box signals');
   }
   return raw;
-}
-
-type CartStockOk = {
-  ok: true;
-  inStock: boolean;
-  errorCode: string | null;
-  errorMessage: string | null;
-  ms: number;
-  dc: string;
-};
-
-type CartStockErr = {
-  ok: false;
-  reason: 'rate_limited' | 'server_error' | 'auth_error' | 'missing_entry' | 'fetch_failed';
-  ms: number;
-  dc: string;
-  statusCode: number | null;
-  detail?: string;
-};
-
-type CartStockProbe = CartStockOk | CartStockErr;
-
-/**
- * Hot-path stock via Rome `/api/5/cart` for a known LST lid.
- * inStock = presentInCart without fatal OOS (ERR_CO_007). Soft codes (1000 / ERR_CO_008) still count as stocked.
- * While in stock the lid stays in cart (no per-pass remove). Best-effort CART_REMOVE only on OOS.
- * 429 / 5xx / missing entry → ok:false. Caller: 429 → page/fetch alert fallback;
- * other errors → skip pass. Never REMOVE on those.
- */
-async function probeCartStock(input: {
-  productId: string;
-  listingId: string;
-  cookie: string;
-  refererUrl: string;
-}): Promise<CartStockProbe> {
-  const started = Date.now();
-  const listingId = input.listingId.trim().toUpperCase();
-  const productId = input.productId.trim().toUpperCase();
-  let dc = '2';
-
-  async function postCart(dcId: string, hops: number): Promise<{
-    httpStatus: number;
-    body: Record<string, unknown>;
-  }> {
-    const response = await fetch(`https://${dcId}.rome.api.flipkart.com/api/5/cart`, {
-      method: 'POST',
-      headers: {
-        Accept: '*/*',
-        'Content-Type': 'application/json',
-        'User-Agent': USER_AGENT,
-        'X-User-Agent': `${USER_AGENT} FKUA/website/42/website/Desktop`,
-        Origin: 'https://www.flipkart.com',
-        Referer: input.refererUrl,
-        Cookie: input.cookie,
-      },
-      body: JSON.stringify({
-        cartContext: {
-          [listingId]: {
-            productId,
-            quantity: 1,
-            cashifyDiscountApplied: false,
-            vulcanDiscountApplied: false,
-          },
-        },
-      }),
-      signal: AbortSignal.timeout(12_000),
-    });
-    const body = await response.json().catch(() => ({})) as Record<string, unknown>;
-    const statusCode = Number(body.STATUS_CODE ?? response.status);
-    const errorCode = Number(body.ERROR_CODE ?? 0);
-    if ((statusCode === 406 || errorCode === 2000) && hops < 3) {
-      const meta = body.META_INFO as { dcInfo?: { id?: string | number } } | undefined;
-      const next = meta?.dcInfo?.id != null ? String(meta.dcInfo.id) : '';
-      if (next) {
-        dc = next;
-        return postCart(next, hops + 1);
-      }
-    }
-    return { httpStatus: response.status, body };
-  }
-
-  async function cartRemoveBestEffort() {
-    try {
-      await fetch(`https://${dc}.rome.api.flipkart.com/api/1/action/view`, {
-        method: 'POST',
-        headers: {
-          Accept: '*/*',
-          'Content-Type': 'application/json',
-          'User-Agent': USER_AGENT,
-          'X-User-Agent': `${USER_AGENT} FKUA/website/42/website/Desktop`,
-          Origin: 'https://www.flipkart.com',
-          Referer: 'https://www.flipkart.com/viewcart',
-          Cookie: input.cookie,
-        },
-        body: JSON.stringify({
-          actionRequestContext: {
-            pageUri: '/viewcart?exploreMode=true&marketplace=FLIPKART',
-            type: 'CART_REMOVE',
-            pageNumber: 1,
-            items: [{ listingId, productId }],
-          },
-        }),
-        signal: AbortSignal.timeout(8_000),
-      });
-    } catch {
-      /* ignore */
-    }
-  }
-
-  try {
-    const { httpStatus, body } = await postCart(dc, 0);
-    const bodyStatus = body.STATUS_CODE != null ? Number(body.STATUS_CODE) : NaN;
-    const statusCode = Number.isFinite(bodyStatus) ? bodyStatus : httpStatus;
-    // Fail closed before interpreting cart entry / REMOVE — 429/auth must not look like OOS.
-    if (statusCode === 429 || httpStatus === 429) {
-      return {
-        ok: false,
-        reason: 'rate_limited',
-        ms: Date.now() - started,
-        dc,
-        statusCode: 429,
-      };
-    }
-    if (statusCode === 401 || statusCode === 403 || httpStatus === 401 || httpStatus === 403) {
-      return {
-        ok: false,
-        reason: 'auth_error',
-        ms: Date.now() - started,
-        dc,
-        statusCode: Number.isFinite(statusCode) ? statusCode : httpStatus,
-      };
-    }
-    if (statusCode >= 500 || httpStatus >= 500) {
-      return {
-        ok: false,
-        reason: 'server_error',
-        ms: Date.now() - started,
-        dc,
-        statusCode: Number.isFinite(statusCode) ? statusCode : httpStatus,
-      };
-    }
-
-    const response = (body.RESPONSE && typeof body.RESPONSE === 'object')
-      ? body.RESPONSE as Record<string, unknown>
-      : {};
-    const cartResponse = (response.cartResponse && typeof response.cartResponse === 'object')
-      ? response.cartResponse as Record<string, Record<string, unknown>>
-      : {};
-    const entry = cartResponse[listingId] || {};
-    if (!entry || Object.keys(entry).length === 0) {
-      return {
-        ok: false,
-        reason: 'missing_entry',
-        ms: Date.now() - started,
-        dc,
-        statusCode: Number.isFinite(statusCode) ? statusCode : null,
-      };
-    }
-
-    const present = entry.presentInCart === true;
-    const errorCode = entry.errorCode != null ? String(entry.errorCode) : null;
-    const errorMessage = entry.errorMessage != null ? String(entry.errorMessage) : null;
-
-    // Confirmed OOS only — REMOVE. Soft/ambiguous add failures fall back to page/fetch.
-    if (errorCode === 'ERR_CO_007') {
-      await cartRemoveBestEffort();
-      return {
-        ok: true,
-        inStock: false,
-        errorCode,
-        errorMessage,
-        ms: Date.now() - started,
-        dc,
-      };
-    }
-    if (!present) {
-      return {
-        ok: false,
-        reason: 'missing_entry',
-        ms: Date.now() - started,
-        dc,
-        statusCode: Number.isFinite(statusCode) ? statusCode : null,
-        detail: errorCode ? `presentInCart=false code=${errorCode}` : 'presentInCart=false',
-      };
-    }
-    // Soft cart notices (1000 / ERR_CO_008) still count as stocked.
-    const softOk = errorCode == null || errorCode === '1000' || errorCode === 'ERR_CO_008';
-    if (!softOk) {
-      return {
-        ok: false,
-        reason: 'missing_entry',
-        ms: Date.now() - started,
-        dc,
-        statusCode: Number.isFinite(statusCode) ? statusCode : null,
-        detail: `unexpected cart code=${errorCode}`,
-      };
-    }
-
-    return {
-      ok: true,
-      inStock: true,
-      errorCode,
-      errorMessage,
-      ms: Date.now() - started,
-      dc,
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      reason: 'fetch_failed',
-      ms: Date.now() - started,
-      dc,
-      statusCode: null,
-      detail: error instanceof Error ? error.message : String(error),
-    };
-  }
-}
-
-function sleepMs(ms: number) {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
 type ProbeWatch = ManualSupercoinWatch & {
@@ -992,9 +770,8 @@ async function main() {
   report.error = null;
   await save(report);
   const telegramEnabled = availabilityProbeTelegramEnabled();
-  const hotCartStock = availabilityProbeHotCartStockEnabled();
   console.log(
-    `availability probe loop pid ${process.pid} worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY} hotCart=${hotCartStock ? 'on' : 'off'}`,
+    `availability probe loop pid ${process.pid} worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
   );
 
   // Post-work (DB/Telegram) trails the fetch pass so the next pass can start
@@ -1085,288 +862,57 @@ async function main() {
           if (report.pass === passNo) report.current = watch.label;
         });
         let html = '';
-        let probeSource: 'page_fetch' | 'html' | 'cart' | 'cart_page' | null = null;
+        let probeSource: 'page_fetch' | 'html' | null = null;
         /** Alt-lid win this pass only — never written to DB listing_id. */
         let alertListingId: string | null = null;
-        /** Cart OOS / soft write: post stock update without (or with empty) page HTML. */
-        let cartOosFast = false;
-        /** Hybrid path used — allow sellerOverride from row/DB for Telegram. */
-        let usedHybridCart = false;
-        /** Cart IN but page failed: write in_stock=false without flicker/cadence clear. */
-        let skipOosSideEffects = false;
-        /** Cart error + classic page fail: leave DB untouched (better than false OOS). */
-        let uncertainSkipPost = false;
         try {
           const passStarted = Date.now();
-          const useCart = hotCartStock && Boolean(preferredListingId);
+          const probed = await probeOne(productUrl, cookie);
+          html = probed.html;
+          probeSource = probed.source;
+          let signals = readAvailabilitySignals(html);
+          row.banner = signals.banner;
+          row.bannerText = signals.bannerText;
+          row.notify = signals.notify;
+          row.changeAddress = signals.changeAddress;
+          row.addressControl = signals.addressControl;
+          row.availableSomewhere = isAvailableSomewhere(signals);
+          row.seller = readProductPageSeller(html) || watch.seller || null;
+          row.ms = probed.ms;
 
-          const resolveSeller = async (
-            pageBlob: string,
-            pageUrl: string,
-          ): Promise<string | null> => {
-            let seller = readProductPageSeller(pageBlob) || watch.seller || null;
-            if (seller) return seller;
-            // Banner path needs a seller for Telegram — try full PDP HTML once.
-            try {
-              const response = await fetch(pageUrl, {
-                headers: {
-                  Accept: 'text/html',
-                  'User-Agent': USER_AGENT,
-                  Cookie: cookie,
-                },
-                redirect: 'follow',
-                signal: AbortSignal.timeout(12_000),
-              });
-              if (response.ok) {
-                const doc = await response.text();
-                seller = readProductPageSeller(doc) || watch.seller || null;
-              }
-            } catch {
-              /* ignore */
-            }
-            return seller;
-          };
-
-          const runClassicPageProbe = async (fallbackReason: string | null) => {
-            if (fallbackReason) {
-              console.log(JSON.stringify({
-                event: 'availability_cart_fallback_page_fetch',
-                pid: watch.productId,
-                reason: fallbackReason,
-              }));
-            }
-            const probed = await probeOne(productUrl, cookie);
-            html = probed.html;
-            probeSource = probed.source;
-            let signals = readAvailabilitySignals(html);
-            row.banner = signals.banner;
-            row.bannerText = signals.bannerText;
-            row.notify = signals.notify;
-            row.changeAddress = signals.changeAddress;
-            row.addressControl = signals.addressControl;
-            row.availableSomewhere = isAvailableSomewhere(signals);
-            row.seller = readProductPageSeller(html) || watch.seller || null;
-            row.ms = probed.ms;
-
-            // Seed already used DB lid when present. Full alt only when that buy-box is
-            // purchaseable but missing high-SC (other lids from seed HTML / DB; no /sellers).
-            const runFullAlt = shouldProbeAlternateListings(signals, html);
-            if (runFullAlt) {
-              const alt = await probeAlternateListings({
-                productId: watch.productId,
-                seedHtml: html,
-                cookie,
-                startedMs: passStarted,
-                preferredListingId,
-              });
-              if (alt) {
-                html = alt.html;
-                probeSource = alt.source;
-                signals = alt.signals;
-                alertListingId = alt.listingId;
-                row.productUrl = flipkartCanonicalProductUrl(watch.productId, alt.listingId);
-                row.banner = signals.banner;
-                row.bannerText = signals.bannerText;
-                row.notify = signals.notify;
-                row.changeAddress = signals.changeAddress;
-                row.addressControl = signals.addressControl;
-                row.availableSomewhere = isAvailableSomewhere(signals);
-                row.seller = readProductPageSeller(html) || watch.seller || null;
-                row.ms = alt.ms;
-                console.log(JSON.stringify({
-                  event: 'availability_alternate_lid_hit',
-                  pid: watch.productId,
-                  listingId: alt.listingId,
-                  seller: row.seller,
-                  banner: row.banner,
-                  preferred: preferredListingId === alt.listingId,
-                }));
-              }
-            }
-          };
-
-          const applyCartInBannerPage = async (cartMs: number) => {
-            const probed = await probeOne(productUrl, cookie);
-            html = probed.html;
-            probeSource = 'cart_page';
-            alertListingId = preferredListingId;
-            let signals = readAvailabilitySignals(html);
-            row.banner = signals.banner;
-            row.bannerText = signals.bannerText;
-            row.changeAddress = signals.changeAddress;
-            row.addressControl = signals.addressControl;
-            row.seller = await resolveSeller(html, productUrl);
-            row.ms = cartMs + probed.ms;
-
-            // Cart confirmed preferred lid; still try alt lids if this page lacks high-SC.
-            // Ignore Notify Me for the gate (cart already proved addable on preferred).
-            if (!signals.banner && hasBuyBoxPurchaseCta(html)) {
-              const alt = await probeAlternateListings({
-                productId: watch.productId,
-                seedHtml: html,
-                cookie,
-                startedMs: passStarted,
-                preferredListingId,
-              });
-              if (alt) {
-                html = alt.html;
-                probeSource = 'cart_page';
-                signals = alt.signals;
-                alertListingId = alt.listingId;
-                const altUrl = flipkartCanonicalProductUrl(watch.productId, alt.listingId);
-                row.productUrl = altUrl;
-                row.banner = signals.banner;
-                row.bannerText = signals.bannerText;
-                row.changeAddress = signals.changeAddress;
-                row.addressControl = signals.addressControl;
-                row.seller = await resolveSeller(html, altUrl);
-                row.ms = alt.ms;
-                console.log(JSON.stringify({
-                  event: 'availability_cart_alternate_lid_hit',
-                  pid: watch.productId,
-                  listingId: alt.listingId,
-                  seller: row.seller,
-                  banner: row.banner,
-                  preferred: preferredListingId === alt.listingId,
-                }));
-              }
-            }
-
-            // Alert / DB in_stock only with banner ∧ seller (TG needs seller).
-            row.availableSomewhere = Boolean(row.banner && row.seller);
-            if (row.banner && !row.seller) {
-              // Cart+banner live but seller parse failed — do NOT Notify-Me / flicker OOS.
-              row.notify = false;
-              skipOosSideEffects = true;
-              console.log(JSON.stringify({
-                event: 'availability_cart_banner_no_seller',
-                pid: watch.productId,
-                listingId: preferredListingId,
-              }));
-            } else if (!row.banner) {
-              // Cart IN but no high-SC → confident non-alert; clear cadence like OOS.
-              row.notify = true;
-            } else {
-              row.notify = false;
-            }
-            console.log(JSON.stringify({
-              event: 'availability_cart_page_banner',
-              pid: watch.productId,
-              listingId: preferredListingId,
-              banner: row.banner,
-              seller: row.seller,
-              hybridInStock: row.availableSomewhere,
-              cartMs,
-              pageMs: probed.ms,
-            }));
-          };
-
-          if (useCart && preferredListingId) {
-            usedHybridCart = true;
-            const cart = await probeCartStock({
+          // Seed already used DB lid when present. Full alt only when that buy-box is
+          // purchaseable but missing high-SC (other lids from seed HTML / DB; no /sellers).
+          const runFullAlt = shouldProbeAlternateListings(signals, html);
+          if (runFullAlt) {
+            const alt = await probeAlternateListings({
               productId: watch.productId,
-              listingId: preferredListingId,
+              seedHtml: html,
               cookie,
-              refererUrl: productUrl,
+              startedMs: passStarted,
+              preferredListingId,
             });
-
-            if (!cart.ok) {
+            if (alt) {
+              html = alt.html;
+              probeSource = alt.source;
+              signals = alt.signals;
+              alertListingId = alt.listingId;
+              row.productUrl = flipkartCanonicalProductUrl(watch.productId, alt.listingId);
+              row.banner = signals.banner;
+              row.bannerText = signals.bannerText;
+              row.notify = signals.notify;
+              row.changeAddress = signals.changeAddress;
+              row.addressControl = signals.addressControl;
+              row.availableSomewhere = isAvailableSomewhere(signals);
+              row.seller = readProductPageSeller(html) || watch.seller || null;
+              row.ms = alt.ms;
               console.log(JSON.stringify({
-                event: 'availability_cart_skip',
+                event: 'availability_alternate_lid_hit',
                 pid: watch.productId,
-                listingId: preferredListingId,
-                reason: cart.reason,
-                statusCode: cart.statusCode,
-                detail: cart.detail ?? null,
-                ms: cart.ms,
-                dc: cart.dc,
+                listingId: alt.listingId,
+                seller: row.seller,
+                banner: row.banner,
+                preferred: preferredListingId === alt.listingId,
               }));
-              if (cart.reason === 'rate_limited') {
-                // 429 is not cart OOS. Fall back to page/fetch for alerts/DB until
-                // cart quota recovers; never write OOS from the throttled cart call.
-                await sleepMs(200 + Math.floor(Math.random() * 300));
-                usedHybridCart = false;
-                console.log(JSON.stringify({
-                  event: 'availability_cart_429_page_fetch_fallback',
-                  pid: watch.productId,
-                  listingId: preferredListingId,
-                  ms: cart.ms,
-                }));
-                await runClassicPageProbe('cart_rate_limited');
-              } else {
-                // 5xx/auth/missing/fetch → skip this pass (no DB write). Next loop retries.
-                uncertainSkipPost = true;
-                row.ms = cart.ms;
-                row.error = null;
-              }
-            } else {
-              console.log(JSON.stringify({
-                event: 'availability_cart_stock',
-                pid: watch.productId,
-                listingId: preferredListingId,
-                inStock: cart.inStock,
-                errorCode: cart.errorCode,
-                errorMessage: cart.errorMessage,
-                ms: cart.ms,
-                dc: cart.dc,
-              }));
-
-              if (!cart.inStock) {
-                // 1) Cart OOS → skip page/fetch
-                cartOosFast = true;
-                probeSource = 'cart';
-                row.ms = cart.ms;
-                row.availableSomewhere = false;
-                row.notify = true;
-                row.banner = false;
-                row.bannerText = null;
-                row.changeAddress = false;
-                row.addressControl = null;
-                row.seller = watch.seller || 'cart';
-              } else {
-                // 2) Cart IN → page/fetch banner (+ alt lids). Retry once on page fail.
-                try {
-                  await applyCartInBannerPage(cart.ms);
-                } catch (pageError) {
-                  const pageMsg = pageError instanceof Error ? pageError.message : String(pageError);
-                  console.log(JSON.stringify({
-                    event: 'availability_cart_page_retry',
-                    pid: watch.productId,
-                    error: pageMsg.slice(0, 200),
-                  }));
-                  await sleepMs(400);
-                  try {
-                    await applyCartInBannerPage(cart.ms);
-                  } catch (pageError2) {
-                    const msg2 = pageError2 instanceof Error ? pageError2.message : String(pageError2);
-                    console.log(JSON.stringify({
-                      event: 'availability_cart_page_failed',
-                      pid: watch.productId,
-                      error: msg2.slice(0, 200),
-                    }));
-                    // Soft write: in_stock=false without flicker/cadence clear; leave cart.
-                    html = '';
-                    cartOosFast = true;
-                    skipOosSideEffects = true;
-                    probeSource = 'cart';
-                    row.ms = cart.ms;
-                    row.availableSomewhere = false;
-                    row.notify = false;
-                    row.banner = false;
-                    row.bannerText = null;
-                    row.changeAddress = false;
-                    row.addressControl = null;
-                    row.seller = watch.seller || 'cart';
-                    row.error = null;
-                  }
-                }
-              }
-            }
-          } else {
-            if (hotCartStock && !preferredListingId) {
-              await runClassicPageProbe('missing_listing_id');
-            } else {
-              await runClassicPageProbe(null);
             }
           }
         } catch (error) {
@@ -1391,36 +937,23 @@ async function main() {
         });
         const capturedHtml = html;
         const capturedAlertListingId = alertListingId;
-        const capturedCartOosFast = cartOosFast;
-        const capturedHybridCart = usedHybridCart;
-        const capturedSkipOosSideEffects = skipOosSideEffects;
-        const capturedUncertainSkipPost = uncertainSkipPost;
         // Acquire inside the post task (not on the fetch worker) so the next pass
         // can start fetching while DB/Telegram from this pass still drains.
         const runPost = async () => {
           await postSem.acquire();
           try {
-            if (
-              !row.error
-              && !capturedUncertainSkipPost
-              && (capturedHtml || capturedCartOosFast)
-            ) {
+            if (!row.error && capturedHtml) {
               try {
                 const notifyResult = await applyProbeStockAndMaybeNotify({
                   watch,
                   html: capturedHtml,
                   inStock: row.availableSomewhere,
-                  // Alert only with live high-SC banner + seller (cart OOS → banner false).
                   eligible: Boolean(row.banner && (row.seller || watch.seller)),
                   liveHighScBanner: row.banner,
                   notifyMe: row.notify,
                   telegramEnabled,
-                  alertListingId: capturedAlertListingId
-                    ?? (capturedCartOosFast ? preferredListingId : null),
-                  sellerOverride: capturedHybridCart
-                    ? (row.seller || watch.seller || (capturedCartOosFast ? 'cart' : null))
-                    : (row.seller || watch.seller || null),
-                  skipOosSideEffects: capturedSkipOosSideEffects,
+                  alertListingId: capturedAlertListingId,
+                  sellerOverride: row.seller || watch.seller || null,
                 });
                 if (
                   telegramEnabled
