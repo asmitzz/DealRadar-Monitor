@@ -44,6 +44,29 @@ export function availabilityProbeTelegramEnabled(env: NodeJS.ProcessEnv = proces
 }
 
 /**
+ * Hot shards (worker-1..15) only: hybrid cart + page/fetch.
+ * Default off — set AVAILABILITY_PROBE_HOT_CART_STOCK=on to enable. Rest workers always page/fetch.
+ * - Cart OOS → mark OOS, skip page/fetch
+ * - Cart IN → page/fetch for live high-SC banner (no Notify Me gate)
+ * - DB in_stock + alert only when cart stock + live high-SC banner (+ seller)
+ * - Cart 429/5xx/auth/missing → skip pass (no classic fallback); next loop retries
+ * - No DB lid → page/fetch only
+ */
+export function availabilityProbeHotCartStockEnabled(env: NodeJS.ProcessEnv = process.env) {
+  const raw = (env.AVAILABILITY_PROBE_HOT_CART_STOCK ?? 'off').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes';
+}
+
+/** Hot 1–15 (before rest split at worker-16). */
+export function isAvailabilityProbeHotWorker(
+  worker: AvailabilityProbeWorkerId | null,
+): boolean {
+  if (!worker) return false;
+  const n = Number(worker.slice('worker-'.length));
+  return Number.isFinite(n) && n >= 1 && n < AVAILABILITY_PROBE_REST_WORKER_START;
+}
+
+/**
  * Shard id for this process. Empty / unset = load all watches (legacy single probe).
  * pm2 probes should pass `--worker=worker-1|…|worker-19` (CLI); do not put this in shared `.env`.
  */
@@ -119,6 +142,14 @@ export type AvailabilityProbeRow = {
 
 export type AvailabilityProbeStatus = 'idle' | 'running' | 'done' | 'error' | 'stopped';
 
+/** Watch assigned to a probe shard (Hot UI: photo + product link). */
+export type AvailabilityProbeAssignedWatch = {
+  productId: string;
+  label: string;
+  productUrl: string;
+  imageUrl: string | null;
+};
+
 /** Per-shard progress for dual-worker UI. */
 export type AvailabilityProbeWorkerProgress = {
   worker: AvailabilityProbeWorkerId | 'legacy';
@@ -128,6 +159,8 @@ export type AvailabilityProbeWorkerProgress = {
   total: number;
   current: string | null;
   error: string | null;
+  /** Watches currently assigned to this shard (from live report rows). */
+  assigned: AvailabilityProbeAssignedWatch[];
 };
 
 export type AvailabilityProbeReport = {
@@ -167,6 +200,53 @@ export function emptyAvailabilityProbeReport(): AvailabilityProbeReport {
   };
 }
 
+export function assignedWatchesFromRows(
+  rows: AvailabilityProbeRow[] | undefined,
+): AvailabilityProbeAssignedWatch[] {
+  if (!rows?.length) return [];
+  const seen = new Set<string>();
+  const assigned: AvailabilityProbeAssignedWatch[] = [];
+  for (const row of rows) {
+    const productId = String(row.productId || '').trim().toUpperCase();
+    if (!productId || seen.has(productId)) continue;
+    seen.add(productId);
+    const label = String(row.title || row.label || productId).trim() || productId;
+    assigned.push({
+      productId,
+      label,
+      productUrl: String(row.productUrl || '').trim(),
+      imageUrl: row.imageUrl ?? null,
+    });
+  }
+  return assigned;
+}
+
+/** Fill assigned image/url from decorated catalogue rows (merge may lack images). */
+export function enrichAvailabilityProbeWorkerAssigned(
+  report: AvailabilityProbeReport,
+): AvailabilityProbeReport {
+  if (!report.workers?.length) return report;
+  const byId = new Map(
+    report.rows.map(row => [String(row.productId || '').trim().toUpperCase(), row]),
+  );
+  return {
+    ...report,
+    workers: report.workers.map(worker => ({
+      ...worker,
+      assigned: (worker.assigned ?? []).map(item => {
+        const meta = byId.get(item.productId);
+        if (!meta) return item;
+        return {
+          productId: item.productId,
+          label: String(meta.title || meta.label || item.label).trim() || item.label,
+          productUrl: String(meta.productUrl || item.productUrl || '').trim(),
+          imageUrl: meta.imageUrl ?? item.imageUrl ?? null,
+        };
+      }),
+    })),
+  };
+}
+
 function workerProgressFromReport(
   report: AvailabilityProbeReport,
   fallback: AvailabilityProbeWorkerId | 'legacy' = 'legacy',
@@ -182,6 +262,7 @@ function workerProgressFromReport(
     total: report.total || 0,
     current: report.current ?? null,
     error: report.error ?? null,
+    assigned: assignedWatchesFromRows(report.rows),
   };
 }
 
@@ -194,6 +275,7 @@ function emptyWorkerProgress(worker: AvailabilityProbeWorkerId): AvailabilityPro
     total: 0,
     current: null,
     error: null,
+    assigned: [],
   };
 }
 

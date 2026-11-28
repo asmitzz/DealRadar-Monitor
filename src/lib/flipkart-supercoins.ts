@@ -236,7 +236,10 @@ export function readProductPageSeller(html: string) {
     /Fulfilled by\s+([^<"\\]{2,80})/i,
     /"sellerName"\s*:\s*"([^"]+)"/i,
     /"sellerDisplayName"\s*:\s*"([^"]+)"/i,
+    /"sellerInfoValue"\s*:\s*"([^"]+)"/i,
+    /"seller"\s*:\s*"([^"]+)"/i,
     /Sold by\s+([^<"\\]{2,80})/i,
+    /"@type"\s*:\s*"Organization"[^\\]{0,240}?"name"\s*:\s*"([^"]+)"/i,
   ];
   for (const pattern of patterns) {
     const match = html.match(pattern);
