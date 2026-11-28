@@ -49,7 +49,8 @@ export function availabilityProbeTelegramEnabled(env: NodeJS.ProcessEnv = proces
  * - Cart OOS → mark OOS, skip page/fetch
  * - Cart IN → page/fetch for live high-SC banner (no Notify Me gate)
  * - DB in_stock + alert only when cart stock + live high-SC banner (+ seller)
- * - Cart 429/5xx/auth/missing → skip pass (no classic fallback); next loop retries
+ * - Cart 429 → page/fetch fallback for alerts (never treat 429 as cart OOS)
+ * - Cart 5xx/auth/missing → skip pass (no classic fallback); next loop retries
  * - No DB lid → page/fetch only
  */
 export function availabilityProbeHotCartStockEnabled(env: NodeJS.ProcessEnv = process.env) {

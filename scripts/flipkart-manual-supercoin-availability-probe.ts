@@ -173,7 +173,8 @@ type CartStockProbe = CartStockOk | CartStockErr;
  * Hot-path stock via Rome `/api/5/cart` for a known LST lid.
  * inStock = presentInCart without fatal OOS (ERR_CO_007). Soft codes (1000 / ERR_CO_008) still count as stocked.
  * While in stock the lid stays in cart (no per-pass remove). Best-effort CART_REMOVE only on OOS.
- * 429 / 5xx / missing entry → ok:false (caller falls back to page/fetch). Never REMOVE on those.
+ * 429 / 5xx / missing entry → ok:false. Caller: 429 → page/fetch alert fallback;
+ * other errors → skip pass. Never REMOVE on those.
  */
 async function probeCartStock(input: {
   productId: string;
@@ -1270,8 +1271,6 @@ async function main() {
             });
 
             if (!cart.ok) {
-              // 429/5xx/auth/missing → skip this pass (no page/fetch fallback, no DB write).
-              // Next loop retries cart; intermittent 429 bursts are expected.
               console.log(JSON.stringify({
                 event: 'availability_cart_skip',
                 pid: watch.productId,
@@ -1283,11 +1282,23 @@ async function main() {
                 dc: cart.dc,
               }));
               if (cart.reason === 'rate_limited') {
-                await sleepMs(400 + Math.floor(Math.random() * 400));
+                // 429 is not cart OOS. Fall back to page/fetch for alerts/DB until
+                // cart quota recovers; never write OOS from the throttled cart call.
+                await sleepMs(200 + Math.floor(Math.random() * 300));
+                usedHybridCart = false;
+                console.log(JSON.stringify({
+                  event: 'availability_cart_429_page_fetch_fallback',
+                  pid: watch.productId,
+                  listingId: preferredListingId,
+                  ms: cart.ms,
+                }));
+                await runClassicPageProbe('cart_rate_limited');
+              } else {
+                // 5xx/auth/missing/fetch → skip this pass (no DB write). Next loop retries.
+                uncertainSkipPost = true;
+                row.ms = cart.ms;
+                row.error = null;
               }
-              uncertainSkipPost = true;
-              row.ms = cart.ms;
-              row.error = null;
             } else {
               console.log(JSON.stringify({
                 event: 'availability_cart_stock',
