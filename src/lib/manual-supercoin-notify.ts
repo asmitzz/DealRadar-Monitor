@@ -471,13 +471,12 @@ export async function notifyManualSupercoinStockIfConfigured(input: {
   buyUrl: string;
   productId: string;
   imageUrl?: string | null;
-  /** Prior channel message to replace (reminder / re-post). Delete is best-effort. */
+  /** @deprecated Unused — stock alerts no longer delete the prior channel message. */
   previousMessageId?: number | null;
 }) {
   if (!getTelegramConfig()) {
     return { sent: false as const, reason: 'Telegram is not configured', messageId: null as number | null };
   }
-  await tryDeleteTelegramMessage({ messageId: input.previousMessageId });
   const keyboard = manualSupercoinStockInlineKeyboard(input.buyUrl, input.productId);
   if (input.imageUrl) {
     try {
