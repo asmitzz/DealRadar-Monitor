@@ -4,6 +4,77 @@
  */
 
 export const HOT_CART_WORKER_MAX = 15;
+export const HOT_CART_REPORT_FILE = '.dealradar/hot-cart-stock-workers.json';
+export const HOT_CART_PID_FILE = '.dealradar/hot-cart-stock-workers.pid';
+/** UI treats report older than this as stopped/stale. */
+export const HOT_CART_STALE_MS = 90_000;
+
+export type HotCartSkuReport = {
+  productId: string;
+  listingId: string;
+  title: string | null;
+  lastOutcome: 'in' | 'oos' | '429' | 'err' | 'unknown';
+  lastMs: number | null;
+  lastAt: string | null;
+  inCount: number;
+  oosCount: number;
+  r429Count: number;
+  errCount: number;
+  lastSkipReason: string | null;
+};
+
+export type HotCartShardReport = {
+  worker: string;
+  products: number;
+  concurrency: number;
+  skus: HotCartSkuReport[];
+};
+
+export type HotCartReport = {
+  status: 'running' | 'stopped' | 'idle';
+  updatedAt: string | null;
+  startedAt: string | null;
+  intervalMs: number;
+  guest: boolean;
+  dryRun: boolean;
+  workers: number;
+  pid: number | null;
+  stats: {
+    ok: number;
+    oos: number;
+    r429: number;
+    err: number;
+    tg: number;
+  };
+  shards: HotCartShardReport[];
+};
+
+export function emptyHotCartReport(): HotCartReport {
+  return {
+    status: 'idle',
+    updatedAt: null,
+    startedAt: null,
+    intervalMs: 2000,
+    guest: true,
+    dryRun: false,
+    workers: 0,
+    pid: null,
+    stats: { ok: 0, oos: 0, r429: 0, err: 0, tg: 0 },
+    shards: [],
+  };
+}
+
+export function resolveHotCartReportStatus(
+  report: HotCartReport,
+  nowMs = Date.now(),
+  staleMs = HOT_CART_STALE_MS,
+): HotCartReport['status'] {
+  if (report.status === 'stopped') return 'stopped';
+  if (!report.updatedAt) return report.status === 'running' ? 'running' : 'idle';
+  const age = nowMs - Date.parse(report.updatedAt);
+  if (!Number.isFinite(age) || age > staleMs) return 'stopped';
+  return report.status === 'running' ? 'running' : report.status;
+}
 
 export type HotCartOutcome = 'in' | 'oos' | 'http_429' | 'status_429' | 'http_other' | 'missing_entry' | 'parse_err';
 

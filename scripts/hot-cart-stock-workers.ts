@@ -26,9 +26,12 @@ import {
   classifyCartHttpResponse,
   clampHotWorkerCount,
   decideDbAlertGate,
+  HOT_CART_REPORT_FILE,
   HOT_CART_WORKER_MAX,
   isHotCartWorkerProcessCommand,
   shouldClearNotifyClaimOnTelegramFail,
+  type HotCartReport,
+  type HotCartSkuReport,
   workerIdsForCount,
 } from '../src/lib/hot-cart-stock';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
@@ -77,7 +80,83 @@ const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 const FKUA = `${UA} FKUA/website/42/website/Desktop`;
 const PID_FILE = path.join(process.cwd(), '.dealradar', 'hot-cart-stock-workers.pid');
+const REPORT_PATH = path.join(process.cwd(), HOT_CART_REPORT_FILE);
 const REPORT_DIR = path.join(process.cwd(), '.dealradar');
+const SKIP_LOG_COOLDOWN_MS = 60_000;
+
+type RuntimeStats = { ok: number; oos: number; r429: number; err: number; tg: number };
+
+type ReportState = {
+  startedAt: string;
+  intervalMs: number;
+  dryRun: boolean;
+  workers: number;
+  stats: RuntimeStats;
+  shards: Map<string, { products: number; concurrency: number; skus: Map<string, HotCartSkuReport> }>;
+  skipLogAt: Map<string, number>;
+};
+
+function ensureSku(
+  state: ReportState,
+  worker: string,
+  item: Pick<CartItem, 'productId' | 'listingId' | 'title'>,
+): HotCartSkuReport {
+  const shard = state.shards.get(worker);
+  if (!shard) {
+    throw new Error(`missing shard ${worker}`);
+  }
+  let sku = shard.skus.get(item.productId);
+  if (!sku) {
+    sku = {
+      productId: item.productId,
+      listingId: item.listingId,
+      title: item.title,
+      lastOutcome: 'unknown',
+      lastMs: null,
+      lastAt: null,
+      inCount: 0,
+      oosCount: 0,
+      r429Count: 0,
+      errCount: 0,
+      lastSkipReason: null,
+    };
+    shard.skus.set(item.productId, sku);
+  }
+  return sku;
+}
+
+function writeReport(state: ReportState, status: HotCartReport['status']): void {
+  const report: HotCartReport = {
+    status,
+    updatedAt: new Date().toISOString(),
+    startedAt: state.startedAt,
+    intervalMs: state.intervalMs,
+    guest: true,
+    dryRun: state.dryRun,
+    workers: state.workers,
+    pid: process.pid,
+    stats: { ...state.stats },
+    shards: [...state.shards.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([worker, shard]) => ({
+        worker,
+        products: shard.products,
+        concurrency: shard.concurrency,
+        skus: [...shard.skus.values()].sort((a, b) => a.productId.localeCompare(b.productId)),
+      })),
+  };
+  fs.mkdirSync(REPORT_DIR, { recursive: true });
+  fs.writeFileSync(REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`);
+}
+
+function shouldLogSkip(state: ReportState, productId: string, reason: string): boolean {
+  const key = `${productId}:${reason}`;
+  const now = Date.now();
+  const prev = state.skipLogAt.get(key) || 0;
+  if (now - prev < SKIP_LOG_COOLDOWN_MS) return false;
+  state.skipLogAt.set(key, now);
+  return true;
+}
 
 function argNum(name: string, fallback: number): number {
   const hit = process.argv.find(a => a.startsWith(`--${name}=`));
@@ -409,11 +488,17 @@ async function refreshBannerGate(productId: string): Promise<{
   };
 }
 
-async function maybeTelegramOnCartIn(item: CartItem, dryRun: boolean): Promise<void> {
+async function maybeTelegramOnCartIn(
+  item: CartItem,
+  dryRun: boolean,
+  state: ReportState,
+): Promise<{ notified: boolean; skipReason: string | null }> {
   const live = await refreshBannerGate(item.productId);
   if (!live) {
-    console.log(JSON.stringify({ event: 'hot_cart_skip', pid: item.productId, reason: 'missing_watch' }));
-    return;
+    if (shouldLogSkip(state, item.productId, 'missing_watch')) {
+      console.log(JSON.stringify({ event: 'hot_cart_skip', pid: item.productId, reason: 'missing_watch' }));
+    }
+    return { notified: false, skipReason: 'missing_watch' };
   }
   const seller = (live.seller || item.seller || '').trim();
   const gate = decideDbAlertGate({
@@ -422,19 +507,21 @@ async function maybeTelegramOnCartIn(item: CartItem, dryRun: boolean): Promise<v
     scanNotify: live.scanNotify && shouldSendManualScanTelegram({ scanNotify: live.scanNotify }),
     seller,
     isBrillare: isBrillareManualSupercoinWatch({
-      productId: item.productId,
       title: live.title,
       label: live.label,
     }),
   });
   if (!gate.ok) {
-    console.log(JSON.stringify({
-      event: gate.reason === 'no_banner' ? 'hot_cart_in_no_banner' : 'hot_cart_skip',
-      pid: item.productId,
-      worker: item.worker,
-      reason: gate.reason,
-    }));
-    return;
+    const event = gate.reason === 'no_banner' ? 'hot_cart_in_no_banner' : 'hot_cart_skip';
+    if (shouldLogSkip(state, item.productId, gate.reason)) {
+      console.log(JSON.stringify({
+        event,
+        pid: item.productId,
+        worker: item.worker,
+        reason: gate.reason,
+      }));
+    }
+    return { notified: false, skipReason: gate.reason };
   }
 
   const decision = decideManualSupercoinStockNotify({
@@ -446,11 +533,13 @@ async function maybeTelegramOnCartIn(item: CartItem, dryRun: boolean): Promise<v
     lastStockNotifiedAt: live.lastStockNotifiedAt,
   });
   if (!decision.shouldNotify || !decision.kind) {
-    console.log(JSON.stringify({
-      event: 'hot_cart_skip',
-      pid: item.productId,
-      reason: 'already_alerted',
-    }));
+    if (shouldLogSkip(state, item.productId, 'already_alerted')) {
+      console.log(JSON.stringify({
+        event: 'hot_cart_skip',
+        pid: item.productId,
+        reason: 'already_alerted',
+      }));
+    }
     // Still mark in_stock so UI catches up without spamming TG.
     await updateManualSupercoinStock({
       productId: item.productId,
@@ -460,7 +549,7 @@ async function maybeTelegramOnCartIn(item: CartItem, dryRun: boolean): Promise<v
       seller,
       previouslyInStock: true,
     }).catch(() => undefined);
-    return;
+    return { notified: false, skipReason: 'already_alerted' };
   }
 
   if (dryRun) {
@@ -471,7 +560,7 @@ async function maybeTelegramOnCartIn(item: CartItem, dryRun: boolean): Promise<v
       kind: decision.kind,
       seller,
     }));
-    return;
+    return { notified: false, skipReason: 'dry_run' };
   }
 
   const claimed = await claimManualSupercoinStockNotify({
@@ -480,8 +569,10 @@ async function maybeTelegramOnCartIn(item: CartItem, dryRun: boolean): Promise<v
     allowRestock: decision.shouldNotifyNewStock,
   });
   if (!claimed) {
-    console.log(JSON.stringify({ event: 'hot_cart_skip', pid: item.productId, reason: 'claim_lost' }));
-    return;
+    if (shouldLogSkip(state, item.productId, 'claim_lost')) {
+      console.log(JSON.stringify({ event: 'hot_cart_skip', pid: item.productId, reason: 'claim_lost' }));
+    }
+    return { notified: false, skipReason: 'claim_lost' };
   }
 
   let autoBuyPublished = false;
@@ -523,7 +614,7 @@ async function maybeTelegramOnCartIn(item: CartItem, dryRun: boolean): Promise<v
         pid: item.productId,
         reason: 'affiliate_not_ready',
       }));
-      return;
+      return { notified: false, skipReason: 'affiliate_not_ready' };
     }
 
     try {
@@ -544,7 +635,7 @@ async function maybeTelegramOnCartIn(item: CartItem, dryRun: boolean): Promise<v
     }
 
     const text = formatManualSupercoinStockTelegramMessage({
-      label: live.label,
+      label: live.label || live.title || item.productId,
       title: live.title,
       brand: live.brand,
       productId: item.productId,
@@ -567,12 +658,13 @@ async function maybeTelegramOnCartIn(item: CartItem, dryRun: boolean): Promise<v
     });
     if (!result.sent) {
       await maybeRollback();
+      const reason = 'reason' in result ? String(result.reason || 'telegram_skipped') : 'telegram_skipped';
       console.log(JSON.stringify({
         event: 'hot_cart_telegram_skipped',
         pid: item.productId,
-        reason: 'reason' in result ? result.reason : 'telegram_skipped',
+        reason,
       }));
-      return;
+      return { notified: false, skipReason: reason };
     }
 
     await markManualSupercoinStockNotified(item.productId).catch(() => undefined);
@@ -599,6 +691,7 @@ async function maybeTelegramOnCartIn(item: CartItem, dryRun: boolean): Promise<v
       buyUrl,
       messageId: result.messageId ?? undefined,
     }));
+    return { notified: true, skipReason: null };
   } catch (error) {
     await maybeRollback();
     console.log(JSON.stringify({
@@ -606,6 +699,7 @@ async function maybeTelegramOnCartIn(item: CartItem, dryRun: boolean): Promise<v
       pid: item.productId,
       error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
     }));
+    return { notified: false, skipReason: 'telegram_throw' };
   }
 }
 
@@ -614,9 +708,15 @@ async function runShard(
   intervalMs: number,
   dryRun: boolean,
   signal: AbortSignal,
-  stats: { ok: number; oos: number; r429: number; err: number; tg: number },
+  state: ReportState,
 ): Promise<void> {
   let items = await loadWorkerItems(worker);
+  state.shards.set(worker, {
+    products: items.length,
+    concurrency: items.length,
+    skus: new Map(),
+  });
+  for (const it of items) ensureSku(state, worker, it);
   console.log(JSON.stringify({
     event: 'hot_cart_shard_start',
     worker,
@@ -647,13 +747,24 @@ async function runShard(
           }
           item = next;
           items = fresh;
+          const shard = state.shards.get(worker);
+          if (shard) {
+            shard.products = fresh.length;
+            shard.concurrency = fresh.length;
+            for (const it of fresh) ensureSku(state, worker, it);
+          }
           reloadAt = Date.now() + 60_000;
         }
 
         try {
           const result = await cartCheck(item, signal);
+          const sku = ensureSku(state, worker, item);
+          sku.lastAt = new Date().toISOString();
+          sku.lastMs = result.ms;
           if (result.kind === 'in') {
-            stats.ok += 1;
+            state.stats.ok += 1;
+            sku.inCount += 1;
+            sku.lastOutcome = 'in';
             console.log(JSON.stringify({
               event: 'hot_cart_in',
               worker,
@@ -661,24 +772,37 @@ async function runShard(
               lid: item.listingId,
               ms: result.ms,
             }));
-            await maybeTelegramOnCartIn(item, dryRun);
-            stats.tg += 1;
+            const tg = await maybeTelegramOnCartIn(item, dryRun, state);
+            sku.lastSkipReason = tg.skipReason;
+            if (tg.notified) state.stats.tg += 1;
           } else if (result.kind === 'oos') {
-            stats.oos += 1;
+            state.stats.oos += 1;
+            sku.oosCount += 1;
+            sku.lastOutcome = 'oos';
+            sku.lastSkipReason = null;
           } else if (result.kind === '429') {
-            stats.r429 += 1;
-            console.log(JSON.stringify({
-              event: 'hot_cart_429',
-              worker,
-              pid: item.productId,
-              ms: result.ms,
-            }));
+            state.stats.r429 += 1;
+            sku.r429Count += 1;
+            sku.lastOutcome = '429';
+            if (shouldLogSkip(state, item.productId, '429')) {
+              console.log(JSON.stringify({
+                event: 'hot_cart_429',
+                worker,
+                pid: item.productId,
+                ms: result.ms,
+              }));
+            }
           } else {
-            stats.err += 1;
+            state.stats.err += 1;
+            sku.errCount += 1;
+            sku.lastOutcome = 'err';
           }
         } catch (e: any) {
           if (e?.name === 'AbortError') return;
-          stats.err += 1;
+          state.stats.err += 1;
+          const sku = ensureSku(state, worker, item);
+          sku.errCount += 1;
+          sku.lastOutcome = 'err';
         }
 
         const remain = intervalMs - (Date.now() - loopStarted);
@@ -723,15 +847,26 @@ async function main() {
   fs.mkdirSync(REPORT_DIR, { recursive: true });
   fs.writeFileSync(PID_FILE, `${process.pid}\n`);
 
+  const state: ReportState = {
+    startedAt: new Date().toISOString(),
+    intervalMs,
+    dryRun,
+    workers: n,
+    stats: { ok: 0, oos: 0, r429: 0, err: 0, tg: 0 },
+    shards: new Map(),
+    skipLogAt: new Map(),
+  };
+  writeReport(state, 'running');
+
   const ac = new AbortController();
   const shutdown = (sig: string) => {
     console.log(JSON.stringify({ event: 'hot_cart_workers_shutdown', signal: sig, pid: process.pid }));
+    writeReport(state, 'stopped');
     ac.abort();
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-  const stats = { ok: 0, oos: 0, r429: 0, err: 0, tg: 0 };
   console.log(JSON.stringify({
     event: 'hot_cart_workers_start',
     pid: process.pid,
@@ -742,19 +877,22 @@ async function main() {
     dryRun,
     rebalance,
     shards: loaded,
+    report: HOT_CART_REPORT_FILE,
     note: 'Ctrl+C or --stop ends all in-process shards; does not stop dealradar-probe-*',
   }));
 
   const heartbeat = setInterval(() => {
-    console.log(JSON.stringify({ event: 'hot_cart_workers_heartbeat', ...stats }));
-  }, 30_000);
+    writeReport(state, 'running');
+    console.log(JSON.stringify({ event: 'hot_cart_workers_heartbeat', ...state.stats }));
+  }, 5_000);
 
   try {
     await Promise.all(
-      ids.map(w => runShard(w, intervalMs, dryRun, ac.signal, stats)),
+      ids.map(w => runShard(w, intervalMs, dryRun, ac.signal, state)),
     );
   } finally {
     clearInterval(heartbeat);
+    writeReport(state, 'stopped');
     try {
       if (fs.existsSync(PID_FILE) && fs.readFileSync(PID_FILE, 'utf8').trim() === String(process.pid)) {
         fs.unlinkSync(PID_FILE);
@@ -762,7 +900,7 @@ async function main() {
     } catch {
       /* ignore */
     }
-    console.log(JSON.stringify({ event: 'hot_cart_workers_exit', ...stats }));
+    console.log(JSON.stringify({ event: 'hot_cart_workers_exit', ...state.stats }));
   }
 }
 

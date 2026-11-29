@@ -4,8 +4,10 @@ import {
   classifyCartHttpResponse,
   clampHotWorkerCount,
   decideDbAlertGate,
+  emptyHotCartReport,
   isCartSkipOutcome,
   isHotCartWorkerProcessCommand,
+  resolveHotCartReportStatus,
   shouldClearNotifyClaimOnTelegramFail,
   workerIdsForCount,
 } from '../src/lib/hot-cart-stock';
@@ -155,4 +157,20 @@ test('isCartSkipOutcome treats 429/errors as non-stock', () => {
   assert.equal(isCartSkipOutcome('parse_err'), true);
   assert.equal(isCartSkipOutcome('in'), false);
   assert.equal(isCartSkipOutcome('oos'), false);
+});
+
+test('resolveHotCartReportStatus marks stale running as stopped', () => {
+  const base = emptyHotCartReport();
+  const fresh = {
+    ...base,
+    status: 'running' as const,
+    updatedAt: new Date().toISOString(),
+  };
+  assert.equal(resolveHotCartReportStatus(fresh), 'running');
+  const stale = {
+    ...base,
+    status: 'running' as const,
+    updatedAt: new Date(Date.now() - 120_000).toISOString(),
+  };
+  assert.equal(resolveHotCartReportStatus(stale), 'stopped');
 });

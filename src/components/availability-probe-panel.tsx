@@ -2,21 +2,36 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, BellOff, CheckCircle2, Send, Timer, XCircle } from 'lucide-react';
+import { HotCartStockPanel } from '@/components/hot-cart-stock-panel';
 import type {
+  AvailabilityProbeAssignedWatch,
   AvailabilityProbeReport,
   AvailabilityProbeRow,
   AvailabilityProbeWorkerProgress,
 } from '@/lib/manual-supercoin-availability-probe';
 
-function workerLabel(worker: AvailabilityProbeWorkerProgress['worker']) {
+function workerLabel(worker: AvailabilityProbeWorkerProgress['worker'] | string) {
   const match = /^worker-(\d+)$/i.exec(String(worker || ''));
   if (match) {
     const n = Number(match[1]);
-    if (n >= 1 && n <= 15) return `Hot ${n}`;
+    if (n >= 1 && n <= 5) return `Hot ${n}`;
     if (n >= 16 && n <= 19) return `Rest ${n - 15}`;
     return `Worker ${n}`;
   }
   return 'Probe';
+}
+
+function incompleteShardsCopy(warning: string) {
+  const raw = warning.startsWith('incomplete_shards:')
+    ? warning.slice('incomplete_shards:'.length)
+    : warning;
+  const labels = raw
+    .split(',')
+    .map(part => part.trim())
+    .filter(Boolean)
+    .map(id => workerLabel(id));
+  if (!labels.length) return null;
+  return `Down right now: ${labels.join(', ')}. Those shards look stopped/stale — SKUs on them may lag until the probe is back.`;
 }
 
 function progressStatusLabel(
@@ -28,6 +43,19 @@ function progressStatusLabel(
   if (status === 'error') return 'Error';
   if (status === 'done') return 'Done';
   return 'Waiting';
+}
+
+function shortenAssigned(name: string, max = 28) {
+  const trimmed = name.trim();
+  if (trimmed.length <= max) return trimmed;
+  return `${trimmed.slice(0, max - 1)}…`;
+}
+
+function productHref(item: AvailabilityProbeAssignedWatch) {
+  const url = item.productUrl?.trim();
+  if (url) return url;
+  if (item.productId) return `https://www.flipkart.com/x/p/x?pid=${encodeURIComponent(item.productId)}`;
+  return null;
 }
 
 function ProgressBlock({
@@ -53,6 +81,57 @@ function ProgressBlock({
     </div>
     <div className="avail-bar"><i style={{ width: `${percent}%` }}/></div>
     <small>{progressStatusLabel(status, pass)}{current ? ` · ${current}` : ''}</small>
+  </div>;
+}
+
+/** Hot tile: product photo/name first; Hot # + pass as quiet meta. */
+function HotWorkerCard({
+  worker,
+}: {
+  worker: AvailabilityProbeWorkerProgress;
+}) {
+  const label = workerLabel(worker.worker);
+  const assigned = worker.assigned ?? [];
+  const percent = worker.total > 0
+    ? Math.min(100, Math.round((worker.done / worker.total) * 100))
+    : 0;
+  return <div className="avail-hot-card">
+    <div className="avail-hot-card-top">
+      <span>{label}</span>
+      <b>{progressStatusLabel(worker.status, worker.pass)}</b>
+    </div>
+    {assigned.length > 0 ? (
+      <div className="avail-hot-products">
+        {assigned.map(item => {
+          const href = productHref(item);
+          const inner = <>
+            {item.imageUrl
+              ? <img src={item.imageUrl} alt="" />
+              : <span className="avail-assigned-ph" aria-hidden />}
+            <span className="avail-hot-name">{shortenAssigned(item.label, 36)}</span>
+          </>;
+          return href ? (
+            <a
+              key={item.productId}
+              className="avail-hot-product"
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+              title={item.label}
+            >
+              {inner}
+            </a>
+          ) : (
+            <span key={item.productId} className="avail-hot-product" title={item.label}>
+              {inner}
+            </span>
+          );
+        })}
+      </div>
+    ) : (
+      <p className="avail-hot-empty">No watch assigned</p>
+    )}
+    <div className="avail-bar"><i style={{ width: `${percent}%` }}/></div>
   </div>;
 }
 
@@ -259,8 +338,14 @@ export default function AvailabilityProbePanel({
   const shardProgress = report?.workers && report.workers.length > 1
     ? report.workers.filter(worker => (worker.total || 0) > 0 || worker.status === 'running')
     : null;
+  const hotWorkers = shardProgress?.filter(worker => (
+    /^worker-[1-5]$/i.test(String(worker.worker || ''))
+  )) ?? [];
+  const restWorkers = shardProgress?.filter(worker => (
+    !/^worker-[1-5]$/i.test(String(worker.worker || ''))
+  )) ?? [];
   const shardWarning = report?.warning?.startsWith('incomplete_shards:')
-    ? `Incomplete shards: ${report.warning.slice('incomplete_shards:'.length)} (catalogue may be partial or stale).`
+    ? incompleteShardsCopy(report.warning)
     : report?.warning || null;
 
   return <section className={`avail-probe avail-probe-${host.toLowerCase()}`}>
@@ -270,18 +355,35 @@ export default function AvailabilityProbePanel({
         <p>{blurb}</p>
       </div>
       {shardProgress ? (
-        <div className={`avail-progress-stack${shardProgress.length > 4 ? ' avail-progress-grid' : ''}`}>
-          {shardProgress.map(worker => (
-            <ProgressBlock
-              key={worker.worker}
-              label={workerLabel(worker.worker)}
-              status={worker.status}
-              pass={worker.pass}
-              done={worker.done}
-              total={worker.total}
-              current={worker.current}
-            />
-          ))}
+        <div className="avail-shard-sections">
+          {hotWorkers.length > 0 && (
+            <div className="avail-shard-section">
+              <div className="avail-shard-heading">Hot · {hotWorkers.length}</div>
+              <div className="avail-hot-grid">
+                {hotWorkers.map(worker => (
+                  <HotWorkerCard key={worker.worker} worker={worker} />
+                ))}
+              </div>
+            </div>
+          )}
+          {restWorkers.length > 0 && (
+            <div className="avail-shard-section">
+              <div className="avail-shard-heading">Rest · {restWorkers.length}</div>
+              <div className="avail-progress-stack avail-progress-grid">
+                {restWorkers.map(worker => (
+                  <ProgressBlock
+                    key={worker.worker}
+                    label={workerLabel(worker.worker)}
+                    status={worker.status}
+                    pass={worker.pass}
+                    done={worker.done}
+                    total={worker.total}
+                    current={worker.current}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="avail-progress-stack">
@@ -413,11 +515,21 @@ export default function AvailabilityProbePanel({
 
 export function AvailabilityProbePage() {
   return <div className="avail-probe-stack">
+    <HotCartStockPanel
+      host="VM"
+      endpoint="/api/hot-cart-stock/vm"
+      pollMs={3000}
+    />
     <AvailabilityProbePanel
       host="VM"
       endpoint="/api/flipkart-availability-probe/vm"
       pollMs={3000}
       blurb="Live loop on the Oracle VM (pm2 dealradar-probe). In stock when SuperCoins cashback is over 50% and Notify Me is not showing. Telegram sends from this host."
+    />
+    <HotCartStockPanel
+      host="Mac"
+      endpoint="/api/hot-cart-stock"
+      pollMs={2000}
     />
     <AvailabilityProbePanel
       host="Mac"
