@@ -199,14 +199,25 @@ export function cleanManualSupercoinTitle(title: string | null | undefined, fall
   return cleaned || decodedFallback || fallback;
 }
 
-function formatMoney(value: number) {
-  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
+/** node-pg returns `numeric` as string — never call `.toFixed` on raw DB values. */
+function asFiniteNumber(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
 }
 
-function formatPercent(value: number) {
-  return Number.isInteger(value)
-    ? String(value)
-    : value.toFixed(2).replace(/\.?0+$/, '');
+function formatMoney(value: number | string) {
+  const n = asFiniteNumber(value);
+  if (n == null) return String(value);
+  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(n);
+}
+
+function formatPercent(value: number | string) {
+  const n = asFiniteNumber(value);
+  if (n == null) return String(value);
+  return Number.isInteger(n)
+    ? String(n)
+    : n.toFixed(2).replace(/\.?0+$/, '');
 }
 
 export type ManualSupercoinPriceChange = 'increased' | 'decreased';

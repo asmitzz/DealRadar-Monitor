@@ -209,6 +209,26 @@ test('formats Brillare digest without reminder footer or images', () => {
   assert.doesNotMatch(text, /View locations/);
 });
 
+test('formats stock Telegram when pg numeric fields arrive as strings', () => {
+  const text = formatManualSupercoinStockTelegramMessage({
+    label: 'INVICTA',
+    title: 'INVICTA Celestial Quartz Black Dial',
+    brand: 'INVICTA',
+    productId: 'WATHK63V8PRA98QV',
+    // node-pg `numeric` → string (this threw value.toFixed is not a function)
+    price: '3599' as unknown as number,
+    coinAmount: 3564,
+    supercoinPercentage: '99.03' as unknown as number,
+    seller: 'RetailNet',
+    locationCount: 0,
+    buyUrl: 'https://fkrt.co/bvX8Gr',
+    isRestock: true,
+  });
+  assert.match(text, /<b>Back in stock<\/b>/);
+  assert.match(text, /Price: ₹3,599/);
+  assert.match(text, /SuperCoins back: ₹3,564 \(99\.03%\)/);
+});
+
 test('formats price-change Telegram headers in English', () => {
   const increased = formatManualSupercoinStockTelegramMessage({
     label: 'EXTRI',

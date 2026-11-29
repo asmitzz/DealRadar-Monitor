@@ -46,18 +46,29 @@ export function formatFlickerLiveDuration(ageMs: number) {
   return parts.join(' ');
 }
 
-function formatFlickerPriceInr(value: number) {
+/** node-pg returns `numeric` as string — never call `.toFixed` on raw DB values. */
+function asFiniteNumber(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function formatFlickerPriceInr(value: number | string) {
+  const n = asFiniteNumber(value);
+  if (n == null) return String(value);
   return new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency: 'INR',
     maximumFractionDigits: 0,
-  }).format(value);
+  }).format(n);
 }
 
-function formatFlickerPercent(value: number) {
-  return Number.isInteger(value)
-    ? String(value)
-    : value.toFixed(2).replace(/\.?0+$/, '');
+function formatFlickerPercent(value: number | string) {
+  const n = asFiniteNumber(value);
+  if (n == null) return String(value);
+  return Number.isInteger(n)
+    ? String(n)
+    : n.toFixed(2).replace(/\.?0+$/, '');
 }
 
 /** @deprecated prefer {@link formatFlickerLiveDuration}. */

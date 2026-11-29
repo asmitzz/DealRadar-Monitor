@@ -470,6 +470,11 @@ async function refreshBannerGate(productId: string): Promise<{
   );
   const r = rows[0];
   if (!r) return null;
+  const num = (v: unknown): number | null => {
+    if (v == null || v === '') return null;
+    const n = typeof v === 'number' ? v : Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
   return {
     hasBanner: r.has_banner,
     eligible: r.eligible,
@@ -477,9 +482,9 @@ async function refreshBannerGate(productId: string): Promise<{
     previouslyInStock: r.previously_in_stock,
     lastStockNotifiedAt: r.last_stock_notified_at,
     lastTelegramMessageId: r.last_telegram_message_id,
-    price: r.price,
-    coinAmount: r.coin_amount,
-    supercoinPercentage: r.supercoin_percentage,
+    price: num(r.price),
+    coinAmount: num(r.coin_amount),
+    supercoinPercentage: num(r.supercoin_percentage),
     title: r.title,
     label: r.label,
     brand: r.brand,
