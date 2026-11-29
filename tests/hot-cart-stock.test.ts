@@ -9,12 +9,34 @@ import {
   hotCartWorkerLabel,
   isCartSkipOutcome,
   isHotCartWorkerProcessCommand,
+  isLikelyValidFlipkartCookie,
   resolveHotCartReportStatus,
   shouldAttemptHotCartOosEdit,
+  shouldCartRemoveOnOos,
   shouldClearNotifyClaimOnTelegramFail,
+  workerCookieEnvKey,
   workerIdsForCount,
   type HotCartReport,
 } from '../src/lib/hot-cart-stock';
+import { resolveWorkerCartCookie } from '../src/lib/hot-cart-stock-cookie';
+
+test('worker cookie env keys map worker-N → WORKER_COOKIE_N', () => {
+  assert.equal(workerCookieEnvKey('worker-1'), 'WORKER_COOKIE_1');
+  assert.equal(workerCookieEnvKey('worker-5'), 'WORKER_COOKIE_5');
+  assert.equal(workerCookieEnvKey('other'), null);
+  assert.equal(isLikelyValidFlipkartCookie('T=only'), false);
+  assert.equal(isLikelyValidFlipkartCookie(`${'a'.repeat(40)};${'b'.repeat(40)}`), true);
+  const okCookie = `${'x'.repeat(50)};SN=${'y'.repeat(40)}`;
+  assert.equal(resolveWorkerCartCookie('worker-2', {
+    WORKER_COOKIE_2: okCookie,
+  } as NodeJS.ProcessEnv, '/tmp'), okCookie);
+  // cwd without .env so truncated env cannot fall back to repo cookies
+  assert.equal(resolveWorkerCartCookie('worker-2', {
+    WORKER_COOKIE_2: 'T=truncated',
+  } as NodeJS.ProcessEnv, '/tmp'), null);
+  assert.equal(shouldCartRemoveOnOos(true), true);
+  assert.equal(shouldCartRemoveOnOos(false), false);
+});
 
 test('shouldAttemptHotCartOosEdit needs live message + notify stamp', () => {
   assert.equal(shouldAttemptHotCartOosEdit({
