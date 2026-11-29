@@ -370,6 +370,8 @@ async function applyProbeStockAndMaybeNotify(input: {
    * that seller URL. buyUrl still prefers Earnly/ExtraPe shorts when ready.
    */
   alertListingId?: string | null;
+  /** From app_settings `manual_supercoin_affiliate_provider` (pass-scoped). */
+  preferredAffiliate: 'earnly' | 'extrape';
   /** Override seller when page HTML is absent (cart OOS fast-path). */
   sellerOverride?: string | null;
   /**
@@ -416,7 +418,7 @@ async function applyProbeStockAndMaybeNotify(input: {
       productId: watch.productId,
       inStock,
       label: watch.title || watch.label,
-      buyUrl: readyAffiliateBuyUrlForManualSupercoinWatch(watch),
+      buyUrl: readyAffiliateBuyUrlForManualSupercoinWatch(watch, input.preferredAffiliate),
       price: nextPrice,
       coinAmount: offer.coinAmount ?? watch.coinAmount,
       supercoinPercentage: watch.supercoinPercentage,
@@ -564,7 +566,7 @@ async function applyProbeStockAndMaybeNotify(input: {
           affiliateSource,
           { convertEarnly: true },
         );
-        const preferred = await getManualSupercoinAffiliateProvider();
+        const preferred = input.preferredAffiliate;
         buyUrl = readyAffiliateBuyUrlForManualSupercoinWatch(withAffiliate ?? watch, preferred);
         if (!buyUrl) {
           await rollbackNotified();
@@ -824,8 +826,11 @@ async function main() {
     report.current = null;
     report.status = 'running';
     await save(report);
+    const preferredAffiliate = telegramEnabled
+      ? await getManualSupercoinAffiliateProvider()
+      : 'extrape';
     console.log(
-      `pass ${passNo} probing ${watches.length} worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'} concurrency=${CONCURRENCY}`,
+      `pass ${passNo} probing ${watches.length} worker=${PROBE_WORKER ?? 'all'} telegram=${telegramEnabled ? 'on' : 'off'} affiliate=${preferredAffiliate} concurrency=${CONCURRENCY}`,
     );
     const passWallStarted = Date.now();
 
@@ -954,6 +959,7 @@ async function main() {
                   telegramEnabled,
                   alertListingId: capturedAlertListingId,
                   sellerOverride: row.seller || watch.seller || null,
+                  preferredAffiliate,
                 });
                 if (
                   telegramEnabled

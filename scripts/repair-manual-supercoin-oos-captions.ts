@@ -10,11 +10,15 @@ import {
   editManualSupercoinFlickerGoneMessage,
   formatFlickerLiveDuration,
 } from '../src/lib/manual-supercoin-flicker-confirm';
-import { readyAffiliateBuyUrlForManualSupercoinWatch } from '../src/lib/manual-supercoin-watches';
+import {
+  getManualSupercoinAffiliateProvider,
+  readyAffiliateBuyUrlForManualSupercoinWatch,
+} from '../src/lib/manual-supercoin-watches';
 
 const dryRun = process.argv.includes('--dry-run');
 
 async function main() {
+  const preferred = await getManualSupercoinAffiliateProvider();
   const { rows } = await query<{
     productId: string;
     label: string | null;
@@ -60,7 +64,7 @@ async function main() {
       earnlyAffiliateStatus: (row.earnlyAffiliateStatus as 'ready' | 'pending' | 'failed' | 'skipped' | null) ?? null,
       affiliateUrl: row.affiliateUrl,
       affiliateStatus: (row.affiliateStatus as 'ready' | 'pending' | 'failed' | 'skipped' | null) ?? null,
-    });
+    }, preferred);
     // Prefer real live→OOS span. Never invent 8s — that was the bug on prior repair.
     const liveAt = row.lastStockNotifiedAt
       ? Date.parse(row.lastStockNotifiedAt)

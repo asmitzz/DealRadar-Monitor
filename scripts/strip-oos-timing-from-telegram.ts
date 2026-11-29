@@ -6,11 +6,15 @@
  */
 import { query } from '../src/lib/db';
 import { editManualSupercoinFlickerGoneMessage } from '../src/lib/manual-supercoin-flicker-confirm';
-import { readyAffiliateBuyUrlForManualSupercoinWatch } from '../src/lib/manual-supercoin-watches';
+import {
+  getManualSupercoinAffiliateProvider,
+  readyAffiliateBuyUrlForManualSupercoinWatch,
+} from '../src/lib/manual-supercoin-watches';
 
 const dryRun = process.argv.includes('--dry-run');
 
 async function main() {
+  const preferred = await getManualSupercoinAffiliateProvider();
   const { rows } = await query<{
     productId: string;
     label: string | null;
@@ -55,7 +59,7 @@ async function main() {
       earnlyAffiliateStatus: (row.earnlyAffiliateStatus as 'ready' | 'pending' | 'failed' | 'skipped' | null) ?? null,
       affiliateUrl: row.affiliateUrl,
       affiliateStatus: (row.affiliateStatus as 'ready' | 'pending' | 'failed' | 'skipped' | null) ?? null,
-    });
+    }, preferred);
     if (dryRun) {
       console.log(JSON.stringify({
         event: 'strip_oos_timing_dry',

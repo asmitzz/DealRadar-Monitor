@@ -579,6 +579,48 @@ export async function getManualSupercoinWatch(productId: string) {
   return result.rows[0] ?? null;
 }
 
+/** Ready short link for extension click-hop: prefer app_settings provider, else other. */
+export async function getManualSupercoinReadyAffiliateHop(productId: string): Promise<{
+  url: string;
+  provider: 'extrape' | 'earnly';
+} | null> {
+  const pid = productId.trim().toUpperCase();
+  if (!/^[A-Z0-9]{16}$/.test(pid)) return null;
+  const [preferred, result] = await Promise.all([
+    getManualSupercoinAffiliateProvider(),
+    db.query<{
+      affiliateUrl: string | null;
+      affiliateStatus: string | null;
+      earnlyAffiliateUrl: string | null;
+      earnlyAffiliateStatus: string | null;
+    }>(
+      `SELECT affiliate_url AS "affiliateUrl",
+              affiliate_status AS "affiliateStatus",
+              earnly_affiliate_url AS "earnlyAffiliateUrl",
+              earnly_affiliate_status AS "earnlyAffiliateStatus"
+       FROM flipkart_manual_supercoin_watches
+       WHERE product_id = $1
+         AND active = true
+       LIMIT 1`,
+      [pid],
+    ),
+  ]);
+  const row = result.rows[0];
+  if (!row) return null;
+  const extrape = String(row.affiliateUrl || '').trim();
+  const earnly = String(row.earnlyAffiliateUrl || '').trim();
+  const extrapeReady =
+    row.affiliateStatus === 'ready' && /^https?:\/\//i.test(extrape)
+      ? ({ url: extrape, provider: 'extrape' } as const)
+      : null;
+  const earnlyReady =
+    row.earnlyAffiliateStatus === 'ready' && /^https?:\/\//i.test(earnly)
+      ? ({ url: earnly, provider: 'earnly' } as const)
+      : null;
+  if (preferred === 'earnly') return earnlyReady ?? extrapeReady;
+  return extrapeReady ?? earnlyReady;
+}
+
 export type ManualSupercoinAffiliateProvider = 'earnly' | 'extrape';
 
 export async function updateManualSupercoinAffiliate(input: {
@@ -731,7 +773,8 @@ export function manualSupercoinWatchPageUrl(
   });
 }
 
-/** Earnly/ExtraPe short only — never Flipkart. Null when neither affiliate is ready. */
+/** Earnly/ExtraPe short only — never Flipkart. Null when neither affiliate is ready.
+ *  `preferred` is required — do not default to Earnly (channel links follow app_settings). */
 export function readyAffiliateBuyUrlForManualSupercoinWatch(
   watch: Pick<
     ManualSupercoinWatch,
@@ -740,7 +783,7 @@ export function readyAffiliateBuyUrlForManualSupercoinWatch(
     | 'earnlyAffiliateUrl'
     | 'earnlyAffiliateStatus'
   >,
-  preferred: ManualSupercoinAffiliateProvider = 'earnly',
+  preferred: ManualSupercoinAffiliateProvider,
 ): string | null {
   const earnlyReady = watch.earnlyAffiliateStatus === 'ready' && Boolean(watch.earnlyAffiliateUrl);
   const extrapeReady = watch.affiliateStatus === 'ready' && Boolean(watch.affiliateUrl);
@@ -764,7 +807,7 @@ export function buyUrlForManualSupercoinWatch(
     | 'productUrl'
     | 'sourceShortUrl'
   > & Partial<Pick<ManualSupercoinWatch, 'listingId' | 'productId'>>,
-  preferred: ManualSupercoinAffiliateProvider = 'earnly',
+  preferred: ManualSupercoinAffiliateProvider,
 ) {
   return readyAffiliateBuyUrlForManualSupercoinWatch(watch, preferred)
     || manualSupercoinWatchPageUrl(watch)
