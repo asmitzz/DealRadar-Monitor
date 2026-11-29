@@ -7,11 +7,14 @@
  * Usage:
  *   npx tsx --env-file=.env scripts/hot-cart-stock-workers.ts --workers=5
  *   npx tsx --env-file=.env scripts/hot-cart-stock-workers.ts --workers=10 --rebalance
- *   npx tsx --env-file=.env scripts/hot-cart-stock-workers.ts --workers=5 --interval-ms=2000
+ *   npx tsx --env-file=.env scripts/hot-cart-stock-workers.ts --workers=6 --interval-ms=0
  *   npx tsx --env-file=.env scripts/hot-cart-stock-workers.ts --stop
  *
  * Ctrl+C / --stop → aborts every in-process worker loop (does NOT touch
  * dealradar-probe-* pm2 page_fetch processes).
+ *
+ * Per worker: sequential SKU pass (concurrency=1), no inter-SKU delay.
+ * `--interval-ms` = pause after a full round only (default 0).
  *
  * Guest only (no Flipkart login cookie). Cart add on IN is fine — ephemeral guest cart.
  * Cart IN → re-read DB has_banner (+ eligible) → claim + Telegram (+ auto-buy event).
@@ -88,13 +91,12 @@ const PID_FILE = path.join(process.cwd(), '.dealradar', 'hot-cart-stock-workers.
 const REPORT_PATH = path.join(process.cwd(), HOT_CART_REPORT_FILE);
 const REPORT_DIR = path.join(process.cwd(), '.dealradar');
 const SKIP_LOG_COOLDOWN_MS = 60_000;
-const HOT_CART_JITTER_MAX_MS = Math.max(0, Number(process.env.HOT_CART_JITTER_MAX_MS ?? 600) || 0);
-const HOT_CART_429_COOLOFF_MS = Math.max(0, Number(process.env.HOT_CART_429_COOLOFF_MS ?? 2_000) || 0);
 
 type RuntimeStats = { ok: number; oos: number; r429: number; err: number; tg: number };
 
 type ReportState = {
   startedAt: string;
+  /** Pause after each full sequential round (0 = immediate next round). */
   intervalMs: number;
   dryRun: boolean;
   workers: number;
@@ -102,11 +104,6 @@ type ReportState = {
   shards: Map<string, { products: number; concurrency: number; skus: Map<string, HotCartSkuReport> }>;
   skipLogAt: Map<string, number>;
 };
-
-function randomJitterMs(maxMs: number) {
-  if (maxMs <= 0) return 0;
-  return Math.floor(Math.random() * (maxMs + 1));
-}
 
 function ensureSku(
   state: ReportState,
@@ -874,10 +871,9 @@ async function runShard(
   state: ReportState,
 ): Promise<void> {
   let items = await loadWorkerItems(worker);
-  const cooloffUntilByProduct = new Map<string, number>();
   state.shards.set(worker, {
     products: items.length,
-    concurrency: items.length,
+    concurrency: 1,
     skus: new Map(),
   });
   for (const it of items) ensureSku(state, worker, it);
@@ -886,138 +882,123 @@ async function runShard(
     event: 'hot_cart_shard_start',
     worker,
     products: items.length,
-    concurrency: items.length,
-    intervalMs,
+    concurrency: 1,
+    mode: 'sequential',
+    roundPauseMs: intervalMs,
   }));
   if (!items.length) return;
 
   let reloadAt = Date.now() + 60_000;
 
-  await Promise.all(
-    items.map(async (seed) => {
-      let item = seed;
-      // Stagger SKU loops so one shard does not burst all requests at the same instant.
-      const initialJitter = randomJitterMs(HOT_CART_JITTER_MAX_MS);
-      if (initialJitter > 0) {
-        try {
-          await sleep(initialJitter, signal);
-        } catch {
-          return;
+  while (!signal.aborted) {
+    if (Date.now() >= reloadAt) {
+      const fresh = await loadWorkerItems(worker);
+      const prevIds = new Set(items.map(it => it.productId));
+      for (const pid of prevIds) {
+        if (!fresh.some(it => it.productId === pid)) {
+          console.log(JSON.stringify({
+            event: 'hot_cart_sku_removed',
+            worker,
+            pid,
+          }));
         }
       }
-      while (!signal.aborted) {
-        const cooloffUntil = cooloffUntilByProduct.get(item.productId) ?? 0;
-        const cooloffRemain = cooloffUntil - Date.now();
-        if (cooloffRemain > 0) {
-          try {
-            await sleep(cooloffRemain, signal);
-          } catch {
-            return;
-          }
-        }
-        const loopStarted = Date.now();
-        if (Date.now() >= reloadAt) {
-          const fresh = await loadWorkerItems(worker);
-          const map = new Map(fresh.map(f => [f.productId, f]));
-          const next = map.get(item.productId);
-          if (!next) {
-            console.log(JSON.stringify({
-              event: 'hot_cart_sku_removed',
-              worker,
-              pid: item.productId,
-            }));
-            return;
-          }
-          item = next;
-          items = fresh;
-          const shard = state.shards.get(worker);
-          if (shard) {
-            shard.products = fresh.length;
-            shard.concurrency = fresh.length;
-            for (const it of fresh) ensureSku(state, worker, it);
-          }
-          reloadAt = Date.now() + 60_000;
-        }
+      items = fresh;
+      const shard = state.shards.get(worker);
+      if (shard) {
+        shard.products = fresh.length;
+        shard.concurrency = 1;
+        for (const it of fresh) ensureSku(state, worker, it);
+      }
+      reloadAt = Date.now() + 60_000;
+      if (!items.length) return;
+    }
 
-        try {
-          const result = await cartCheck(item, signal);
-          const sku = ensureSku(state, worker, item);
-          sku.lastAt = new Date().toISOString();
-          sku.lastMs = result.ms;
-          if (result.kind === 'in') {
-            state.stats.ok += 1;
-            sku.inCount += 1;
-            sku.lastOutcome = 'in';
-            console.log(JSON.stringify({
-              event: 'hot_cart_in',
-              worker,
-              pid: item.productId,
-              lid: item.listingId,
-              ms: result.ms,
-            }));
-            const tg = await maybeTelegramOnCartIn(item, dryRun, state);
-            sku.lastSkipReason = tg.skipReason;
-            if (tg.notified) {
-              state.stats.tg += 1;
-              item.lastStockNotifiedAt = new Date().toISOString();
-              item.previouslyInStock = true;
-              if (tg.messageId != null) item.lastTelegramMessageId = tg.messageId;
-            }
-          } else if (result.kind === 'oos') {
-            state.stats.oos += 1;
-            sku.oosCount += 1;
-            sku.lastOutcome = 'oos';
-            sku.lastSkipReason = null;
-            try {
-              await maybeOosEditOnCartOut(item, dryRun, state);
-            } catch (error) {
+    for (const item of items) {
+      if (signal.aborted) return;
+      try {
+        const result = await cartCheck(item, signal);
+        const sku = ensureSku(state, worker, item);
+        sku.lastAt = new Date().toISOString();
+        sku.lastMs = result.ms;
+        if (result.kind === 'in') {
+          state.stats.ok += 1;
+          sku.inCount += 1;
+          sku.lastOutcome = 'in';
+          console.log(JSON.stringify({
+            event: 'hot_cart_in',
+            worker,
+            pid: item.productId,
+            lid: item.listingId,
+            ms: result.ms,
+          }));
+          // Fire-and-forget so sequential cart polling is not blocked by TG/affiliate latency.
+          void maybeTelegramOnCartIn(item, dryRun, state)
+            .then((tg) => {
+              sku.lastSkipReason = tg.skipReason;
+              if (tg.notified) {
+                state.stats.tg += 1;
+                item.lastStockNotifiedAt = new Date().toISOString();
+                item.previouslyInStock = true;
+                if (tg.messageId != null) item.lastTelegramMessageId = tg.messageId;
+              }
+            })
+            .catch((error) => {
               console.log(JSON.stringify({
-                event: 'hot_cart_oos_edit_throw',
+                event: 'hot_cart_telegram_throw',
                 pid: item.productId,
                 worker: item.worker,
                 error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
               }));
-            }
-          } else if (result.kind === '429') {
-            state.stats.r429 += 1;
-            sku.r429Count += 1;
-            sku.lastOutcome = '429';
-            // Back off this SKU only; keeps other SKUs at normal pace.
-            cooloffUntilByProduct.set(item.productId, Date.now() + HOT_CART_429_COOLOFF_MS);
-            if (shouldLogSkip(state, item.productId, '429')) {
-              console.log(JSON.stringify({
-                event: 'hot_cart_429',
-                worker,
-                pid: item.productId,
-                ms: result.ms,
-              }));
-            }
-          } else {
-            state.stats.err += 1;
-            sku.errCount += 1;
-            sku.lastOutcome = 'err';
+            });
+        } else if (result.kind === 'oos') {
+          state.stats.oos += 1;
+          sku.oosCount += 1;
+          sku.lastOutcome = 'oos';
+          sku.lastSkipReason = null;
+          // Fire-and-forget so OOS caption edit does not stall the next SKU checks.
+          void maybeOosEditOnCartOut(item, dryRun, state).catch((error) => {
+            console.log(JSON.stringify({
+              event: 'hot_cart_oos_edit_throw',
+              pid: item.productId,
+              worker: item.worker,
+              error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+            }));
+          });
+        } else if (result.kind === '429') {
+          state.stats.r429 += 1;
+          sku.r429Count += 1;
+          sku.lastOutcome = '429';
+          if (shouldLogSkip(state, item.productId, '429')) {
+            console.log(JSON.stringify({
+              event: 'hot_cart_429',
+              worker,
+              pid: item.productId,
+              ms: result.ms,
+            }));
           }
-        } catch (e: any) {
-          if (e?.name === 'AbortError') return;
+        } else {
           state.stats.err += 1;
-          const sku = ensureSku(state, worker, item);
           sku.errCount += 1;
           sku.lastOutcome = 'err';
         }
-
-        const jitterMs = randomJitterMs(HOT_CART_JITTER_MAX_MS);
-        const targetLoopMs = intervalMs + jitterMs;
-        const remain = targetLoopMs - (Date.now() - loopStarted);
-        if (remain > 0 && !signal.aborted) {
-          try {
-            await sleep(remain, signal);
-          } catch {
-            return;
-          }
-        }
+      } catch (e: any) {
+        if (e?.name === 'AbortError') return;
+        state.stats.err += 1;
+        const sku = ensureSku(state, worker, item);
+        sku.errCount += 1;
+        sku.lastOutcome = 'err';
       }
-    }),
-  );
+    }
+
+    if (intervalMs > 0 && !signal.aborted) {
+      try {
+        await sleep(intervalMs, signal);
+      } catch {
+        return;
+      }
+    }
+  }
 }
 
 async function main() {
@@ -1027,7 +1008,8 @@ async function main() {
   }
 
   const n = clampHotWorkerCount(argNum('workers', 5), HOT_CART_WORKER_MAX);
-  const intervalMs = Math.max(200, Math.trunc(argNum('interval-ms', 2000)));
+  // Round pause only (sequential within worker; default 0 = no delay between rounds).
+  const intervalMs = Math.max(0, Math.trunc(argNum('interval-ms', 0)));
   const rebalance = process.argv.includes('--rebalance');
   const dryRun = process.argv.includes('--dry-run');
 
@@ -1074,7 +1056,9 @@ async function main() {
     pid: process.pid,
     workers: n,
     workerIds: ids,
-    intervalMs,
+    mode: 'sequential',
+    concurrencyPerWorker: 1,
+    roundPauseMs: intervalMs,
     guest: true,
     dryRun,
     rebalance,
