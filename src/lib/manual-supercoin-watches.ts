@@ -69,6 +69,13 @@ export type ManualSupercoinWatch = {
   lastStockNotifiedAt: string | null;
   /** Last stock-alert Telegram message_id in the channel (for delete-before-repost). */
   lastTelegramMessageId: number | null;
+  /** Bot-specific cached sendPhoto file_id; avoids Telegram re-fetching image_url. */
+  telegramPhotoFileId: string | null;
+  /** Stable Telegram-side id for debugging/dedupe only; not sendable. */
+  telegramPhotoFileUniqueId: string | null;
+  /** image_url normalized to https: when the file_id cache was stored. */
+  telegramPhotoSourceUrl: string | null;
+  telegramPhotoCachedAt: string | null;
   affiliateUrl: string | null;
   affiliateProvider: string | null;
   affiliateStatus: 'pending' | 'ready' | 'failed';
@@ -141,6 +148,10 @@ const columns = `product_id AS "productId",
   previously_in_stock AS "previouslyInStock",
   last_stock_notified_at AS "lastStockNotifiedAt",
   last_telegram_message_id AS "lastTelegramMessageId",
+  telegram_photo_file_id AS "telegramPhotoFileId",
+  telegram_photo_file_unique_id AS "telegramPhotoFileUniqueId",
+  telegram_photo_source_url AS "telegramPhotoSourceUrl",
+  telegram_photo_cached_at AS "telegramPhotoCachedAt",
   affiliate_url AS "affiliateUrl",
   affiliate_provider AS "affiliateProvider",
   affiliate_status AS "affiliateStatus",

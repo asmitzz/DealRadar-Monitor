@@ -59,11 +59,13 @@ export async function sendTelegramMessage(input: {
 }
 
 export async function sendTelegramPhoto(input: {
+  /** HTTP URL or bot-specific file_id (Bot API recommended reuse path). */
   photoUrl: string;
   caption: string;
   chatId?: string | number;
   parseMode?: 'HTML' | 'Markdown' | 'MarkdownV2';
   inlineKeyboard?: TelegramInlineKeyboardButton[][];
+  disableNotification?: boolean;
   config?: TelegramConfig | null;
 }) {
   const config = input.config ?? getTelegramConfig();
@@ -76,6 +78,7 @@ export async function sendTelegramPhoto(input: {
     photo: input.photoUrl,
     caption: input.caption.slice(0, 1024),
     parse_mode: input.parseMode ?? 'HTML',
+    disable_notification: Boolean(input.disableNotification),
     ...(input.inlineKeyboard?.length
       ? { reply_markup: { inline_keyboard: input.inlineKeyboard } }
       : {}),
@@ -141,6 +144,35 @@ export async function editTelegramMessageCaption(input: {
 export function telegramResultMessageId(body: TelegramApiResult | null | undefined): number | null {
   const result = body?.result as { message_id?: unknown } | undefined;
   return typeof result?.message_id === 'number' ? result.message_id : null;
+}
+
+export type TelegramPhotoFileIds = {
+  fileId: string;
+  fileUniqueId: string | null;
+};
+
+/** Largest PhotoSize from a sendPhoto Message result (Bot API recommended reuse path). */
+export function telegramResultPhotoFileIds(
+  body: TelegramApiResult | null | undefined,
+): TelegramPhotoFileIds | null {
+  const result = body?.result as {
+    photo?: Array<{ file_id?: unknown; file_unique_id?: unknown; file_size?: unknown }>;
+  } | undefined;
+  const photos = Array.isArray(result?.photo) ? result.photo : [];
+  if (!photos.length) return null;
+  let best = photos[0]!;
+  let bestSize = typeof best.file_size === 'number' ? best.file_size : -1;
+  for (const p of photos) {
+    const size = typeof p.file_size === 'number' ? p.file_size : -1;
+    if (size >= bestSize) {
+      best = p;
+      bestSize = size;
+    }
+  }
+  const fileId = typeof best.file_id === 'string' ? best.file_id.trim() : '';
+  if (!fileId) return null;
+  const fileUniqueId = typeof best.file_unique_id === 'string' ? best.file_unique_id : null;
+  return { fileId, fileUniqueId };
 }
 
 export async function deleteTelegramMessage(input: {

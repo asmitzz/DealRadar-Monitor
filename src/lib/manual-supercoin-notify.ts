@@ -4,6 +4,7 @@ import {
   sendTelegramMessage,
   sendTelegramPhoto,
   telegramResultMessageId,
+  telegramResultPhotoFileIds,
   tryDeleteTelegramMessage,
   type TelegramInlineKeyboardButton,
 } from './telegram';
@@ -466,11 +467,35 @@ export function manualSupercoinStockInlineKeyboard(_buyUrl: string, productId: s
   ];
 }
 
+function normalizeTelegramPhotoSource(raw: string | null | undefined) {
+  const value = String(raw || '').trim();
+  if (!value) return null;
+  return value.startsWith('//') ? `https:${value}` : value;
+}
+
+/** Prefer cached file_id when it was captured from the current image URL. */
+export function resolveTelegramPhotoRef(input: {
+  imageUrl?: string | null;
+  telegramPhotoFileId?: string | null;
+  telegramPhotoSourceUrl?: string | null;
+}) {
+  const imageUrl = normalizeTelegramPhotoSource(input.imageUrl);
+  const fileId = String(input.telegramPhotoFileId || '').trim();
+  const sourceUrl = normalizeTelegramPhotoSource(input.telegramPhotoSourceUrl);
+  if (!imageUrl) return null;
+  if (fileId && (!sourceUrl || sourceUrl === imageUrl)) {
+    return { ref: fileId, kind: 'file_id' as const };
+  }
+  return { ref: imageUrl, kind: 'url' as const };
+}
+
 export async function notifyManualSupercoinStockIfConfigured(input: {
   text: string;
   buyUrl: string;
   productId: string;
   imageUrl?: string | null;
+  telegramPhotoFileId?: string | null;
+  telegramPhotoSourceUrl?: string | null;
   /** @deprecated Unused — stock alerts no longer delete the prior channel message. */
   previousMessageId?: number | null;
 }) {
@@ -478,15 +503,26 @@ export async function notifyManualSupercoinStockIfConfigured(input: {
     return { sent: false as const, reason: 'Telegram is not configured', messageId: null as number | null };
   }
   const keyboard = manualSupercoinStockInlineKeyboard(input.buyUrl, input.productId);
-  if (input.imageUrl) {
+  const photo = resolveTelegramPhotoRef({
+    imageUrl: input.imageUrl,
+    telegramPhotoFileId: input.telegramPhotoFileId,
+    telegramPhotoSourceUrl: input.telegramPhotoSourceUrl,
+  });
+  if (photo) {
     try {
-      const photo = await sendTelegramPhoto({
-        photoUrl: input.imageUrl.startsWith('//') ? `https:${input.imageUrl}` : input.imageUrl,
+      const sent = await sendTelegramPhoto({
+        photoUrl: photo.ref,
         caption: input.text,
         parseMode: 'HTML',
         inlineKeyboard: keyboard,
       });
-      return { sent: true as const, messageId: telegramResultMessageId(photo) };
+      const ids = telegramResultPhotoFileIds(sent);
+      return {
+        sent: true as const,
+        messageId: telegramResultMessageId(sent),
+        telegramPhotoFileId: ids?.fileId ?? null,
+        telegramPhotoFileUniqueId: ids?.fileUniqueId ?? null,
+      };
     } catch {
       // Fall back to text-only if Telegram cannot fetch the image URL.
     }
@@ -497,7 +533,12 @@ export async function notifyManualSupercoinStockIfConfigured(input: {
     disableWebPagePreview: true,
     inlineKeyboard: keyboard,
   });
-  return { sent: true as const, messageId: telegramResultMessageId(message) };
+  return {
+    sent: true as const,
+    messageId: telegramResultMessageId(message),
+    telegramPhotoFileId: null,
+    telegramPhotoFileUniqueId: null,
+  };
 }
 
 /** Brillare digest group — matched on title/label (brand field is often a color hex). */

@@ -120,6 +120,8 @@ export async function postManualSupercoinTelegramAlert(
       buyUrl,
       productId,
       imageUrl: watch.imageUrl,
+      telegramPhotoFileId: watch.telegramPhotoFileId,
+      telegramPhotoSourceUrl: watch.telegramPhotoSourceUrl,
       previousMessageId: watch.lastTelegramMessageId,
     });
     if (!result.sent) {
@@ -211,6 +213,8 @@ export async function postAvailabilityProbeTelegram(
       buyUrl,
       productId,
       imageUrl: current.imageUrl,
+      telegramPhotoFileId: current.telegramPhotoFileId,
+      telegramPhotoSourceUrl: current.telegramPhotoSourceUrl,
       previousMessageId: current.lastTelegramMessageId,
     });
     if (!result.sent) {

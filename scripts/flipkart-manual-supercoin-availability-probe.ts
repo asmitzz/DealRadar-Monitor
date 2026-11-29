@@ -617,6 +617,8 @@ async function applyProbeStockAndMaybeNotify(input: {
           buyUrl,
           productId: watch.productId,
           imageUrl: offer.imageUrl ?? watch.imageUrl,
+          telegramPhotoFileId: watch.telegramPhotoFileId,
+          telegramPhotoSourceUrl: watch.telegramPhotoSourceUrl,
           previousMessageId: watch.lastTelegramMessageId,
         });
         if (result.sent) {

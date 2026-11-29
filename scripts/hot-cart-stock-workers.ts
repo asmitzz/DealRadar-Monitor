@@ -68,6 +68,8 @@ type CartItem = {
   coinAmount: number | null;
   supercoinPercentage: number | null;
   imageUrl: string | null;
+  telegramPhotoFileId: string | null;
+  telegramPhotoSourceUrl: string | null;
   productUrl: string | null;
   sourceShortUrl: string | null;
   hasBanner: boolean;
@@ -303,6 +305,8 @@ async function loadWorkerItems(worker: string): Promise<CartItem[]> {
     coin_amount: number | null;
     supercoin_percentage: number | null;
     image_url: string | null;
+    telegram_photo_file_id: string | null;
+    telegram_photo_source_url: string | null;
     product_url: string | null;
     source_short_url: string | null;
     has_banner: boolean;
@@ -314,6 +318,7 @@ async function loadWorkerItems(worker: string): Promise<CartItem[]> {
   }>(
     `SELECT product_id, listing_id, title, label, brand, seller, price, coin_amount,
             supercoin_percentage, image_url, product_url, source_short_url,
+            telegram_photo_file_id, telegram_photo_source_url,
             COALESCE(has_banner, false) AS has_banner,
             COALESCE(eligible, false) AS eligible,
             COALESCE(previously_in_stock, false) AS previously_in_stock,
@@ -340,6 +345,8 @@ async function loadWorkerItems(worker: string): Promise<CartItem[]> {
     coinAmount: r.coin_amount,
     supercoinPercentage: r.supercoin_percentage,
     imageUrl: r.image_url,
+    telegramPhotoFileId: r.telegram_photo_file_id,
+    telegramPhotoSourceUrl: r.telegram_photo_source_url,
     productUrl: r.product_url,
     sourceShortUrl: r.source_short_url,
     hasBanner: r.has_banner,
@@ -436,6 +443,8 @@ async function refreshBannerGate(productId: string): Promise<{
   label: string | null;
   brand: string | null;
   imageUrl: string | null;
+  telegramPhotoFileId: string | null;
+  telegramPhotoSourceUrl: string | null;
   productUrl: string | null;
   sourceShortUrl: string | null;
   listingId: string | null;
@@ -455,6 +464,8 @@ async function refreshBannerGate(productId: string): Promise<{
     label: string | null;
     brand: string | null;
     image_url: string | null;
+    telegram_photo_file_id: string | null;
+    telegram_photo_source_url: string | null;
     product_url: string | null;
     source_short_url: string | null;
     listing_id: string | null;
@@ -465,7 +476,8 @@ async function refreshBannerGate(productId: string): Promise<{
             seller, COALESCE(previously_in_stock, false) AS previously_in_stock,
             last_stock_notified_at, last_telegram_message_id,
             price, coin_amount, supercoin_percentage, title, label, brand,
-            image_url, product_url, source_short_url, listing_id,
+            image_url, telegram_photo_file_id, telegram_photo_source_url,
+            product_url, source_short_url, listing_id,
             COALESCE(scan_notify, true) AS scan_notify
      FROM flipkart_manual_supercoin_watches
      WHERE product_id = $1`,
@@ -492,6 +504,8 @@ async function refreshBannerGate(productId: string): Promise<{
     label: r.label,
     brand: r.brand,
     imageUrl: r.image_url,
+    telegramPhotoFileId: r.telegram_photo_file_id,
+    telegramPhotoSourceUrl: r.telegram_photo_source_url,
     productUrl: r.product_url,
     sourceShortUrl: r.source_short_url,
     listingId: r.listing_id,
@@ -794,6 +808,8 @@ async function maybeTelegramOnCartIn(
       buyUrl,
       productId: item.productId,
       imageUrl: live.imageUrl,
+      telegramPhotoFileId: live.telegramPhotoFileId,
+      telegramPhotoSourceUrl: live.telegramPhotoSourceUrl,
       previousMessageId: live.lastTelegramMessageId ?? claimed.lastTelegramMessageId,
     });
     if (!result.sent) {

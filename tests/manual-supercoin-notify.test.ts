@@ -11,10 +11,30 @@ import {
   decideManualSupercoinViewPins,
   preferSellerName,
   previouslyInStockAfterProbe,
+  resolveTelegramPhotoRef,
   resolveManualSupercoinSeller,
   shouldRemindManualSupercoinStock,
   shouldRunManualSupercoinProductScan,
 } from '../src/lib/manual-supercoin-notify';
+
+test('resolveTelegramPhotoRef prefers cached file_id for matching source URL', () => {
+  assert.deepEqual(resolveTelegramPhotoRef({
+    imageUrl: '//rukminim2.flixcart.com/image.jpg',
+    telegramPhotoFileId: 'AgACAgQAAxkBAAIB',
+    telegramPhotoSourceUrl: 'https://rukminim2.flixcart.com/image.jpg',
+  }), {
+    ref: 'AgACAgQAAxkBAAIB',
+    kind: 'file_id',
+  });
+  assert.deepEqual(resolveTelegramPhotoRef({
+    imageUrl: 'https://rukminim2.flixcart.com/image.jpg',
+    telegramPhotoFileId: 'AgACAgQAAxkBAAIB',
+    telegramPhotoSourceUrl: 'https://other/image.jpg',
+  }), {
+    ref: 'https://rukminim2.flixcart.com/image.jpg',
+    kind: 'url',
+  });
+});
 
 test('detects price increased and decreased', () => {
   assert.equal(detectManualSupercoinPriceChange(7999, 8299), 'increased');
