@@ -579,10 +579,17 @@ export async function getManualSupercoinWatch(productId: string) {
   return result.rows[0] ?? null;
 }
 
+/** Generic ExtraPe/Earnly short links when PID is missing from catalogue (or no ready hop). */
+export const MANUAL_SUPERCOIN_AFFILIATE_FALLBACK = {
+  extrape: 'https://fkrt.co/ZjEnSN',
+  earnly: 'https://fkrtt.in/en/fLI2Fj',
+} as const;
+
 /** Ready short link for extension click-hop: prefer app_settings provider, else other. */
 export async function getManualSupercoinReadyAffiliateHop(productId: string): Promise<{
   url: string;
   provider: 'extrape' | 'earnly';
+  fallback?: boolean;
 } | null> {
   const pid = productId.trim().toUpperCase();
   if (!/^[A-Z0-9]{16}$/.test(pid)) return null;
@@ -606,19 +613,26 @@ export async function getManualSupercoinReadyAffiliateHop(productId: string): Pr
     ),
   ]);
   const row = result.rows[0];
-  if (!row) return null;
-  const extrape = String(row.affiliateUrl || '').trim();
-  const earnly = String(row.earnlyAffiliateUrl || '').trim();
-  const extrapeReady =
-    row.affiliateStatus === 'ready' && /^https?:\/\//i.test(extrape)
-      ? ({ url: extrape, provider: 'extrape' } as const)
-      : null;
-  const earnlyReady =
-    row.earnlyAffiliateStatus === 'ready' && /^https?:\/\//i.test(earnly)
-      ? ({ url: earnly, provider: 'earnly' } as const)
-      : null;
-  if (preferred === 'earnly') return earnlyReady ?? extrapeReady;
-  return extrapeReady ?? earnlyReady;
+  if (row) {
+    const extrape = String(row.affiliateUrl || '').trim();
+    const earnly = String(row.earnlyAffiliateUrl || '').trim();
+    const extrapeReady =
+      row.affiliateStatus === 'ready' && /^https?:\/\//i.test(extrape)
+        ? ({ url: extrape, provider: 'extrape' } as const)
+        : null;
+    const earnlyReady =
+      row.earnlyAffiliateStatus === 'ready' && /^https?:\/\//i.test(earnly)
+        ? ({ url: earnly, provider: 'earnly' } as const)
+        : null;
+    const hop = preferred === 'earnly' ? earnlyReady ?? extrapeReady : extrapeReady ?? earnlyReady;
+    if (hop) return hop;
+  }
+  // Not in catalogue (or no ready product-specific hop) → generic publisher short link.
+  return {
+    url: MANUAL_SUPERCOIN_AFFILIATE_FALLBACK[preferred],
+    provider: preferred,
+    fallback: true,
+  };
 }
 
 export type ManualSupercoinAffiliateProvider = 'earnly' | 'extrape';

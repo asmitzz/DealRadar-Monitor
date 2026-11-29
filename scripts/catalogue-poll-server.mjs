@@ -819,7 +819,77 @@ const server = http.createServer(async (request, response) => {
     }
     return;
   }
-  // Legacy poll — keep for older extension builds.
+  // Extension affiliate hop — catalogue PID first; else generic ExtraPe/Earnly short link.
+  if (
+    request.method === 'GET'
+    && (url.pathname === '/affiliate-link' || url.pathname === '/api/extension/affiliate-link')
+  ) {
+    if (!allowed(request)) {
+      send(response, 401, { error: 'Unauthorized' });
+      return;
+    }
+    const productId = String(url.searchParams.get('productId') || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{16}$/.test(productId)) {
+      send(response, 400, { error: 'productId must be a 16-character Flipkart PID.' });
+      return;
+    }
+    const FALLBACK = {
+      extrape: 'https://fkrt.co/ZjEnSN',
+      earnly: 'https://fkrtt.in/en/fLI2Fj',
+    };
+    try {
+      const [result, setting] = await Promise.all([
+        pool.query(
+          `SELECT affiliate_url AS "affiliateUrl",
+                  affiliate_status AS "affiliateStatus",
+                  earnly_affiliate_url AS "earnlyAffiliateUrl",
+                  earnly_affiliate_status AS "earnlyAffiliateStatus"
+           FROM flipkart_manual_supercoin_watches
+           WHERE product_id = $1
+             AND active = true
+           LIMIT 1`,
+          [productId],
+        ),
+        pool.query(
+          `SELECT value
+           FROM app_settings
+           WHERE key = 'manual_supercoin_affiliate_provider'
+           LIMIT 1`,
+        ),
+      ]);
+      const preferred = setting.rows[0]?.value === 'extrape' ? 'extrape' : 'earnly';
+      const row = result.rows[0];
+      let hopUrl = null;
+      let provider = null;
+      let fallback = false;
+      if (row) {
+        const link = buyUrl(row, preferred);
+        if (link.affiliateProvider && /^https?:\/\//i.test(String(link.buyUrl || ''))) {
+          hopUrl = link.buyUrl;
+          provider = link.affiliateProvider;
+        }
+      }
+      if (!hopUrl) {
+        hopUrl = FALLBACK[preferred];
+        provider = preferred;
+        fallback = true;
+      }
+      send(response, 200, {
+        productId,
+        url: hopUrl,
+        provider,
+        preferred,
+        ready: Boolean(hopUrl),
+        fallback,
+      });
+    } catch (error) {
+      send(response, 500, {
+        error: error instanceof Error ? error.message : 'affiliate_link_failed',
+      });
+    }
+    return;
+  }
+
   if (request.method === 'GET' && url.pathname === '/auto-buy') {
     if (!allowed(request)) {
       send(response, 401, { error: 'Unauthorized' });
