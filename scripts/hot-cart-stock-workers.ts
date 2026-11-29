@@ -88,6 +88,8 @@ const PID_FILE = path.join(process.cwd(), '.dealradar', 'hot-cart-stock-workers.
 const REPORT_PATH = path.join(process.cwd(), HOT_CART_REPORT_FILE);
 const REPORT_DIR = path.join(process.cwd(), '.dealradar');
 const SKIP_LOG_COOLDOWN_MS = 60_000;
+const HOT_CART_JITTER_MAX_MS = Math.max(0, Number(process.env.HOT_CART_JITTER_MAX_MS ?? 600) || 0);
+const HOT_CART_429_COOLOFF_MS = Math.max(0, Number(process.env.HOT_CART_429_COOLOFF_MS ?? 2_000) || 0);
 
 type RuntimeStats = { ok: number; oos: number; r429: number; err: number; tg: number };
 
@@ -100,6 +102,11 @@ type ReportState = {
   shards: Map<string, { products: number; concurrency: number; skus: Map<string, HotCartSkuReport> }>;
   skipLogAt: Map<string, number>;
 };
+
+function randomJitterMs(maxMs: number) {
+  if (maxMs <= 0) return 0;
+  return Math.floor(Math.random() * (maxMs + 1));
+}
 
 function ensureSku(
   state: ReportState,
@@ -867,6 +874,7 @@ async function runShard(
   state: ReportState,
 ): Promise<void> {
   let items = await loadWorkerItems(worker);
+  const cooloffUntilByProduct = new Map<string, number>();
   state.shards.set(worker, {
     products: items.length,
     concurrency: items.length,
@@ -888,7 +896,25 @@ async function runShard(
   await Promise.all(
     items.map(async (seed) => {
       let item = seed;
+      // Stagger SKU loops so one shard does not burst all requests at the same instant.
+      const initialJitter = randomJitterMs(HOT_CART_JITTER_MAX_MS);
+      if (initialJitter > 0) {
+        try {
+          await sleep(initialJitter, signal);
+        } catch {
+          return;
+        }
+      }
       while (!signal.aborted) {
+        const cooloffUntil = cooloffUntilByProduct.get(item.productId) ?? 0;
+        const cooloffRemain = cooloffUntil - Date.now();
+        if (cooloffRemain > 0) {
+          try {
+            await sleep(cooloffRemain, signal);
+          } catch {
+            return;
+          }
+        }
         const loopStarted = Date.now();
         if (Date.now() >= reloadAt) {
           const fresh = await loadWorkerItems(worker);
@@ -956,6 +982,8 @@ async function runShard(
             state.stats.r429 += 1;
             sku.r429Count += 1;
             sku.lastOutcome = '429';
+            // Back off this SKU only; keeps other SKUs at normal pace.
+            cooloffUntilByProduct.set(item.productId, Date.now() + HOT_CART_429_COOLOFF_MS);
             if (shouldLogSkip(state, item.productId, '429')) {
               console.log(JSON.stringify({
                 event: 'hot_cart_429',
@@ -977,7 +1005,9 @@ async function runShard(
           sku.lastOutcome = 'err';
         }
 
-        const remain = intervalMs - (Date.now() - loopStarted);
+        const jitterMs = randomJitterMs(HOT_CART_JITTER_MAX_MS);
+        const targetLoopMs = intervalMs + jitterMs;
+        const remain = targetLoopMs - (Date.now() - loopStarted);
         if (remain > 0 && !signal.aborted) {
           try {
             await sleep(remain, signal);
