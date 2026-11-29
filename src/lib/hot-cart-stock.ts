@@ -1,7 +1,6 @@
 /**
  * Pure helpers for Hot guest-cart stock workers (unit-tested).
  * Script: scripts/hot-cart-stock-workers.ts
- * Cookie `.env` fallback lives in `hot-cart-stock-cookie.ts` (server/script only).
  */
 
 export const HOT_CART_WORKER_MAX = 15;
@@ -212,23 +211,4 @@ export function isCartSkipOutcome(outcome: HotCartOutcome): boolean {
     || outcome === 'http_other'
     || outcome === 'missing_entry'
     || outcome === 'parse_err';
-}
-
-/** `worker-3` → env `WORKER_COOKIE_3`. */
-export function workerCookieEnvKey(worker: string): string | null {
-  const match = /^worker-(\d+)$/i.exec(String(worker || '').trim());
-  if (!match) return null;
-  return `WORKER_COOKIE_${match[1]}`;
-}
-
-/** Truncated `T=…` shells are not usable Flipkart sessions. */
-export function isLikelyValidFlipkartCookie(cookie: string | null | undefined): boolean {
-  const value = String(cookie || '').trim();
-  if (value.length < 80) return false;
-  return value.includes(';');
-}
-
-/** CART_REMOVE only when this OOS check itself used a logged-in cookie (not after guest fallback). */
-export function shouldCartRemoveOnOos(usedCookieForThisCheck: boolean): boolean {
-  return usedCookieForThisCheck;
 }

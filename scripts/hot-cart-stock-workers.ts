@@ -1,5 +1,5 @@
 /**
- * Dynamic Hot cart stock workers (`/api/5/cart`).
+ * Dynamic Hot cart stock workers (guest `/api/5/cart`).
  *
  * Uses the same DB `probe_worker` shards (worker-1..N) so products stay
  * shiftable via rebalance / manual UPDATE.
@@ -7,7 +7,7 @@
  * Usage:
  *   npx tsx --env-file=.env scripts/hot-cart-stock-workers.ts --workers=5
  *   npx tsx --env-file=.env scripts/hot-cart-stock-workers.ts --workers=10 --rebalance
- *   npx tsx --env-file=.env scripts/hot-cart-stock-workers.ts --workers=6 --interval-ms=1000
+ *   npx tsx --env-file=.env scripts/hot-cart-stock-workers.ts --workers=6 --interval-ms=0
  *   npx tsx --env-file=.env scripts/hot-cart-stock-workers.ts --stop
  *
  * Ctrl+C / --stop → aborts every in-process worker loop (does NOT touch
@@ -16,10 +16,10 @@
  * Per worker: sequential SKU pass (concurrency=1), no inter-SKU delay.
  * `--interval-ms` = pause after a full round only (default 0).
  *
- * Optional per-worker cookies: `WORKER_COOKIE_1`..`WORKER_COOKIE_N`.
- * Auth/invalid cookie → guest fallback for that worker. Logged-in OOS → best-effort CART_REMOVE.
+ * Guest only (no Flipkart login cookie). Cart add on IN is fine — ephemeral guest cart.
  * Cart IN → re-read DB has_banner (+ eligible) → claim + Telegram (+ auto-buy event).
  * Cart OOS → edit live TG caption (probe flicker path) + auto-buy cancel; 429/err → skip.
+ * No CART_REMOVE (guest leftover irrelevant).
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -34,13 +34,11 @@ import {
   HOT_CART_WORKER_MAX,
   isHotCartWorkerProcessCommand,
   shouldAttemptHotCartOosEdit,
-  shouldCartRemoveOnOos,
   shouldClearNotifyClaimOnTelegramFail,
   type HotCartReport,
   type HotCartSkuReport,
   workerIdsForCount,
 } from '../src/lib/hot-cart-stock';
-import { resolveWorkerCartCookie } from '../src/lib/hot-cart-stock-cookie';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
 import { maybeConfirmOrRetractManualSupercoinFlicker } from '../src/lib/manual-supercoin-flicker-confirm';
 import {
@@ -86,7 +84,6 @@ type CartItem = {
 };
 
 const CART_URL = 'https://www.flipkart.com/api/5/cart';
-const CART_REMOVE_URL = 'https://2.rome.api.flipkart.com/api/1/action/view';
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 const FKUA = `${UA} FKUA/website/42/website/Desktop`;
@@ -103,18 +100,9 @@ type ReportState = {
   intervalMs: number;
   dryRun: boolean;
   workers: number;
-  /** False when any worker still has a configured Flipkart cookie. */
-  guest: boolean;
   stats: RuntimeStats;
   shards: Map<string, { products: number; concurrency: number; skus: Map<string, HotCartSkuReport> }>;
   skipLogAt: Map<string, number>;
-};
-
-type WorkerCookieState = {
-  /** Cookie used for CART_REMOVE; cleared on guest fallback so OOS never removes with a stale session. */
-  removeCookie: string | null;
-  /** Cookie used for cart stock checks; null = guest. */
-  checkCookie: string | null;
 };
 
 function ensureSku(
@@ -152,7 +140,7 @@ function writeReport(state: ReportState, status: HotCartReport['status']): void 
     updatedAt: new Date().toISOString(),
     startedAt: state.startedAt,
     intervalMs: state.intervalMs,
-    guest: state.guest,
+    guest: true,
     dryRun: state.dryRun,
     workers: state.workers,
     pid: process.pid,
@@ -375,16 +363,12 @@ async function loadWorkerItems(worker: string): Promise<CartItem[]> {
 }
 
 type CartResult =
-  | { kind: 'in'; ms: number; usedCookie: boolean; authFailed?: boolean }
-  | { kind: 'oos'; ms: number; errorCode: string | null; usedCookie: boolean; authFailed?: boolean }
-  | { kind: '429'; ms: number; usedCookie: boolean; authFailed?: boolean }
-  | { kind: 'err'; ms: number; detail: string; usedCookie: boolean; authFailed?: boolean };
+  | { kind: 'in'; ms: number }
+  | { kind: 'oos'; ms: number; errorCode: string | null }
+  | { kind: '429'; ms: number }
+  | { kind: 'err'; ms: number; detail: string };
 
-async function cartCheckOnce(
-  item: CartItem,
-  signal: AbortSignal,
-  cookie: string | null,
-): Promise<CartResult> {
+async function cartCheck(item: CartItem, signal: AbortSignal): Promise<CartResult> {
   const started = Date.now();
   const body = {
     cartContext: {
@@ -406,7 +390,6 @@ async function cartCheckOnce(
     Origin: 'https://www.flipkart.com',
     Referer: `https://www.flipkart.com/?pid=${item.productId}&lid=${item.listingId}`,
   };
-  if (cookie) headers.Cookie = cookie;
 
   try {
     const res = await fetch(CART_URL, {
@@ -416,15 +399,6 @@ async function cartCheckOnce(
       signal,
     });
     const ms = Date.now() - started;
-    if (res.status === 401 || res.status === 403) {
-      return {
-        kind: 'err',
-        ms,
-        detail: `auth_http_${res.status}`,
-        usedCookie: Boolean(cookie),
-        authFailed: true,
-      };
-    }
     const text = await res.text();
     let data: unknown = null;
     let parseOk = false;
@@ -434,29 +408,17 @@ async function cartCheckOnce(
     } catch {
       data = null;
     }
-    if (parseOk && data && typeof data === 'object') {
-      const status = Number((data as Record<string, unknown>).STATUS_CODE);
-      if (status === 401 || status === 403) {
-        return {
-          kind: 'err',
-          ms,
-          detail: `auth_status_${status}`,
-          usedCookie: Boolean(cookie),
-          authFailed: true,
-        };
-      }
-    }
     const classified = classifyCartHttpResponse({
       httpStatus: res.status,
       body: parseOk ? data : null,
       listingId: item.listingId,
     });
-    if (classified.outcome === 'in') return { kind: 'in', ms, usedCookie: Boolean(cookie) };
+    if (classified.outcome === 'in') return { kind: 'in', ms };
     if (classified.outcome === 'oos') {
-      return { kind: 'oos', ms, errorCode: classified.errorCode, usedCookie: Boolean(cookie) };
+      return { kind: 'oos', ms, errorCode: classified.errorCode };
     }
     if (classified.outcome === 'http_429' || classified.outcome === 'status_429') {
-      return { kind: '429', ms, usedCookie: Boolean(cookie) };
+      return { kind: '429', ms };
     }
     return {
       kind: 'err',
@@ -464,76 +426,10 @@ async function cartCheckOnce(
       detail: classified.outcome === 'parse_err'
         ? `parse:${text.slice(0, 120)}`
         : classified.outcome,
-      usedCookie: Boolean(cookie),
     };
   } catch (e: any) {
     if (e?.name === 'AbortError') throw e;
-    return {
-      kind: 'err',
-      ms: Date.now() - started,
-      detail: String(e?.message || e).slice(0, 160),
-      usedCookie: Boolean(cookie),
-    };
-  }
-}
-
-async function cartCheck(
-  item: CartItem,
-  signal: AbortSignal,
-  cookieState: WorkerCookieState,
-): Promise<CartResult> {
-  const cookie = cookieState.checkCookie;
-  const first = await cartCheckOnce(item, signal, cookie);
-  if (!first.authFailed || !cookie) return first;
-  // Invalid/expired logged-in cookie → disable for checks/remove and retry as guest.
-  cookieState.checkCookie = null;
-  cookieState.removeCookie = null;
-  console.log(JSON.stringify({
-    event: 'hot_cart_cookie_fallback_guest',
-    worker: item.worker,
-    pid: item.productId,
-    detail: first.kind === 'err' ? first.detail : 'auth_failed',
-  }));
-  const guest = await cartCheckOnce(item, signal, null);
-  return { ...guest, authFailed: true, usedCookie: false };
-}
-
-/** Best-effort remove after logged-in OOS so account carts stay clean. */
-async function cartRemoveBestEffort(
-  item: CartItem,
-  cookie: string,
-  signal: AbortSignal,
-): Promise<void> {
-  try {
-    await fetch(CART_REMOVE_URL, {
-      method: 'POST',
-      headers: {
-        Accept: '*/*',
-        'Content-Type': 'application/json',
-        'User-Agent': UA,
-        'X-User-Agent': FKUA,
-        Origin: 'https://www.flipkart.com',
-        Referer: 'https://www.flipkart.com/viewcart',
-        Cookie: cookie,
-      },
-      body: JSON.stringify({
-        actionRequestContext: {
-          pageUri: '/viewcart?exploreMode=true&marketplace=FLIPKART',
-          type: 'CART_REMOVE',
-          pageNumber: 1,
-          items: [{ listingId: item.listingId, productId: item.productId }],
-        },
-      }),
-      signal,
-    });
-  } catch (e: any) {
-    if (e?.name === 'AbortError') throw e;
-    console.log(JSON.stringify({
-      event: 'hot_cart_remove_failed',
-      worker: item.worker,
-      pid: item.productId,
-      error: String(e?.message || e).slice(0, 160),
-    }));
+    return { kind: 'err', ms: Date.now() - started, detail: String(e?.message || e).slice(0, 160) };
   }
 }
 
@@ -973,8 +869,6 @@ async function runShard(
   dryRun: boolean,
   signal: AbortSignal,
   state: ReportState,
-  cookieState: WorkerCookieState,
-  cookieStates: Map<string, WorkerCookieState>,
 ): Promise<void> {
   let items = await loadWorkerItems(worker);
   state.shards.set(worker, {
@@ -991,7 +885,6 @@ async function runShard(
     concurrency: 1,
     mode: 'sequential',
     roundPauseMs: intervalMs,
-    cookie: Boolean(cookieState.checkCookie),
   }));
   if (!items.length) return;
 
@@ -1024,8 +917,7 @@ async function runShard(
     for (const item of items) {
       if (signal.aborted) return;
       try {
-        const result = await cartCheck(item, signal, cookieState);
-        state.guest = ![...cookieStates.values()].some((c) => Boolean(c.checkCookie));
+        const result = await cartCheck(item, signal);
         const sku = ensureSku(state, worker, item);
         sku.lastAt = new Date().toISOString();
         sku.lastMs = result.ms;
@@ -1039,7 +931,6 @@ async function runShard(
             pid: item.productId,
             lid: item.listingId,
             ms: result.ms,
-            cookie: result.usedCookie,
           }));
           // Fire-and-forget so sequential cart polling is not blocked by TG/affiliate latency.
           void maybeTelegramOnCartIn(item, dryRun, state)
@@ -1065,20 +956,6 @@ async function runShard(
           sku.oosCount += 1;
           sku.lastOutcome = 'oos';
           sku.lastSkipReason = null;
-          // Gate on the cookie that actually served this check — not a stale removeCookie
-          // left over after auth → guest fallback.
-          if (shouldCartRemoveOnOos(result.usedCookie) && cookieState.removeCookie) {
-            const removeCookie = cookieState.removeCookie;
-            void cartRemoveBestEffort(item, removeCookie, signal).catch((error) => {
-              if (error?.name === 'AbortError') return;
-              console.log(JSON.stringify({
-                event: 'hot_cart_remove_throw',
-                pid: item.productId,
-                worker: item.worker,
-                error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
-              }));
-            });
-          }
           // Fire-and-forget so OOS caption edit does not stall the next SKU checks.
           void maybeOosEditOnCartOut(item, dryRun, state).catch((error) => {
             console.log(JSON.stringify({
@@ -1098,7 +975,6 @@ async function runShard(
               worker,
               pid: item.productId,
               ms: result.ms,
-              cookie: result.usedCookie,
             }));
           }
         } else {
@@ -1155,22 +1031,11 @@ async function main() {
   fs.mkdirSync(REPORT_DIR, { recursive: true });
   fs.writeFileSync(PID_FILE, `${process.pid}\n`);
 
-  const cookieStates = new Map<string, WorkerCookieState>();
-  for (const worker of ids) {
-    const cookie = resolveWorkerCartCookie(worker);
-    cookieStates.set(worker, {
-      removeCookie: cookie,
-      checkCookie: cookie,
-    });
-  }
-  const cookieWorkers = ids.filter(w => Boolean(cookieStates.get(w)?.checkCookie));
-
   const state: ReportState = {
     startedAt: new Date().toISOString(),
     intervalMs,
     dryRun,
     workers: n,
-    guest: cookieWorkers.length === 0,
     stats: { ok: 0, oos: 0, r429: 0, err: 0, tg: 0 },
     shards: new Map(),
     skipLogAt: new Map(),
@@ -1194,8 +1059,7 @@ async function main() {
     mode: 'sequential',
     concurrencyPerWorker: 1,
     roundPauseMs: intervalMs,
-    guest: state.guest,
-    cookieWorkers,
+    guest: true,
     dryRun,
     rebalance,
     shards: loaded,
@@ -1204,22 +1068,13 @@ async function main() {
   }));
 
   const heartbeat = setInterval(() => {
-    state.guest = ![...cookieStates.values()].some((c) => Boolean(c.checkCookie));
     writeReport(state, 'running');
     console.log(JSON.stringify({ event: 'hot_cart_workers_heartbeat', ...state.stats }));
   }, 5_000);
 
   try {
     await Promise.all(
-      ids.map(w => runShard(
-        w,
-        intervalMs,
-        dryRun,
-        ac.signal,
-        state,
-        cookieStates.get(w)!,
-        cookieStates,
-      )),
+      ids.map(w => runShard(w, intervalMs, dryRun, ac.signal, state)),
     );
   } finally {
     clearInterval(heartbeat);
