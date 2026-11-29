@@ -171,11 +171,14 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
       reject(new DOMException('aborted', 'AbortError'));
       return;
     }
-    const t = setTimeout(resolve, ms);
     const onAbort = () => {
       clearTimeout(t);
       reject(new DOMException('aborted', 'AbortError'));
     };
+    const t = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
     signal.addEventListener('abort', onAbort, { once: true });
   });
 }
@@ -717,6 +720,7 @@ async function runShard(
     skus: new Map(),
   });
   for (const it of items) ensureSku(state, worker, it);
+  writeReport(state, 'running');
   console.log(JSON.stringify({
     event: 'hot_cart_shard_start',
     worker,
