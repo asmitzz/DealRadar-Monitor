@@ -4,13 +4,81 @@ import {
   classifyCartHttpResponse,
   clampHotWorkerCount,
   decideDbAlertGate,
+  decorateHotCartReport,
   emptyHotCartReport,
+  hotCartWorkerLabel,
   isCartSkipOutcome,
   isHotCartWorkerProcessCommand,
   resolveHotCartReportStatus,
+  shouldAttemptHotCartOosEdit,
   shouldClearNotifyClaimOnTelegramFail,
   workerIdsForCount,
+  type HotCartReport,
 } from '../src/lib/hot-cart-stock';
+
+test('shouldAttemptHotCartOosEdit needs live message + notify stamp', () => {
+  assert.equal(shouldAttemptHotCartOosEdit({
+    lastTelegramMessageId: 2526,
+    lastStockNotifiedAt: '2026-11-29T11:57:22.226Z',
+  }), true);
+  assert.equal(shouldAttemptHotCartOosEdit({
+    lastTelegramMessageId: null,
+    lastStockNotifiedAt: '2026-11-29T11:57:22.226Z',
+  }), false);
+  assert.equal(shouldAttemptHotCartOosEdit({
+    lastTelegramMessageId: 2526,
+    lastStockNotifiedAt: null,
+  }), false);
+  assert.equal(shouldAttemptHotCartOosEdit({
+    lastTelegramMessageId: 2526,
+    lastStockNotifiedAt: 'not-a-date',
+  }), false);
+});
+
+test('hotCartWorkerLabel maps shard ids to Hot/Rest bands', () => {
+  assert.equal(hotCartWorkerLabel('worker-1'), 'Hot 1');
+  assert.equal(hotCartWorkerLabel('worker-5'), 'Hot 5');
+  assert.equal(hotCartWorkerLabel('worker-15'), 'Hot 15');
+  assert.equal(hotCartWorkerLabel('worker-16'), 'Rest 1');
+  assert.equal(hotCartWorkerLabel('worker-19'), 'Rest 4');
+  assert.equal(hotCartWorkerLabel('other'), 'other');
+});
+
+test('decorateHotCartReport fills image + affiliate urls from catalogue', () => {
+  const report: HotCartReport = {
+    ...emptyHotCartReport(),
+    shards: [{
+      worker: 'worker-1',
+      products: 1,
+      concurrency: 1,
+      skus: [{
+        productId: 'WATABC',
+        listingId: 'LST',
+        title: null,
+        lastOutcome: 'oos',
+        lastMs: 100,
+        lastAt: null,
+        inCount: 0,
+        oosCount: 1,
+        r429Count: 0,
+        errCount: 0,
+        lastSkipReason: null,
+      }],
+    }],
+  };
+  const decorated = decorateHotCartReport(report, [{
+    productId: 'WATABC',
+    title: 'Casio watch',
+    imageUrl: 'https://img.example/x.jpg',
+    extrapeUrl: 'https://fkrt.co/x',
+    earnlyUrl: 'https://fkrtt.in/en/y',
+  }]);
+  const sku = decorated.shards[0]!.skus[0]!;
+  assert.equal(sku.title, 'Casio watch');
+  assert.equal(sku.imageUrl, 'https://img.example/x.jpg');
+  assert.equal(sku.extrapeUrl, 'https://fkrt.co/x');
+  assert.equal(sku.earnlyUrl, 'https://fkrtt.in/en/y');
+});
 
 test('clampHotWorkerCount bounds to 1..15', () => {
   assert.equal(clampHotWorkerCount(0), 1);

@@ -15,7 +15,8 @@
  *
  * Guest only (no Flipkart login cookie). Cart add on IN is fine — ephemeral guest cart.
  * Cart IN → re-read DB has_banner (+ eligible) → claim + Telegram (+ auto-buy event).
- * Cart OOS / 429 / err → skip (no CART_REMOVE; guest leftover irrelevant).
+ * Cart OOS → edit live TG caption (probe flicker path) + auto-buy cancel; 429/err → skip.
+ * No CART_REMOVE (guest leftover irrelevant).
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -29,12 +30,14 @@ import {
   HOT_CART_REPORT_FILE,
   HOT_CART_WORKER_MAX,
   isHotCartWorkerProcessCommand,
+  shouldAttemptHotCartOosEdit,
   shouldClearNotifyClaimOnTelegramFail,
   type HotCartReport,
   type HotCartSkuReport,
   workerIdsForCount,
 } from '../src/lib/hot-cart-stock';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
+import { maybeConfirmOrRetractManualSupercoinFlicker } from '../src/lib/manual-supercoin-flicker-confirm';
 import {
   decideManualSupercoinStockNotify,
   formatManualSupercoinStockTelegramMessage,
@@ -496,11 +499,140 @@ async function refreshBannerGate(productId: string): Promise<{
   };
 }
 
+async function maybeOosEditOnCartOut(
+  item: CartItem,
+  dryRun: boolean,
+  state: ReportState,
+): Promise<void> {
+  // Prefer in-memory stamp (updated after TG notify); fall back to DB only when
+  // we might still have a live alert (previously in stock / known message id).
+  if (!shouldAttemptHotCartOosEdit(item)) {
+    if (!item.previouslyInStock && item.lastTelegramMessageId == null && !item.lastStockNotifiedAt) {
+      return;
+    }
+    const live = await refreshBannerGate(item.productId);
+    if (!live) return;
+    item.lastTelegramMessageId = live.lastTelegramMessageId;
+    item.lastStockNotifiedAt = live.lastStockNotifiedAt;
+    item.previouslyInStock = live.previouslyInStock;
+    item.price = live.price ?? item.price;
+    item.coinAmount = live.coinAmount ?? item.coinAmount;
+    item.supercoinPercentage = live.supercoinPercentage ?? item.supercoinPercentage;
+    item.seller = live.seller ?? item.seller;
+    item.title = live.title ?? item.title;
+    item.label = live.label ?? item.label;
+  }
+  if (!shouldAttemptHotCartOosEdit(item)) {
+    if (item.previouslyInStock) {
+      item.previouslyInStock = false;
+      await updateManualSupercoinStock({
+        productId: item.productId,
+        inStock: false,
+        deliverableCount: 0,
+        checked: 0,
+        seller: item.seller,
+        previouslyInStock: false,
+        listingId: item.listingId,
+      }).catch(() => undefined);
+    }
+    return;
+  }
+
+  const liveAtMs = Date.parse(String(item.lastStockNotifiedAt));
+  if (!Number.isFinite(liveAtMs)) return;
+
+  if (dryRun) {
+    console.log(JSON.stringify({
+      event: 'hot_cart_would_oos_edit',
+      pid: item.productId,
+      worker: item.worker,
+      messageId: item.lastTelegramMessageId,
+    }));
+    return;
+  }
+
+  let buyUrl: string | null = null;
+  try {
+    const lid = item.listingId;
+    const affiliateSource = flipkartCanonicalProductUrl(item.productId, lid);
+    const withAffiliate = await ensureManualSupercoinAffiliate(item.productId, affiliateSource, {
+      convertEarnly: true,
+    });
+    const preferred = await getManualSupercoinAffiliateProvider();
+    buyUrl = readyAffiliateBuyUrlForManualSupercoinWatch(
+      withAffiliate ?? (item as any),
+      preferred,
+    );
+  } catch {
+    /* edit still works without buyUrl */
+  }
+
+  const flicker = await maybeConfirmOrRetractManualSupercoinFlicker({
+    productId: item.productId,
+    inStock: false,
+    label: item.title || item.label,
+    buyUrl,
+    price: item.price,
+    coinAmount: item.coinAmount,
+    supercoinPercentage: item.supercoinPercentage,
+    seller: item.seller,
+    fallbackMessageId: item.lastTelegramMessageId,
+    fallbackLiveAtMs: liveAtMs,
+  });
+
+  if (flicker.action !== 'retracted') return;
+
+  if (flicker.ok) {
+    item.lastStockNotifiedAt = null;
+    item.previouslyInStock = false;
+    item.lastTelegramMessageId = flicker.messageId;
+    try {
+      await publishExtensionAutoBuyEvent({
+        action: 'cancel',
+        productId: item.productId,
+        messageId: flicker.messageId,
+        label: item.title || item.label,
+      });
+    } catch (error) {
+      console.log(JSON.stringify({
+        event: 'hot_cart_auto_buy_cancel_failed',
+        pid: item.productId,
+        messageId: flicker.messageId,
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    }
+    await updateManualSupercoinStock({
+      productId: item.productId,
+      inStock: false,
+      deliverableCount: 0,
+      checked: 0,
+      seller: item.seller,
+      previouslyInStock: false,
+      listingId: item.listingId,
+    }).catch(() => undefined);
+  }
+
+  console.log(JSON.stringify({
+    event: 'hot_cart_telegram_oos_edited',
+    pid: item.productId,
+    worker: item.worker,
+    messageId: flicker.messageId,
+    mode: flicker.mode,
+    ok: flicker.ok,
+    blinkedMs: flicker.blinkedMs,
+    error: flicker.error,
+  }));
+  if (flicker.ok) {
+    const sku = ensureSku(state, item.worker, item);
+    sku.lastSkipReason = 'oos_edited';
+  }
+}
+
 async function maybeTelegramOnCartIn(
   item: CartItem,
   dryRun: boolean,
   state: ReportState,
-): Promise<{ notified: boolean; skipReason: string | null }> {
+): Promise<{ notified: boolean; skipReason: string | null; messageId?: number | null }> {
   const live = await refreshBannerGate(item.productId);
   if (!live) {
     if (shouldLogSkip(state, item.productId, 'missing_watch')) {
@@ -699,7 +831,7 @@ async function maybeTelegramOnCartIn(
       buyUrl,
       messageId: result.messageId ?? undefined,
     }));
-    return { notified: true, skipReason: null };
+    return { notified: true, skipReason: null, messageId: result.messageId ?? null };
   } catch (error) {
     await maybeRollback();
     console.log(JSON.stringify({
@@ -783,12 +915,27 @@ async function runShard(
             }));
             const tg = await maybeTelegramOnCartIn(item, dryRun, state);
             sku.lastSkipReason = tg.skipReason;
-            if (tg.notified) state.stats.tg += 1;
+            if (tg.notified) {
+              state.stats.tg += 1;
+              item.lastStockNotifiedAt = new Date().toISOString();
+              item.previouslyInStock = true;
+              if (tg.messageId != null) item.lastTelegramMessageId = tg.messageId;
+            }
           } else if (result.kind === 'oos') {
             state.stats.oos += 1;
             sku.oosCount += 1;
             sku.lastOutcome = 'oos';
             sku.lastSkipReason = null;
+            try {
+              await maybeOosEditOnCartOut(item, dryRun, state);
+            } catch (error) {
+              console.log(JSON.stringify({
+                event: 'hot_cart_oos_edit_throw',
+                pid: item.productId,
+                worker: item.worker,
+                error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+              }));
+            }
           } else if (result.kind === '429') {
             state.stats.r429 += 1;
             sku.r429Count += 1;

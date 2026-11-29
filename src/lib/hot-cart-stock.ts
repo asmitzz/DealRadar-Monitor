@@ -21,6 +21,10 @@ export type HotCartSkuReport = {
   r429Count: number;
   errCount: number;
   lastSkipReason: string | null;
+  /** Catalogue decorate (API) — not required in worker JSON. */
+  imageUrl?: string | null;
+  extrapeUrl?: string | null;
+  earnlyUrl?: string | null;
 };
 
 export type HotCartShardReport = {
@@ -76,6 +80,45 @@ export function resolveHotCartReportStatus(
   return report.status === 'running' ? 'running' : report.status;
 }
 
+/** UI label: worker-1..5 = Hot N (shard convention), not SuperCoins %. */
+export function hotCartWorkerLabel(worker: string): string {
+  const match = /^worker-(\d+)$/i.exec(worker);
+  if (!match) return worker;
+  const n = Number(match[1]);
+  if (n >= 1 && n <= 15) return `Hot ${n}`;
+  if (n >= 16 && n <= 19) return `Rest ${n - 15}`;
+  return `Worker ${n}`;
+}
+
+export function decorateHotCartReport(
+  report: HotCartReport,
+  catalog: Array<{
+    productId: string;
+    imageUrl: string | null;
+    extrapeUrl: string | null;
+    earnlyUrl: string | null;
+    title: string | null;
+  }>,
+): HotCartReport {
+  const byId = new Map(catalog.map(item => [item.productId, item]));
+  return {
+    ...report,
+    shards: report.shards.map(shard => ({
+      ...shard,
+      skus: shard.skus.map(sku => {
+        const meta = byId.get(sku.productId);
+        return {
+          ...sku,
+          title: sku.title || meta?.title || sku.title,
+          imageUrl: meta?.imageUrl ?? sku.imageUrl ?? null,
+          extrapeUrl: meta?.extrapeUrl ?? sku.extrapeUrl ?? null,
+          earnlyUrl: meta?.earnlyUrl ?? sku.earnlyUrl ?? null,
+        };
+      }),
+    })),
+  };
+}
+
 export type HotCartOutcome = 'in' | 'oos' | 'http_429' | 'status_429' | 'http_other' | 'missing_entry' | 'parse_err';
 
 export function clampHotWorkerCount(n: number, max = HOT_CART_WORKER_MAX): number {
@@ -101,6 +144,18 @@ export function isHotCartWorkerProcessCommand(command: string | null | undefined
  */
 export function shouldClearNotifyClaimOnTelegramFail(autoBuyPublished: boolean): boolean {
   return !autoBuyPublished;
+}
+
+/** Cart OOS → TG caption edit only when a live stock alert stamp exists. */
+export function shouldAttemptHotCartOosEdit(input: {
+  lastTelegramMessageId: number | null | undefined;
+  lastStockNotifiedAt: string | null | undefined;
+}): boolean {
+  if (input.lastTelegramMessageId == null || !Number.isFinite(Number(input.lastTelegramMessageId))) {
+    return false;
+  }
+  if (!input.lastStockNotifiedAt) return false;
+  return Number.isFinite(Date.parse(input.lastStockNotifiedAt));
 }
 
 export type DbAlertGateInput = {
