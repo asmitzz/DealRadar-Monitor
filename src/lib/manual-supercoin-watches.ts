@@ -448,12 +448,19 @@ export async function listManualSupercoinWatches(options?: {
   includeStockPins?: boolean;
   /** Availability-probe shard filter (worker-1…worker-19). */
   probeWorker?: string | null;
+  /** Multi-shard filter (e.g. Hot band worker-1..15 for Rest page_fetch share). */
+  probeWorkers?: readonly string[] | null;
 }) {
   const clauses: string[] = [];
   const params: string[] = [];
   if (options?.activeOnly !== false) clauses.push('active = true');
   if (options?.bannerOnly) clauses.push('has_banner = true');
-  if (options?.probeWorker) {
+  if (options?.probeWorkers?.length) {
+    const start = params.length + 1;
+    params.push(...options.probeWorkers);
+    const placeholders = options.probeWorkers.map((_, i) => `$${start + i}`);
+    clauses.push(`probe_worker IN (${placeholders.join(', ')})`);
+  } else if (options?.probeWorker) {
     params.push(options.probeWorker);
     clauses.push(`probe_worker = $${params.length}`);
   }

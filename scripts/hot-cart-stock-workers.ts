@@ -17,8 +17,9 @@
  * `--interval-ms` = pause after a full round only (default 0).
  *
  * Guest only (no Flipkart login cookie). Cart add on IN is fine — ephemeral guest cart.
- * Cart IN → re-read DB has_banner (+ eligible) → claim + Telegram (+ auto-buy event).
+ * Cart IN → DB has_banner/eligible gate → auto-buy event → claim → Telegram.
  * Cart OOS → edit live TG caption (probe flicker path) + auto-buy cancel; 429/err → skip.
+ * Claim is the double-TG lock vs Rest; Rest is TG backup if cart loses claim.
  * No CART_REMOVE (guest leftover irrelevant).
  */
 import { execFileSync } from 'node:child_process';
@@ -34,6 +35,7 @@ import {
   HOT_CART_WORKER_MAX,
   isHotCartWorkerProcessCommand,
   shouldAttemptHotCartOosEdit,
+  chainHotCartPidWork,
   shouldClearNotifyClaimOnTelegramFail,
   type HotCartReport,
   type HotCartSkuReport,
@@ -103,6 +105,8 @@ type ReportState = {
   stats: RuntimeStats;
   shards: Map<string, { products: number; concurrency: number; skus: Map<string, HotCartSkuReport> }>;
   skipLogAt: Map<string, number>;
+  /** Per-PID chain so fire-and-forget IN/OOS handlers never overlap. */
+  notifyInflight: Map<string, Promise<void>>;
 };
 
 function ensureSku(
@@ -721,20 +725,12 @@ async function maybeTelegramOnCartIn(
     return { notified: false, skipReason: 'dry_run' };
   }
 
-  const claimed = await claimManualSupercoinStockNotify({
-    productId: item.productId,
-    intervalMs: 0,
-    allowRestock: decision.shouldNotifyNewStock,
-  });
-  if (!claimed) {
-    if (shouldLogSkip(state, item.productId, 'claim_lost')) {
-      console.log(JSON.stringify({ event: 'hot_cart_skip', pid: item.productId, reason: 'claim_lost' }));
-    }
-    return { notified: false, skipReason: 'claim_lost' };
-  }
-
+  // Order: affiliate → auto-buy event → claim → TG (event before claim so extension
+  // fires even if Rest wins the double-TG claim lock).
   let autoBuyPublished = false;
+  let claimed: { lastTelegramMessageId: number | null } | null = null;
   const maybeRollback = async () => {
+    if (!claimed) return;
     if (!shouldClearNotifyClaimOnTelegramFail(autoBuyPublished)) {
       console.log(JSON.stringify({
         event: 'hot_cart_claim_kept_after_auto_buy',
@@ -766,7 +762,6 @@ async function maybeTelegramOnCartIn(
       preferred,
     );
     if (!buyUrl) {
-      await maybeRollback();
       console.log(JSON.stringify({
         event: 'hot_cart_skip',
         pid: item.productId,
@@ -790,6 +785,34 @@ async function maybeTelegramOnCartIn(
         pid: item.productId,
         error: error instanceof Error ? error.message : String(error),
       }));
+    }
+
+    claimed = await claimManualSupercoinStockNotify({
+      productId: item.productId,
+      intervalMs: 0,
+      allowRestock: decision.shouldNotifyNewStock,
+    });
+    if (!claimed) {
+      // Rest won TG claim — still mark in_stock so catalogue/UI do not lag.
+      await updateManualSupercoinStock({
+        productId: item.productId,
+        inStock: true,
+        deliverableCount: 0,
+        checked: 0,
+        seller,
+        previouslyInStock: true,
+        listingId: lid,
+      }).catch(() => undefined);
+      item.previouslyInStock = true;
+      if (shouldLogSkip(state, item.productId, 'claim_lost')) {
+        console.log(JSON.stringify({
+          event: 'hot_cart_skip',
+          pid: item.productId,
+          reason: 'claim_lost',
+          autoBuyPublished,
+        }));
+      }
+      return { notified: false, skipReason: 'claim_lost' };
     }
 
     const text = formatManualSupercoinStockTelegramMessage({
@@ -932,9 +955,11 @@ async function runShard(
             lid: item.listingId,
             ms: result.ms,
           }));
-          // Fire-and-forget so sequential cart polling is not blocked by TG/affiliate latency.
-          void maybeTelegramOnCartIn(item, dryRun, state)
-            .then((tg) => {
+          // Fire-and-forget (chained per PID) so cart polling stays fast without
+          // overlapping duplicate auto-buy / claim races on the same SKU.
+          void chainHotCartPidWork(state.notifyInflight, item.productId, async () => {
+            try {
+              const tg = await maybeTelegramOnCartIn(item, dryRun, state);
               sku.lastSkipReason = tg.skipReason;
               if (tg.notified) {
                 state.stats.tg += 1;
@@ -942,28 +967,31 @@ async function runShard(
                 item.previouslyInStock = true;
                 if (tg.messageId != null) item.lastTelegramMessageId = tg.messageId;
               }
-            })
-            .catch((error) => {
+            } catch (error) {
               console.log(JSON.stringify({
                 event: 'hot_cart_telegram_throw',
                 pid: item.productId,
                 worker: item.worker,
                 error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
               }));
-            });
+            }
+          });
         } else if (result.kind === 'oos') {
           state.stats.oos += 1;
           sku.oosCount += 1;
           sku.lastOutcome = 'oos';
           sku.lastSkipReason = null;
-          // Fire-and-forget so OOS caption edit does not stall the next SKU checks.
-          void maybeOosEditOnCartOut(item, dryRun, state).catch((error) => {
-            console.log(JSON.stringify({
-              event: 'hot_cart_oos_edit_throw',
-              pid: item.productId,
-              worker: item.worker,
-              error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
-            }));
+          void chainHotCartPidWork(state.notifyInflight, item.productId, async () => {
+            try {
+              await maybeOosEditOnCartOut(item, dryRun, state);
+            } catch (error) {
+              console.log(JSON.stringify({
+                event: 'hot_cart_oos_edit_throw',
+                pid: item.productId,
+                worker: item.worker,
+                error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+              }));
+            }
           });
         } else if (result.kind === '429') {
           state.stats.r429 += 1;
@@ -1039,6 +1067,7 @@ async function main() {
     stats: { ok: 0, oos: 0, r429: 0, err: 0, tg: 0 },
     shards: new Map(),
     skipLogAt: new Map(),
+    notifyInflight: new Map(),
   };
   writeReport(state, 'running');
 

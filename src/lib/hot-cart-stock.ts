@@ -146,6 +146,29 @@ export function shouldClearNotifyClaimOnTelegramFail(autoBuyPublished: boolean):
   return !autoBuyPublished;
 }
 
+/**
+ * Serialize fire-and-forget cart notify/edit work per productId so a slow TG
+ * pass cannot overlap the next cart IN/OOS handler (duplicate auto-buy risk).
+ */
+export function chainHotCartPidWork(
+  inflight: Map<string, Promise<void>>,
+  productId: string,
+  work: () => Promise<void>,
+): Promise<void> {
+  const pid = String(productId || '').trim().toUpperCase();
+  if (!pid) return work().then(() => undefined, () => undefined);
+  const prev = inflight.get(pid) ?? Promise.resolve();
+  let entry!: Promise<void>;
+  entry = prev
+    .then(work, work)
+    .then(() => undefined, () => undefined)
+    .finally(() => {
+      if (inflight.get(pid) === entry) inflight.delete(pid);
+    });
+  inflight.set(pid, entry);
+  return entry;
+}
+
 /** Cart OOS → TG caption edit only when a live stock alert stamp exists. */
 export function shouldAttemptHotCartOosEdit(input: {
   lastTelegramMessageId: number | null | undefined;

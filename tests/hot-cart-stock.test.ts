@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  chainHotCartPidWork,
   classifyCartHttpResponse,
   clampHotWorkerCount,
   decideDbAlertGate,
@@ -108,6 +109,32 @@ test('isHotCartWorkerProcessCommand guards --stop', () => {
 test('shouldClearNotifyClaimOnTelegramFail keeps claim after auto-buy publish', () => {
   assert.equal(shouldClearNotifyClaimOnTelegramFail(true), false);
   assert.equal(shouldClearNotifyClaimOnTelegramFail(false), true);
+});
+
+test('chainHotCartPidWork serializes work per productId', async () => {
+  const inflight = new Map<string, Promise<void>>();
+  const order: string[] = [];
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+
+  const a = chainHotCartPidWork(inflight, 'pid1', async () => {
+    order.push('a-start');
+    await firstGate;
+    order.push('a-end');
+  });
+  const b = chainHotCartPidWork(inflight, 'pid1', async () => {
+    order.push('b');
+  });
+  const c = chainHotCartPidWork(inflight, 'pid2', async () => {
+    order.push('c');
+  });
+
+  await c;
+  assert.deepEqual(order, ['a-start', 'c']);
+  releaseFirst();
+  await Promise.all([a, b]);
+  assert.deepEqual(order, ['a-start', 'c', 'a-end', 'b']);
+  assert.equal(inflight.size, 0);
 });
 
 test('decideDbAlertGate requires banner + eligible + seller', () => {

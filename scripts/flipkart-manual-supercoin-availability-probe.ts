@@ -2,11 +2,15 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
 import {
+  AVAILABILITY_PROBE_HOT_WORKERS,
   availabilityProbeAlternateLidLimit,
   availabilityProbePaths,
   availabilityProbeTelegramEnabled,
   availabilityProbeWorkerId,
+  filterHotWatchesForRestShare,
+  isAvailabilityProbeRestWorker,
   isAvailableSomewhere,
+  mergeProbeWatchListsByProductId,
   orderAlternateListingIds,
   primaryListingIdFromProductHtml,
   readAvailabilitySignals,
@@ -300,12 +304,27 @@ async function claimPid() {
 }
 
 async function loadProbeWatches(): Promise<ProbeWatch[]> {
-  const base = (await listManualSupercoinWatches({
+  const owned = (await listManualSupercoinWatches({
     activeOnly: true,
     includeStockPins: false,
     probeWorker: PROBE_WORKER,
   }))
     .filter(watch => watch.scanNotify !== false);
+
+  // Rest shards also page_fetch a hash-share of Hot-band SKUs (probe_worker stays
+  // Hot for cart). Full stock/banner DB + claim/TG backup if cart missed claim.
+  let base = owned;
+  if (isAvailabilityProbeRestWorker(PROBE_WORKER)) {
+    const hotBand = (await listManualSupercoinWatches({
+      activeOnly: true,
+      includeStockPins: false,
+      probeWorkers: AVAILABILITY_PROBE_HOT_WORKERS,
+    }))
+      .filter(watch => watch.scanNotify !== false);
+    const hotShare = filterHotWatchesForRestShare(hotBand, PROBE_WORKER);
+    base = mergeProbeWatchListsByProductId(owned, hotShare);
+  }
+
   if (!base.length) return [];
   const extra = await query<{
     productId: string;
@@ -579,8 +598,9 @@ async function applyProbeStockAndMaybeNotify(input: {
           }));
           notifyOutcome = { sent: false, reason: 'affiliate_not_ready' };
         } else {
-        // Buy on Alert is independent of Telegram — publish first; TG fail must
-        // not cancel/retract the extension event (only real flicker OOS does).
+        // After a winning claim: publish auto-buy before TG. TG fail must not
+        // cancel the extension event (only real flicker OOS does). Cart path
+        // publishes event before claim; Rest is claim-first backup.
         try {
           await publishExtensionAutoBuyEvent({
             action: 'buy',

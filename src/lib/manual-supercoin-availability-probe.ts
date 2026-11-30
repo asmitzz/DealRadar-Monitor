@@ -15,26 +15,100 @@ export const AVAILABILITY_PROBE_WORKER_COUNT = 19;
 /** First rest shard index (1-based worker number). */
 export const AVAILABILITY_PROBE_REST_WORKER_START = 16;
 
-export const AVAILABILITY_PROBE_WORKERS = Array.from(
-  { length: AVAILABILITY_PROBE_WORKER_COUNT },
-  (_, index) => `worker-${index + 1}`,
-) as readonly [
+export const AVAILABILITY_PROBE_WORKERS = [
   'worker-1', 'worker-2', 'worker-3', 'worker-4',
   'worker-5', 'worker-6', 'worker-7', 'worker-8',
   'worker-9', 'worker-10', 'worker-11', 'worker-12',
   'worker-13', 'worker-14', 'worker-15', 'worker-16',
   'worker-17', 'worker-18', 'worker-19',
-];
-
-export const AVAILABILITY_PROBE_REST_WORKERS = AVAILABILITY_PROBE_WORKERS.slice(
-  AVAILABILITY_PROBE_REST_WORKER_START - 1,
-) as readonly ['worker-16', 'worker-17', 'worker-18', 'worker-19'];
+] as const;
 
 export type AvailabilityProbeWorkerId = (typeof AVAILABILITY_PROBE_WORKERS)[number];
+
+export const AVAILABILITY_PROBE_REST_WORKERS = [
+  'worker-16', 'worker-17', 'worker-18', 'worker-19',
+] as const satisfies readonly AvailabilityProbeWorkerId[];
+
+/** Hot-band shards (cart stock path). Rest probes also page_fetch a hash share of these. */
+export const AVAILABILITY_PROBE_HOT_WORKERS = [
+  'worker-1', 'worker-2', 'worker-3', 'worker-4',
+  'worker-5', 'worker-6', 'worker-7', 'worker-8',
+  'worker-9', 'worker-10', 'worker-11', 'worker-12',
+  'worker-13', 'worker-14', 'worker-15',
+] as const satisfies readonly AvailabilityProbeWorkerId[];
 
 export function isAvailabilityProbeWorkerId(value: unknown): value is AvailabilityProbeWorkerId {
   return typeof value === 'string'
     && (AVAILABILITY_PROBE_WORKERS as readonly string[]).includes(value);
+}
+
+export function isAvailabilityProbeRestWorker(
+  value: string | null | undefined,
+): value is (typeof AVAILABILITY_PROBE_REST_WORKERS)[number] {
+  return typeof value === 'string'
+    && (AVAILABILITY_PROBE_REST_WORKERS as readonly string[]).includes(value);
+}
+
+export function isAvailabilityProbeHotWorker(value: string | null | undefined): boolean {
+  return typeof value === 'string'
+    && (AVAILABILITY_PROBE_HOT_WORKERS as readonly string[]).includes(value);
+}
+
+/** Rest shard index 0..3 for worker-16..19; null if not a Rest worker. */
+export function restWorkerShareIndex(worker: string | null | undefined): number | null {
+  if (!isAvailabilityProbeRestWorker(worker)) return null;
+  return Number(worker.slice('worker-'.length)) - AVAILABILITY_PROBE_REST_WORKER_START;
+}
+
+/**
+ * Stable 0..(restShardCount-1) bucket for Hot SKUs so Rest probes share the Hot band
+ * without moving `probe_worker` (cart stays on Hot).
+ */
+export function hotSkuRestShareIndex(
+  productId: string,
+  restShardCount = AVAILABILITY_PROBE_REST_WORKERS.length,
+): number {
+  const id = String(productId || '').trim().toUpperCase();
+  let hash = 0;
+  for (let i = 0; i < id.length; i += 1) {
+    hash = ((hash << 5) - hash + id.charCodeAt(i)) | 0;
+  }
+  const n = Math.max(1, Math.trunc(restShardCount) || 1);
+  return Math.abs(hash) % n;
+}
+
+export function hotWatchBelongsToRestShare(
+  productId: string,
+  restWorker: string | null | undefined,
+): boolean {
+  const share = restWorkerShareIndex(restWorker);
+  if (share === null) return false;
+  return hotSkuRestShareIndex(productId) === share;
+}
+
+/** Keep Hot watches whose productId hashes to this Rest shard. */
+export function filterHotWatchesForRestShare<T extends { productId: string }>(
+  watches: T[],
+  restWorker: string | null | undefined,
+): T[] {
+  if (!isAvailabilityProbeRestWorker(restWorker)) return [];
+  return watches.filter(watch => hotWatchBelongsToRestShare(watch.productId, restWorker));
+}
+
+/** Merge Rest-owned + Hot-share lists; first occurrence wins. */
+export function mergeProbeWatchListsByProductId<T extends { productId: string }>(
+  owned: T[],
+  shared: T[],
+): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const watch of [...owned, ...shared]) {
+    const id = String(watch.productId || '').trim().toUpperCase();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(watch);
+  }
+  return out;
 }
 
 /** When off (default), the loop probes only — no Telegram. */

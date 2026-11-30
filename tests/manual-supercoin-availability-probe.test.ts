@@ -1,16 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  AVAILABILITY_PROBE_HOT_WORKERS,
+  AVAILABILITY_PROBE_REST_WORKERS,
   collectProductListingIds,
+  filterHotWatchesForRestShare,
   hasBuyBoxPurchaseCta,
+  hotSkuRestShareIndex,
+  hotWatchBelongsToRestShare,
+  isAvailabilityProbeHotWorker,
+  isAvailabilityProbeRestWorker,
   isAvailableSomewhere,
   markStaleAvailabilityProbeReport,
   mergeAvailabilityProbeReports,
+  mergeProbeWatchListsByProductId,
   normalizeWatchListingId,
   orderAlternateListingIds,
   primaryListingIdFromProductHtml,
   readAvailabilitySignals,
   resolveAvailabilityProbeReports,
+  restWorkerShareIndex,
   shouldProbeAlternateListings,
   type AvailabilityProbeReport,
   type AvailabilityProbeRow,
@@ -66,10 +75,14 @@ test('mergeAvailabilityProbeReports exposes per-worker progress', () => {
   assert.equal(merged.workers?.length, 19);
   assert.equal(merged.workers?.[0]?.worker, 'worker-1');
   assert.equal(merged.workers?.[0]?.done, 20);
+  assert.equal(merged.workers?.[0]?.assigned?.[0]?.productId, 'A');
+  assert.equal(merged.workers?.[0]?.assigned?.[0]?.label, 'A');
   assert.equal(merged.workers?.[1]?.worker, 'worker-2');
   assert.equal(merged.workers?.[1]?.pass, 9);
+  assert.equal(merged.workers?.[1]?.assigned?.[0]?.productId, 'B');
   assert.equal(merged.workers?.[2]?.worker, 'worker-3');
   assert.equal(merged.workers?.[2]?.status, 'stopped');
+  assert.deepEqual(merged.workers?.[2]?.assigned, []);
   assert.equal(merged.workers?.[15]?.worker, 'worker-16');
   assert.equal(merged.workers?.[15]?.status, 'stopped');
   assert.equal(merged.workers?.[18]?.worker, 'worker-19');
@@ -135,6 +148,26 @@ test('resolveAvailabilityProbeReports warns when one dual shard is stopped', () 
   assert.equal(resolved.workers?.[1]?.status, 'stopped');
   assert.equal(resolved.workers?.[15]?.worker, 'worker-16');
   assert.equal(resolved.workers?.[18]?.worker, 'worker-19');
+  assert.equal(resolved.status, 'running');
+});
+
+test('resolveAvailabilityProbeReports ignores idle empty leftover shards', () => {
+  const resolved = resolveAvailabilityProbeReports({
+    shards: [
+      shard('worker-1', { status: 'running', total: 4, updatedAt: '2026-11-22T00:04:50.000Z' }),
+      shard('worker-16', { status: 'running', total: 24, updatedAt: '2026-11-22T00:04:50.000Z' }),
+      shard('worker-2', {
+        status: 'idle',
+        total: 0,
+        done: 0,
+        rows: [],
+        updatedAt: '2026-11-22T00:04:50.000Z',
+      }),
+    ],
+    legacy: null,
+    nowMs: Date.parse('2026-11-22T00:05:00.000Z'),
+  });
+  assert.equal(resolved.warning, undefined);
   assert.equal(resolved.status, 'running');
 });
 
@@ -388,4 +421,59 @@ test('orderAlternateListingIds preferred first; preferredOnly never leaks seed l
     }),
     [],
   );
+});
+
+test('Rest/Hot worker helpers + Hot→Rest share partitioning', () => {
+  assert.equal(AVAILABILITY_PROBE_HOT_WORKERS.length, 15);
+  assert.equal(AVAILABILITY_PROBE_HOT_WORKERS[0], 'worker-1');
+  assert.equal(AVAILABILITY_PROBE_HOT_WORKERS[14], 'worker-15');
+  assert.deepEqual([...AVAILABILITY_PROBE_REST_WORKERS], [
+    'worker-16', 'worker-17', 'worker-18', 'worker-19',
+  ]);
+
+  assert.equal(isAvailabilityProbeRestWorker('worker-16'), true);
+  assert.equal(isAvailabilityProbeRestWorker('worker-6'), false);
+  assert.equal(isAvailabilityProbeHotWorker('worker-6'), true);
+  assert.equal(isAvailabilityProbeHotWorker('worker-16'), false);
+
+  assert.equal(restWorkerShareIndex('worker-16'), 0);
+  assert.equal(restWorkerShareIndex('worker-19'), 3);
+  assert.equal(restWorkerShareIndex('worker-1'), null);
+
+  const diesel = 'WATEY9PTJEC2PZVB';
+  const share = hotSkuRestShareIndex(diesel);
+  assert.ok(share >= 0 && share <= 3);
+  assert.equal(hotSkuRestShareIndex(diesel.toLowerCase()), share);
+  assert.equal(hotSkuRestShareIndex(`  ${diesel}  `), share);
+
+  const restWorker = AVAILABILITY_PROBE_REST_WORKERS[share];
+  assert.equal(hotWatchBelongsToRestShare(diesel, restWorker), true);
+  for (const other of AVAILABILITY_PROBE_REST_WORKERS) {
+    if (other === restWorker) continue;
+    assert.equal(hotWatchBelongsToRestShare(diesel, other), false);
+  }
+
+  const hot = [
+    { productId: 'WATEY9PTJEC2PZVB' },
+    { productId: 'WATHGXZJWZNB5MTT' },
+    { productId: 'WATFJJKTFJ9DWZSJ' },
+    { productId: 'AAAA' },
+    { productId: 'BBBB' },
+    { productId: 'CCCC' },
+    { productId: 'DDDD' },
+    { productId: 'EEEE' },
+  ];
+  const buckets = AVAILABILITY_PROBE_REST_WORKERS.map(worker =>
+    filterHotWatchesForRestShare(hot, worker).map(w => w.productId),
+  );
+  assert.equal(buckets.flat().length, hot.length);
+  assert.equal(new Set(buckets.flat()).size, hot.length);
+  assert.deepEqual(filterHotWatchesForRestShare(hot, 'worker-1'), []);
+
+  const owned = [{ productId: 'REST1' }, { productId: diesel }];
+  const shared = filterHotWatchesForRestShare(hot, restWorker);
+  const merged = mergeProbeWatchListsByProductId(owned, shared);
+  assert.equal(merged[0]?.productId, 'REST1');
+  assert.equal(merged.filter(w => w.productId === diesel).length, 1);
+  assert.ok(merged.length >= owned.length);
 });
