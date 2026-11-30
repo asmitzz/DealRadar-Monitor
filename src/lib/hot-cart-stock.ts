@@ -139,11 +139,30 @@ export function isHotCartWorkerProcessCommand(command: string | null | undefined
 }
 
 /**
- * After extension auto-buy publish succeeds, never clear the notify claim on TG failure —
- * otherwise the ~2s loop re-claims and re-publishes buy events.
+ * Cart TG fail → always clear claim so Rest can backup Telegram.
+ * Re-buy spam is blocked by `buyPublishedThisWave`, not by keeping the claim.
  */
-export function shouldClearNotifyClaimOnTelegramFail(autoBuyPublished: boolean): boolean {
-  return !autoBuyPublished;
+export function shouldClearNotifyClaimOnTelegramFail(_autoBuyPublished = false): boolean {
+  return true;
+}
+
+/** Cart owns first_stock / restock only — not reminder / price_change. */
+export function isHotCartPrimaryNotifyKind(
+  kind: 'first_stock' | 'restock' | 'reminder' | 'price_change' | null | undefined,
+): boolean {
+  return kind === 'first_stock' || kind === 'restock';
+}
+
+/**
+ * Publish buy once per IN wave. Skip reminders and skip if this wave already published
+ * (claim lost / TG fail → Rest backup without re-spamming buy every ~2s).
+ */
+export function shouldPublishHotCartBuyEvent(input: {
+  kind: 'first_stock' | 'restock' | 'reminder' | 'price_change' | null | undefined;
+  buyPublishedThisWave: boolean;
+}): boolean {
+  if (!isHotCartPrimaryNotifyKind(input.kind)) return false;
+  return !input.buyPublishedThisWave;
 }
 
 /**

@@ -33,9 +33,10 @@ export type ProbeOfferSyncWatch = {
 
 /**
  * Build catalogue offerSync from a live probe parse.
- * Only promotes has_banner / eligible / banner_text when the probe saw a
- * high-SC banner (`liveHighScBanner`); thin page/fetch → null sentinels so
- * existing DB columns are preserved.
+ * High-SC banner → promote has_banner/eligible.
+ * Confident no high-SC banner → clear has_banner/eligible to false (stops sticky
+ * Diesel-class cart TG). Call only after a real page/fetch parse — skip the
+ * stock path when the probe errored / has no HTML.
  */
 export function buildAvailabilityProbeOfferSync(input: {
   /** Probe buy-box signal: banner match + SuperCoins cashback > 50%. */
@@ -65,7 +66,6 @@ export function buildAvailabilityProbeOfferSync(input: {
       : null);
   const syncPct = deriveSuperCoinPercentage(syncCoins, syncPrice);
 
-  // Default: preserve catalogue columns (null sentinels).
   let hasBanner: boolean | null = null;
   let eligible: boolean | null = null;
   let writeBannerText = false;
@@ -85,6 +85,12 @@ export function buildAvailabilityProbeOfferSync(input: {
         percentage: syncPct,
       });
     }
+  } else {
+    // Confident miss: clear sticky catalogue banner so cart DB gate fails.
+    hasBanner = false;
+    eligible = false;
+    writeBannerText = true;
+    bannerText = null;
   }
 
   return {

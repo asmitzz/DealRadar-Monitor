@@ -8,6 +8,7 @@ import {
   availabilityProbeTelegramEnabled,
   availabilityProbeWorkerId,
   filterHotWatchesForRestShare,
+  isAvailabilityProbeHotWorker,
   isAvailabilityProbeRestWorker,
   isAvailableSomewhere,
   mergeProbeWatchListsByProductId,
@@ -427,9 +428,14 @@ async function applyProbeStockAndMaybeNotify(input: {
     ? Math.max(1, Number(watch.stockDeliverableCount ?? 0) || 1)
     : 0;
 
+  // Hot-band SKUs: cart owns buy/cancel + OOS TG edit. Rest only refreshes
+  // stock/banner and may backup TG (no clearNotified / no second auto-buy).
+  const hotBandOwnedByCart = isAvailabilityProbeHotWorker(watch.probeWorker);
+
   // Stock alert already posted → if buyable flips off: edit that caption to
   // stock body + ⏱️ Went out of stock in … (never delete). No confirm window.
-  if (telegramEnabled && !skipOosSideEffects) {
+  // Skip for Hot-band — cart OOS path owns edit/cancel (avoids claim wipe + cancel race).
+  if (telegramEnabled && !skipOosSideEffects && !hotBandOwnedByCart) {
     const liveAtMs = watch.lastStockNotifiedAt
       ? Date.parse(watch.lastStockNotifiedAt)
       : NaN;
@@ -484,10 +490,39 @@ async function applyProbeStockAndMaybeNotify(input: {
     streak: notifyDebounceStreaks.get(watch.productId),
   });
   notifyDebounceStreaks.set(watch.productId, debounced.streak);
-  // Only Notify Me (confident not-buyable) resets cadence.
-  const clearNotified = debounced.clearNotified;
+  // Only Notify Me (confident not-buyable) resets cadence — never for Hot-band
+  // (would wipe cart's in-flight claim / double-TG lock).
+  const clearNotified = hotBandOwnedByCart ? false : debounced.clearNotified;
   const notifyInStock = debounced.notifyInStock;
-  // In-memory cadence clear only after a successful DB stock write (below).
+
+  // Spec: stock/banner DB before claim/TG so cart gate sees fresh columns.
+  const earlyOfferSync = buildAvailabilityProbeOfferSync({
+    liveHighScBanner,
+    offer,
+    watch,
+  });
+  await updateManualSupercoinStock({
+    productId: watch.productId,
+    inStock,
+    deliverableCount,
+    checked: Math.max(1, Number(watch.stockChecked ?? 0) || 1),
+    seller: eligible ? seller : null,
+    previouslyInStock,
+    markNotified: false,
+    clearNotified: Boolean(clearNotified && !inStock),
+    error: null,
+    offerSync: earlyOfferSync,
+  });
+  if (clearNotified && !inStock) {
+    watch.lastStockNotifiedAt = null;
+  }
+  if (earlyOfferSync.hasBanner != null) watch.hasBanner = earlyOfferSync.hasBanner;
+  if (earlyOfferSync.eligible != null) watch.eligible = earlyOfferSync.eligible;
+  if (earlyOfferSync.price != null) watch.price = earlyOfferSync.price;
+  if (earlyOfferSync.coinAmount != null) watch.coinAmount = earlyOfferSync.coinAmount;
+  if (earlyOfferSync.supercoinPercentage != null) {
+    watch.supercoinPercentage = earlyOfferSync.supercoinPercentage;
+  }
 
   const canTelegram = Boolean(
     telegramEnabled
@@ -598,23 +633,24 @@ async function applyProbeStockAndMaybeNotify(input: {
           }));
           notifyOutcome = { sent: false, reason: 'affiliate_not_ready' };
         } else {
-        // After a winning claim: publish auto-buy before TG. TG fail must not
-        // cancel the extension event (only real flicker OOS does). Cart path
-        // publishes event before claim; Rest is claim-first backup.
-        try {
-          await publishExtensionAutoBuyEvent({
-            action: 'buy',
-            productId: watch.productId,
-            messageId: null,
-            buyUrl,
-            label: watch.title || watch.label,
-          });
-        } catch (error) {
-          console.log(JSON.stringify({
-            event: 'extension_auto_buy_publish_failed',
-            pid: watch.productId,
-            error: error instanceof Error ? error.message : String(error),
-          }));
+        // Rest-owned: auto-buy after claim. Hot-band: cart owns buy events —
+        // skip second buy when Rest is only TG backup.
+        if (!hotBandOwnedByCart) {
+          try {
+            await publishExtensionAutoBuyEvent({
+              action: 'buy',
+              productId: watch.productId,
+              messageId: null,
+              buyUrl,
+              label: watch.title || watch.label,
+            });
+          } catch (error) {
+            console.log(JSON.stringify({
+              event: 'extension_auto_buy_publish_failed',
+              pid: watch.productId,
+              error: error instanceof Error ? error.message : String(error),
+            }));
+          }
         }
         const text = formatManualSupercoinStockTelegramMessage({
           label: watch.label,
@@ -696,11 +732,9 @@ async function applyProbeStockAndMaybeNotify(input: {
     }
   }
 
-  // Stock fields always after the Telegram attempt (never before).
-  // Cadence already claimed/re-stamped on success — do not clearNotified over it.
-  const stockClearNotified = (notifyOutcome.sent || claimedForNotify) ? false : clearNotified;
-  // After a live high-SC + Buy Now alert (or claim), pin listing_id to that buy-box
-  // so the next seed fetch stays on the seller that actually had the deal.
+  // Early write already persisted stock/banner. Final write: claim/TG cadence + lid pin.
+  // Never clearNotified after a winning claim (would undo the double-TG lock).
+  const stockClearNotified = false;
   const alertWent = notifyOutcome.sent || claimedForNotify;
   const liveListingId = alertWent && inStock && eligible
     ? normalizeWatchListingId(
@@ -710,39 +744,21 @@ async function applyProbeStockAndMaybeNotify(input: {
         || watch.listingId,
     )
     : null;
-  // Catalogue eligible/has_banner: promote only on confident high-SC banner;
-  // thin page/fetch leaves columns unchanged (null sentinels).
-  const offerSync = buildAvailabilityProbeOfferSync({
-    liveHighScBanner,
-    offer,
-    watch,
-  });
   try {
-    await updateManualSupercoinStock({
-      productId: watch.productId,
-      inStock,
-      deliverableCount,
-      // Keep a real View-locations pin-pass count when still OOS / still in stock.
-      checked: Math.max(1, Number(watch.stockChecked ?? 0) || 1),
-      // Only persist seller when the SuperCoins banner is on — otherwise Titan/no-banner
-      // buy-box would overwrite the catalogue seller (probe must not seller-lock).
-      seller: eligible ? seller : null,
-      previouslyInStock,
-      markNotified: notifyOutcome.sent || claimedForNotify,
-      clearNotified: stockClearNotified,
-      error: null,
-      listingId: liveListingId,
-      offerSync,
-    });
-    // Mirror Notify Me clear into memory only after DB accepted it.
-    if (stockClearNotified) {
-      watch.lastStockNotifiedAt = null;
+    if (notifyOutcome.sent || claimedForNotify || liveListingId) {
+      await updateManualSupercoinStock({
+        productId: watch.productId,
+        inStock,
+        deliverableCount,
+        checked: Math.max(1, Number(watch.stockChecked ?? 0) || 1),
+        seller: eligible ? seller : null,
+        previouslyInStock,
+        markNotified: notifyOutcome.sent || claimedForNotify,
+        clearNotified: stockClearNotified,
+        error: null,
+        listingId: liveListingId,
+      });
     }
-    if (offerSync.hasBanner === true) watch.hasBanner = true;
-    if (offerSync.eligible === true) watch.eligible = true;
-    if (offerSync.price != null) watch.price = offerSync.price;
-    if (offerSync.coinAmount != null) watch.coinAmount = offerSync.coinAmount;
-    if (offerSync.supercoinPercentage != null) watch.supercoinPercentage = offerSync.supercoinPercentage;
     if (liveListingId) {
       watch.listingId = liveListingId;
       console.log(JSON.stringify({

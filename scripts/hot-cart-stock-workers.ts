@@ -36,7 +36,9 @@ import {
   isHotCartWorkerProcessCommand,
   shouldAttemptHotCartOosEdit,
   chainHotCartPidWork,
+  isHotCartPrimaryNotifyKind,
   shouldClearNotifyClaimOnTelegramFail,
+  shouldPublishHotCartBuyEvent,
   type HotCartReport,
   type HotCartSkuReport,
   workerIdsForCount,
@@ -107,6 +109,8 @@ type ReportState = {
   skipLogAt: Map<string, number>;
   /** Per-PID chain so fire-and-forget IN/OOS handlers never overlap. */
   notifyInflight: Map<string, Promise<void>>;
+  /** Buy event already fired this IN wave (survives claim_lost / TG fail). */
+  buyPublishedWave: Map<string, boolean>;
 };
 
 function ensureSku(
@@ -547,6 +551,7 @@ async function maybeOosEditOnCartOut(
   if (!shouldAttemptHotCartOosEdit(item)) {
     if (item.previouslyInStock) {
       item.previouslyInStock = false;
+      state.buyPublishedWave.delete(item.productId.trim().toUpperCase());
       await updateManualSupercoinStock({
         productId: item.productId,
         inStock: false,
@@ -608,6 +613,7 @@ async function maybeOosEditOnCartOut(
     item.lastStockNotifiedAt = null;
     item.previouslyInStock = false;
     item.lastTelegramMessageId = flicker.messageId;
+    state.buyPublishedWave.delete(item.productId.trim().toUpperCase());
     try {
       await publishExtensionAutoBuyEvent({
         action: 'cancel',
@@ -714,6 +720,26 @@ async function maybeTelegramOnCartIn(
     return { notified: false, skipReason: 'already_alerted' };
   }
 
+  // Cart owns first_stock/restock only — Rest handles reminder/price_change TG.
+  if (!isHotCartPrimaryNotifyKind(decision.kind)) {
+    await updateManualSupercoinStock({
+      productId: item.productId,
+      inStock: true,
+      deliverableCount: 0,
+      checked: 0,
+      seller,
+      previouslyInStock: true,
+    }).catch(() => undefined);
+    if (shouldLogSkip(state, item.productId, `cart_skip_${decision.kind}`)) {
+      console.log(JSON.stringify({
+        event: 'hot_cart_skip',
+        pid: item.productId,
+        reason: `cart_skip_${decision.kind}`,
+      }));
+    }
+    return { notified: false, skipReason: `cart_skip_${decision.kind}` };
+  }
+
   if (dryRun) {
     console.log(JSON.stringify({
       event: 'hot_cart_would_telegram',
@@ -725,22 +751,21 @@ async function maybeTelegramOnCartIn(
     return { notified: false, skipReason: 'dry_run' };
   }
 
-  // Order: affiliate → auto-buy event → claim → TG (event before claim so extension
-  // fires even if Rest wins the double-TG claim lock).
+  // Order: affiliate → auto-buy (once/wave) → claim → TG.
+  // TG fail clears claim so Rest can backup; buyPublishedWave blocks re-buy spam.
   let autoBuyPublished = false;
   let claimed: { lastTelegramMessageId: number | null } | null = null;
+  const waveKey = item.productId.trim().toUpperCase();
   const maybeRollback = async () => {
     if (!claimed) return;
-    if (!shouldClearNotifyClaimOnTelegramFail(autoBuyPublished)) {
-      console.log(JSON.stringify({
-        event: 'hot_cart_claim_kept_after_auto_buy',
-        pid: item.productId,
-        note: 'TG failed but auto-buy already published — keep claim to avoid re-spam',
-      }));
-      return;
-    }
+    if (!shouldClearNotifyClaimOnTelegramFail(autoBuyPublished)) return;
     try {
       await clearManualSupercoinStockNotified(item.productId);
+      console.log(JSON.stringify({
+        event: 'hot_cart_claim_cleared_for_rest_backup',
+        pid: item.productId,
+        autoBuyPublished,
+      }));
     } catch {
       /* ignore */
     }
@@ -770,21 +795,30 @@ async function maybeTelegramOnCartIn(
       return { notified: false, skipReason: 'affiliate_not_ready' };
     }
 
-    try {
-      await publishExtensionAutoBuyEvent({
-        action: 'buy',
-        productId: item.productId,
-        messageId: null,
-        buyUrl,
-        label: live.title || live.label,
-      });
-      autoBuyPublished = true;
-    } catch (error) {
-      console.log(JSON.stringify({
-        event: 'hot_cart_auto_buy_publish_failed',
-        pid: item.productId,
-        error: error instanceof Error ? error.message : String(error),
-      }));
+    const publishBuy = shouldPublishHotCartBuyEvent({
+      kind: decision.kind,
+      buyPublishedThisWave: state.buyPublishedWave.get(waveKey) === true,
+    });
+    if (publishBuy) {
+      try {
+        await publishExtensionAutoBuyEvent({
+          action: 'buy',
+          productId: item.productId,
+          messageId: null,
+          buyUrl,
+          label: live.title || live.label,
+        });
+        autoBuyPublished = true;
+        state.buyPublishedWave.set(waveKey, true);
+      } catch (error) {
+        console.log(JSON.stringify({
+          event: 'hot_cart_auto_buy_publish_failed',
+          pid: item.productId,
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      }
+    } else {
+      autoBuyPublished = state.buyPublishedWave.get(waveKey) === true;
     }
 
     claimed = await claimManualSupercoinStockNotify({
@@ -841,11 +875,22 @@ async function maybeTelegramOnCartIn(
     });
     if (!result.sent) {
       await maybeRollback();
+      await updateManualSupercoinStock({
+        productId: item.productId,
+        inStock: true,
+        deliverableCount: 0,
+        checked: 0,
+        seller,
+        previouslyInStock: true,
+        listingId: lid,
+      }).catch(() => undefined);
+      item.previouslyInStock = true;
       const reason = 'reason' in result ? String(result.reason || 'telegram_skipped') : 'telegram_skipped';
       console.log(JSON.stringify({
         event: 'hot_cart_telegram_skipped',
         pid: item.productId,
         reason,
+        claimClearedForRest: true,
       }));
       return { notified: false, skipReason: reason };
     }
@@ -1068,6 +1113,7 @@ async function main() {
     shards: new Map(),
     skipLogAt: new Map(),
     notifyInflight: new Map(),
+    buyPublishedWave: new Map(),
   };
   writeReport(state, 'running');
 

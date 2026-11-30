@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildAvailabilityProbeOfferSync } from '../src/lib/manual-supercoin-offer-sync';
 
-test('thin page/fetch without high-SC banner preserves catalogue fields', () => {
+test('no high-SC banner clears sticky has_banner/eligible to false', () => {
   const sync = buildAvailabilityProbeOfferSync({
     liveHighScBanner: false,
     offer: {
@@ -17,9 +17,10 @@ test('thin page/fetch without high-SC banner preserves catalogue fields', () => 
       coinAmount: 3014,
     },
   });
-  assert.equal(sync.hasBanner, null);
-  assert.equal(sync.eligible, null);
-  assert.equal(sync.writeBannerText, false);
+  assert.equal(sync.hasBanner, false);
+  assert.equal(sync.eligible, false);
+  assert.equal(sync.writeBannerText, true);
+  assert.equal(sync.bannerText, null);
   assert.equal(sync.session, null);
   assert.equal(sync.price, null);
   assert.equal(sync.coinAmount, null);

@@ -9,10 +9,12 @@ import {
   emptyHotCartReport,
   hotCartWorkerLabel,
   isCartSkipOutcome,
+  isHotCartPrimaryNotifyKind,
   isHotCartWorkerProcessCommand,
   resolveHotCartReportStatus,
   shouldAttemptHotCartOosEdit,
   shouldClearNotifyClaimOnTelegramFail,
+  shouldPublishHotCartBuyEvent,
   workerIdsForCount,
   type HotCartReport,
 } from '../src/lib/hot-cart-stock';
@@ -106,9 +108,19 @@ test('isHotCartWorkerProcessCommand guards --stop', () => {
   assert.equal(isHotCartWorkerProcessCommand(null), false);
 });
 
-test('shouldClearNotifyClaimOnTelegramFail keeps claim after auto-buy publish', () => {
-  assert.equal(shouldClearNotifyClaimOnTelegramFail(true), false);
+test('shouldClearNotifyClaimOnTelegramFail always clears so Rest can backup TG', () => {
+  assert.equal(shouldClearNotifyClaimOnTelegramFail(true), true);
   assert.equal(shouldClearNotifyClaimOnTelegramFail(false), true);
+});
+
+test('cart buy event only for first/restock once per wave', () => {
+  assert.equal(isHotCartPrimaryNotifyKind('first_stock'), true);
+  assert.equal(isHotCartPrimaryNotifyKind('restock'), true);
+  assert.equal(isHotCartPrimaryNotifyKind('reminder'), false);
+  assert.equal(isHotCartPrimaryNotifyKind('price_change'), false);
+  assert.equal(shouldPublishHotCartBuyEvent({ kind: 'first_stock', buyPublishedThisWave: false }), true);
+  assert.equal(shouldPublishHotCartBuyEvent({ kind: 'restock', buyPublishedThisWave: true }), false);
+  assert.equal(shouldPublishHotCartBuyEvent({ kind: 'reminder', buyPublishedThisWave: false }), false);
 });
 
 test('chainHotCartPidWork serializes work per productId', async () => {
