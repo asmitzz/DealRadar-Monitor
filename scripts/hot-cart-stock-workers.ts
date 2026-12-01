@@ -39,6 +39,7 @@ import {
   clampHotWorkerCount,
   decideHotCartLiveBannerGate,
   decideHotCartPreLiveBannerGate,
+  didPeerWinHotCartOosEditClaim,
   isHotCartPageFetchCookieReady,
   HOT_CART_REPORT_FILE,
   HOT_CART_WORKER_MAX,
@@ -618,13 +619,50 @@ async function maybeOosEditOnCartOut(
     fallbackLiveAtMs: liveAtMs,
   });
 
-  if (flicker.action !== 'retracted') return;
+  const waveKey = item.productId.trim().toUpperCase();
+
+  // Rest (or peer cart shard) won atomic OOS claim → no TG edit here, but clear
+  // buyPublishedWave so the next restock can publish auto-buy again.
+  if (flicker.action !== 'retracted') {
+    const live = await refreshBannerGate(item.productId);
+    if (!live) return;
+    if (!didPeerWinHotCartOosEditClaim(live.lastStockNotifiedAt)) {
+      // Transient claim miss — keep wave; refresh memory for retry.
+      item.lastStockNotifiedAt = live.lastStockNotifiedAt;
+      item.lastTelegramMessageId = live.lastTelegramMessageId;
+      item.previouslyInStock = live.previouslyInStock;
+      return;
+    }
+    item.lastStockNotifiedAt = null;
+    item.previouslyInStock = false;
+    item.lastTelegramMessageId = live.lastTelegramMessageId ?? item.lastTelegramMessageId;
+    state.buyPublishedWave.delete(waveKey);
+    await updateManualSupercoinStock({
+      productId: item.productId,
+      inStock: false,
+      deliverableCount: 0,
+      checked: 0,
+      seller: item.seller,
+      previouslyInStock: false,
+      listingId: item.listingId,
+    }).catch(() => undefined);
+    console.log(JSON.stringify({
+      event: 'hot_cart_oos_edit_claimed_elsewhere',
+      pid: item.productId,
+      worker: item.worker,
+      messageId: item.lastTelegramMessageId,
+      buyWaveCleared: true,
+    }));
+    const sku = ensureSku(state, item.worker, item);
+    sku.lastSkipReason = 'oos_claimed_elsewhere';
+    return;
+  }
 
   if (flicker.ok) {
     item.lastStockNotifiedAt = null;
     item.previouslyInStock = false;
     item.lastTelegramMessageId = flicker.messageId;
-    state.buyPublishedWave.delete(item.productId.trim().toUpperCase());
+    state.buyPublishedWave.delete(waveKey);
     try {
       await publishExtensionAutoBuyEvent({
         action: 'cancel',

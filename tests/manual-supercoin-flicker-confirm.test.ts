@@ -5,6 +5,7 @@ import {
   formatManualSupercoinFlickerGoneMessage,
   maybeConfirmOrRetractManualSupercoinFlicker,
   resetManualSupercoinFlickerConfirmForTests,
+  setFlickerOosEditClaimForTests,
 } from '../src/lib/manual-supercoin-flicker-confirm';
 
 test('OOS copy: title → affiliate → Price → SuperCoins → Seller → Tap → timing', () => {
@@ -63,6 +64,22 @@ test('in-stock does nothing; OOS edits via messageId + liveAt (any age)', async 
   delete process.env.TELEGRAM_BOT_TOKEN;
   delete process.env.TELEGRAM_CHAT_ID;
   const t0 = Date.parse('2026-11-22T07:00:00.000Z');
+  // Avoid Postgres in unit tests — claim returns DB stamp (message id preferred).
+  setFlickerOosEditClaimForTests(async (productId) => {
+    if (productId === 'WAT2') {
+      return {
+        lastTelegramMessageId: 42,
+        lastStockNotifiedAt: new Date(t0).toISOString(),
+      };
+    }
+    if (productId === 'WAT3') {
+      return {
+        lastTelegramMessageId: 43,
+        lastStockNotifiedAt: new Date(t0).toISOString(),
+      };
+    }
+    return null;
+  });
 
   const still = await maybeConfirmOrRetractManualSupercoinFlicker({
     productId: 'WAT1',
@@ -89,12 +106,43 @@ test('in-stock does nothing; OOS edits via messageId + liveAt (any age)', async 
     assert.equal(early.ok, false); // telegram not configured
   }
 
-  const noLive = await maybeConfirmOrRetractManualSupercoinFlicker({
+  // Second claim loses → no double edit.
+  setFlickerOosEditClaimForTests(async () => null);
+  const lost = await maybeConfirmOrRetractManualSupercoinFlicker({
+    productId: 'WAT2',
+    inStock: false,
+    nowMs: t0 + 4_000,
+    fallbackMessageId: 42,
+    fallbackLiveAtMs: t0,
+  });
+  assert.equal(lost.action, 'none');
+
+  // Prefer claimed DB message id over stale fallback (Titan race).
+  setFlickerOosEditClaimForTests(async () => ({
+    lastTelegramMessageId: 2615,
+    lastStockNotifiedAt: new Date(t0).toISOString(),
+  }));
+  const preferDb = await maybeConfirmOrRetractManualSupercoinFlicker({
+    productId: 'WAT4',
+    inStock: false,
+    nowMs: t0 + 900,
+    fallbackMessageId: 2538,
+    fallbackLiveAtMs: t0 - 60_000,
+  });
+  assert.equal(preferDb.action, 'retracted');
+  if (preferDb.action === 'retracted') {
+    assert.equal(preferDb.messageId, 2615);
+    assert.equal(preferDb.blinkedMs, 900);
+  }
+
+  setFlickerOosEditClaimForTests(async () => null);
+  const noClaim = await maybeConfirmOrRetractManualSupercoinFlicker({
     productId: 'WAT3',
     inStock: false,
     nowMs: t0 + 90_000,
     fallbackMessageId: 43,
     fallbackLiveAtMs: null,
   });
-  assert.equal(noLive.action, 'none');
+  assert.equal(noClaim.action, 'none');
+  resetManualSupercoinFlickerConfirmForTests();
 });

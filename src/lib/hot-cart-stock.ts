@@ -200,6 +200,15 @@ export function shouldAttemptHotCartOosEdit(input: {
   return Number.isFinite(Date.parse(input.lastStockNotifiedAt));
 }
 
+/**
+ * After cart calls flicker and gets `action: 'none'`, refresh DB:
+ * stamp cleared → Rest (or peer) won OOS claim — clear buy wave for next restock.
+ * stamp still set → transient claim miss; keep wave and retry later.
+ */
+export function didPeerWinHotCartOosEditClaim(dbLastStockNotifiedAt: string | null | undefined): boolean {
+  return !dbLastStockNotifiedAt;
+}
+
 export type DbAlertGateInput = {
   hasBanner: boolean;
   eligible: boolean;

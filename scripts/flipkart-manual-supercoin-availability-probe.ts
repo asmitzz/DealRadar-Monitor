@@ -428,14 +428,15 @@ async function applyProbeStockAndMaybeNotify(input: {
     ? Math.max(1, Number(watch.stockDeliverableCount ?? 0) || 1)
     : 0;
 
-  // Hot-band SKUs: cart owns buy/cancel + OOS TG edit. Rest only refreshes
-  // stock/banner and may backup TG (no clearNotified / no second auto-buy).
+  // Hot-band SKUs: cart owns buy/cancel + primary stock poll. Rest refreshes
+  // stock/banner, may backup TG, and may OOS-edit too — flicker claim is atomic
+  // so cart+Rest cannot double-edit the same caption (no clearNotified / no second buy).
   const hotBandOwnedByCart = isAvailabilityProbeHotWorker(watch.probeWorker);
 
   // Stock alert already posted → if buyable flips off: edit that caption to
   // stock body + ⏱️ Went out of stock in … (never delete). No confirm window.
-  // Skip for Hot-band — cart OOS path owns edit/cancel (avoids claim wipe + cancel race).
-  if (telegramEnabled && !skipOosSideEffects && !hotBandOwnedByCart) {
+  // Hot-band included: claimManualSupercoinOosEdit dedupes vs cart.
+  if (telegramEnabled && !skipOosSideEffects) {
     const liveAtMs = watch.lastStockNotifiedAt
       ? Date.parse(watch.lastStockNotifiedAt)
       : NaN;

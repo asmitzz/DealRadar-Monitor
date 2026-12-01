@@ -9,6 +9,44 @@ import {
 /** Avoid re-hitting Telegram every probe pass after a successful OOS edit. */
 const retractedMessageIds = new Set<number>();
 
+type OosEditClaim = {
+  lastTelegramMessageId: number | null;
+  lastStockNotifiedAt: string;
+};
+
+/** Production: DB atomic claim. Tests override via {@link setFlickerOosEditClaimForTests}. */
+let claimOosEditFn: (productId: string) => Promise<OosEditClaim | null> = async (productId) => {
+  const watches = await import('./manual-supercoin-watches');
+  return watches.claimManualSupercoinOosEdit(productId);
+};
+
+/** Restore prior notify stamp after a failed edit / invalid claim payload. */
+async function restoreOosEditStamp(
+  productId: string,
+  notifiedAt: string | null | undefined,
+  messageId?: number | null,
+) {
+  const watches = await import('./manual-supercoin-watches');
+  if (notifiedAt) {
+    await watches.restoreManualSupercoinStockNotifiedAt(productId, notifiedAt).catch(() => undefined);
+  } else {
+    await watches.markManualSupercoinStockNotified(productId).catch(() => undefined);
+  }
+  if (messageId != null && Number.isFinite(messageId)) {
+    await watches.setManualSupercoinTelegramMessageId(productId, messageId).catch(() => undefined);
+  }
+}
+
+/** Test helper — inject claim without hitting Postgres. */
+export function setFlickerOosEditClaimForTests(
+  fn: ((productId: string) => Promise<OosEditClaim | null>) | null,
+) {
+  claimOosEditFn = fn ?? (async (productId) => {
+    const watches = await import('./manual-supercoin-watches');
+    return watches.claimManualSupercoinOosEdit(productId);
+  });
+}
+
 function isTelegramNotModified(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /message is not modified/i.test(message);
@@ -28,6 +66,7 @@ export function availabilityProbeFlickerConfirmEnabled(env: NodeJS.ProcessEnv = 
 /** Test helper. */
 export function resetManualSupercoinFlickerConfirmForTests() {
   retractedMessageIds.clear();
+  setFlickerOosEditClaimForTests(null);
 }
 
 /**
@@ -221,7 +260,9 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
  * - Still in stock → no-op
  * - OOS after a real stock notify → edit that Telegram message (never delete)
  *
- * Uses DB `last_telegram_message_id` + `last_stock_notified_at` (no 12s confirm window).
+ * Cart + Rest both call this for Hot-band. Atomic `claimManualSupercoinOosEdit`
+ * clears `last_stock_notified_at` first so only one process edits (no double edit).
+ * Prefers DB message id from the claim (avoids stale in-memory / old TG ids).
  */
 export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
   productId: string;
@@ -252,14 +293,36 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
   if (!availabilityProbeOosEditEnabled()) return { action: 'none' };
   if (input.inStock) return { action: 'none' };
 
-  const messageId = input.fallbackMessageId != null && Number.isFinite(input.fallbackMessageId)
+  // Claim first — second cart/Rest caller loses and skips (no double TG edit).
+  const claimed = await claimOosEditFn(input.productId).catch(() => null);
+  if (!claimed) return { action: 'none' };
+
+  const claimedMessageId = claimed.lastTelegramMessageId != null
+    && Number.isFinite(Number(claimed.lastTelegramMessageId))
+    ? Number(claimed.lastTelegramMessageId)
+    : null;
+  const fallbackMessageId = input.fallbackMessageId != null && Number.isFinite(input.fallbackMessageId)
     ? Number(input.fallbackMessageId)
     : null;
-  const liveAtMs = input.fallbackLiveAtMs != null && Number.isFinite(input.fallbackLiveAtMs)
+  // DB claim id wins over stale worker memory (Titan #2615 vs old #2538 race).
+  const messageId = claimedMessageId ?? fallbackMessageId;
+  const claimedLiveAtMs = Date.parse(claimed.lastStockNotifiedAt);
+  const fallbackLiveAtMs = input.fallbackLiveAtMs != null && Number.isFinite(input.fallbackLiveAtMs)
     ? Number(input.fallbackLiveAtMs)
     : null;
-  if (messageId == null || liveAtMs == null) return { action: 'none' };
-  if (retractedMessageIds.has(messageId)) return { action: 'none' };
+  const liveAtMs = Number.isFinite(claimedLiveAtMs) ? claimedLiveAtMs : fallbackLiveAtMs;
+  if (messageId == null || liveAtMs == null || !Number.isFinite(liveAtMs)) {
+    await restoreOosEditStamp(
+      input.productId,
+      claimed.lastStockNotifiedAt,
+      claimedMessageId ?? fallbackMessageId,
+    );
+    return { action: 'none' };
+  }
+  if (retractedMessageIds.has(messageId)) {
+    // Already edited in this process; stamp stays cleared.
+    return { action: 'none' };
+  }
 
   const now = input.nowMs ?? Date.now();
   const age = Math.max(0, now - liveAtMs);
@@ -278,6 +341,8 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
   const error = edit.edited ? undefined : ('error' in edit ? edit.error : edit.reason);
 
   if (!ok) {
+    // Allow cart/Rest retry — put the prior live stamp back (not now()).
+    await restoreOosEditStamp(input.productId, claimed.lastStockNotifiedAt, messageId);
     return {
       action: 'retracted',
       mode: 'edited',
@@ -289,8 +354,8 @@ export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
     };
   }
 
+  retractedMessageIds.add(messageId);
   const watches = await import('./manual-supercoin-watches');
-  await watches.clearManualSupercoinStockNotified(input.productId).catch(() => undefined);
   await watches.setManualSupercoinTelegramMessageId(input.productId, messageId).catch(() => undefined);
 
   return {

@@ -992,6 +992,27 @@ export async function markManualSupercoinStockNotified(productId: string) {
 }
 
 /**
+ * Put back a prior notify stamp after a failed OOS Telegram edit (keeps blink timing).
+ * Prefer this over {@link markManualSupercoinStockNotified} which would reset to now().
+ */
+export async function restoreManualSupercoinStockNotifiedAt(
+  productId: string,
+  notifiedAt: string | Date,
+) {
+  const at = notifiedAt instanceof Date ? notifiedAt.toISOString() : String(notifiedAt || '').trim();
+  if (!at || !Number.isFinite(Date.parse(at))) {
+    await markManualSupercoinStockNotified(productId);
+    return;
+  }
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET last_stock_notified_at = $2::timestamptz, updated_at = now()
+     WHERE product_id = $1`,
+    [productId, at],
+  );
+}
+
+/**
  * Atomic Telegram notify claim — only one probe pass can win.
  * Prevents duplicate channel posts when last_stock_notified_at was cleared or
  * several passes still see a stale in-memory null.
@@ -1038,6 +1059,48 @@ export async function clearManualSupercoinStockNotified(productId: string) {
      WHERE product_id = $1`,
     [productId],
   );
+}
+
+/**
+ * Atomic OOS-edit claim for cart + Rest (Hot-band backup).
+ * Clears `last_stock_notified_at` only if still set — one winner edits TG;
+ * losers see null and skip (no double caption edit).
+ */
+export async function claimManualSupercoinOosEdit(productId: string): Promise<{
+  lastTelegramMessageId: number | null;
+  lastStockNotifiedAt: string;
+} | null> {
+  const result = await db.query<{
+    lastTelegramMessageId: number | null;
+    lastStockNotifiedAt: Date | string;
+  }>(
+    `WITH claimed AS (
+       SELECT product_id, last_telegram_message_id, last_stock_notified_at
+       FROM flipkart_manual_supercoin_watches
+       WHERE product_id = $1
+         AND last_stock_notified_at IS NOT NULL
+       FOR UPDATE
+     ),
+     updated AS (
+       UPDATE flipkart_manual_supercoin_watches AS w
+       SET last_stock_notified_at = NULL, updated_at = now()
+       FROM claimed c
+       WHERE w.product_id = c.product_id
+       RETURNING c.last_telegram_message_id AS "lastTelegramMessageId",
+                 c.last_stock_notified_at AS "lastStockNotifiedAt"
+     )
+     SELECT * FROM updated`,
+    [productId],
+  );
+  const row = result.rows[0];
+  if (!row?.lastStockNotifiedAt) return null;
+  const at = row.lastStockNotifiedAt instanceof Date
+    ? row.lastStockNotifiedAt.toISOString()
+    : String(row.lastStockNotifiedAt);
+  return {
+    lastTelegramMessageId: row.lastTelegramMessageId,
+    lastStockNotifiedAt: at,
+  };
 }
 
 export async function updateManualSupercoinStock(input: {

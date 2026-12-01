@@ -7,6 +7,7 @@ import {
   decideDbAlertGate,
   decideHotCartLiveBannerGate,
   decideHotCartPreLiveBannerGate,
+  didPeerWinHotCartOosEditClaim,
   isHotCartPageFetchCookieReady,
   decorateHotCartReport,
   emptyHotCartReport,
@@ -39,6 +40,13 @@ test('shouldAttemptHotCartOosEdit needs live message + notify stamp', () => {
     lastTelegramMessageId: 2526,
     lastStockNotifiedAt: 'not-a-date',
   }), false);
+});
+
+test('didPeerWinHotCartOosEditClaim when DB notify stamp cleared', () => {
+  assert.equal(didPeerWinHotCartOosEditClaim(null), true);
+  assert.equal(didPeerWinHotCartOosEditClaim(undefined), true);
+  assert.equal(didPeerWinHotCartOosEditClaim(''), true);
+  assert.equal(didPeerWinHotCartOosEditClaim('2026-12-01T10:00:00.000Z'), false);
 });
 
 test('hotCartWorkerLabel maps shard ids to Hot/Rest bands', () => {
