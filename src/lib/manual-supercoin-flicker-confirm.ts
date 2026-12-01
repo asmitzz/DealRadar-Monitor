@@ -260,8 +260,9 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
  * - Still in stock → no-op
  * - OOS after a real stock notify → edit that Telegram message (never delete)
  *
- * Cart + Rest both call this for Hot-band. Atomic `claimManualSupercoinOosEdit`
- * clears `last_stock_notified_at` first so only one process edits (no double edit).
+ * Cart calls this for Hot-band. Rest does not OOS-edit Hot SKUs.
+ * Atomic `claimManualSupercoinOosEdit` clears `last_stock_notified_at` first so
+ * only one process edits (no double edit).
  * Prefers DB message id from the claim (avoids stale in-memory / old TG ids).
  * Claim itself requires a non-null DB message id — stock-notify clears the id
  * until the new TG post lands, so OOS cannot edit a prior alert mid-flight.

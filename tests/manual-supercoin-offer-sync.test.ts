@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildAvailabilityProbeOfferSync } from '../src/lib/manual-supercoin-offer-sync';
+import { buildAvailabilityProbeOfferSync, nextHotBannerClear } from '../src/lib/manual-supercoin-offer-sync';
 
 test('no high-SC banner clears sticky has_banner/eligible to false', () => {
   const sync = buildAvailabilityProbeOfferSync({
@@ -85,4 +85,16 @@ test('offer session in is written; out-of-login offer does not promote eligible 
   assert.equal(sync.session, 'out');
   assert.equal(sync.hasBanner, true);
   assert.equal(sync.eligible, false);
+});
+
+test('hot banner clear waits for two consecutive misses', () => {
+  const first = nextHotBannerClear({ sawBanner: false, streak: 0 });
+  assert.equal(first.clearBanner, false);
+  assert.equal(first.streak, 1);
+  const second = nextHotBannerClear({ sawBanner: false, streak: first.streak });
+  assert.equal(second.clearBanner, true);
+  assert.equal(second.streak, 2);
+  const back = nextHotBannerClear({ sawBanner: true, streak: second.streak });
+  assert.equal(back.clearBanner, false);
+  assert.equal(back.streak, 0);
 });

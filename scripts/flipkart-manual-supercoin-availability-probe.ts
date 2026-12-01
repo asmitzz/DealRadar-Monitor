@@ -25,7 +25,7 @@ import {
   readProductHtmlOffer,
   readProductPageSeller,
 } from '../src/lib/flipkart-supercoins';
-import { buildAvailabilityProbeOfferSync } from '../src/lib/manual-supercoin-offer-sync';
+import { buildAvailabilityProbeOfferSync, nextHotBannerClear } from '../src/lib/manual-supercoin-offer-sync';
 import {
   maybeConfirmOrRetractManualSupercoinFlicker,
 } from '../src/lib/manual-supercoin-flicker-confirm';
@@ -52,6 +52,7 @@ import {
   markManualSupercoinStockNotified,
   setManualSupercoinTelegramMessageId,
   shouldSendManualScanTelegram,
+  updateManualSupercoinBannerFields,
   updateManualSupercoinStock,
   type ManualSupercoinWatch,
 } from '../src/lib/manual-supercoin-watches';
@@ -103,6 +104,8 @@ const pidPath = path.join(process.cwd(), probePaths.pidFile);
 
 /** In-memory N-pass streaks for notify_debounce watches (lost on restart — OK). Default N=2. */
 const notifyDebounceStreaks = new Map<string, ManualSupercoinNotifyDebounceStreak>();
+/** Hot Rest banner misses. Cleared when a pass sees the banner. Lost on restart — OK. */
+const hotBannerMissStreaks = new Map<string, number>();
 
 /**
  * Cross-pass notify cadence for overlapping fetch/post (hot 1-SKU).
@@ -313,7 +316,7 @@ async function loadProbeWatches(): Promise<ProbeWatch[]> {
     .filter(watch => watch.scanNotify !== false);
 
   // Rest shards also page_fetch a hash-share of Hot-band SKUs (probe_worker stays
-  // Hot for cart). Full stock/banner DB + claim/TG backup if cart missed claim.
+  // Hot for cart). Banner, price, and coins only — cart owns stock, TG, OOS edit, and events.
   let base = owned;
   if (isAvailabilityProbeRestWorker(PROBE_WORKER)) {
     const hotBand = (await listManualSupercoinWatches({
@@ -428,14 +431,43 @@ async function applyProbeStockAndMaybeNotify(input: {
     ? Math.max(1, Number(watch.stockDeliverableCount ?? 0) || 1)
     : 0;
 
-  // Hot-band SKUs: cart owns buy/cancel + primary stock poll. Rest refreshes
-  // stock/banner, may backup TG, and may OOS-edit too — flicker claim is atomic
-  // so cart+Rest cannot double-edit the same caption (no clearNotified / no second buy).
+  // Hot-band: cart owns stock, in-stock TG, OOS edit, and buy/cancel.
+  // Rest writes banner, price, and coins only.
   const hotBandOwnedByCart = isAvailabilityProbeHotWorker(watch.probeWorker);
+  if (hotBandOwnedByCart) {
+    const offerSync = buildAvailabilityProbeOfferSync({
+      liveHighScBanner,
+      offer,
+      watch,
+    });
+    const sawBanner = offerSync.hasBanner === true;
+    const bannerClear = nextHotBannerClear({
+      sawBanner,
+      streak: hotBannerMissStreaks.get(watch.productId) ?? 0,
+    });
+    if (bannerClear.streak === 0) hotBannerMissStreaks.delete(watch.productId);
+    else hotBannerMissStreaks.set(watch.productId, bannerClear.streak);
+    const writeBanner = sawBanner || bannerClear.clearBanner;
+    await updateManualSupercoinBannerFields({
+      productId: watch.productId,
+      hasBanner: writeBanner ? offerSync.hasBanner : null,
+      eligible: writeBanner ? offerSync.eligible : null,
+      writeBannerText: writeBanner && offerSync.writeBannerText,
+      bannerText: offerSync.bannerText,
+      price: offerSync.price,
+      coinAmount: offerSync.coinAmount,
+      supercoinPercentage: offerSync.supercoinPercentage,
+    });
+    if (writeBanner && offerSync.hasBanner != null) watch.hasBanner = offerSync.hasBanner;
+    if (writeBanner && offerSync.eligible != null) watch.eligible = offerSync.eligible;
+    if (offerSync.price != null) watch.price = offerSync.price;
+    if (offerSync.coinAmount != null) watch.coinAmount = offerSync.coinAmount;
+    if (offerSync.supercoinPercentage != null) watch.supercoinPercentage = offerSync.supercoinPercentage;
+    return { sent: false, reason: 'hot_cart_owns_notify' };
+  }
 
   // Stock alert already posted → if buyable flips off: edit that caption to
   // stock body + ⏱️ Went out of stock in … (never delete). No confirm window.
-  // Hot-band included: claimManualSupercoinOosEdit dedupes vs cart.
   if (telegramEnabled && !skipOosSideEffects) {
     const liveAtMs = watch.lastStockNotifiedAt
       ? Date.parse(watch.lastStockNotifiedAt)
@@ -555,6 +587,8 @@ async function applyProbeStockAndMaybeNotify(input: {
     notifyOutcome = { sent: false, reason: 'scan_notify_disabled' };
   } else if (isBrillareManualSupercoinWatch(watch)) {
     notifyOutcome = { sent: false, reason: 'brillare_digest_group' };
+  } else if (hotBandOwnedByCart) {
+    notifyOutcome = { sent: false, reason: 'hot_cart_owns_notify' };
   } else if (!eligible) {
     notifyOutcome = { sent: false, reason: 'not_eligible' };
   } else if (!inStock) {
@@ -1017,6 +1051,7 @@ async function main() {
                   && notifyResult.reason !== 'not_eligible'
                   && notifyResult.reason !== 'notify_debounced'
                   && notifyResult.reason !== 'flicker_pending'
+                  && notifyResult.reason !== 'hot_cart_owns_notify'
                 ) {
                   console.log(JSON.stringify({
                     event: 'availability_telegram_skipped',

@@ -108,3 +108,21 @@ export function buildAvailabilityProbeOfferSync(input: {
       : null,
   };
 }
+
+/** Consecutive Hot Rest passes with no high-SC banner before clearing catalogue flags. */
+export const HOT_BANNER_CLEAR_PASSES = 2;
+
+/**
+ * Rest may promote a Hot banner immediately. A single miss must not clear
+ * has_banner / eligible while cart still treats the SKU as in stock.
+ */
+export function nextHotBannerClear(input: {
+  sawBanner: boolean;
+  streak: number;
+  requiredPasses?: number;
+}): { streak: number; clearBanner: boolean } {
+  if (input.sawBanner) return { streak: 0, clearBanner: false };
+  const required = Math.max(1, input.requiredPasses ?? HOT_BANNER_CLEAR_PASSES);
+  const streak = Math.max(0, input.streak) + 1;
+  return { streak, clearBanner: streak >= required };
+}

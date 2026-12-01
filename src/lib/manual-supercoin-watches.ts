@@ -785,6 +785,42 @@ export async function setManualSupercoinTelegramMessageId(
   );
 }
 
+/** Rest page/fetch of a Hot SKU: banner, price, and coins. Stock and notify stay with cart. */
+export async function updateManualSupercoinBannerFields(input: {
+  productId: string;
+  hasBanner: boolean | null;
+  eligible: boolean | null;
+  writeBannerText?: boolean;
+  bannerText?: string | null;
+  price?: number | null;
+  coinAmount?: number | null;
+  supercoinPercentage?: number | null;
+}) {
+  await db.query(
+    `UPDATE flipkart_manual_supercoin_watches
+     SET has_banner = COALESCE($2, has_banner),
+         eligible = COALESCE($3, eligible),
+         banner_text = CASE WHEN $4::boolean THEN $5 ELSE banner_text END,
+         price = COALESCE($6, price),
+         coin_amount = COALESCE($7, coin_amount),
+         supercoin_percentage = COALESCE($8, supercoin_percentage),
+         updated_at = now()
+     WHERE product_id = $1`,
+    [
+      input.productId,
+      input.hasBanner,
+      input.eligible,
+      Boolean(input.writeBannerText),
+      input.writeBannerText ? (input.bannerText ?? null) : null,
+      input.price != null && Number.isFinite(input.price) ? input.price : null,
+      input.coinAmount != null && Number.isFinite(input.coinAmount) ? input.coinAmount : null,
+      input.supercoinPercentage != null && Number.isFinite(input.supercoinPercentage)
+        ? input.supercoinPercentage
+        : null,
+    ],
+  );
+}
+
 /** Catalogue / scan / View locations / Post to Telegram — one URL builder. */
 export function manualSupercoinWatchPageUrl(
   watch: Pick<ManualSupercoinWatch, 'productUrl' | 'sourceShortUrl'>
@@ -1092,7 +1128,7 @@ export async function clearManualSupercoinStockNotified(
 }
 
 /**
- * Atomic OOS-edit claim for cart + Rest (Hot-band backup).
+ * Atomic OOS-edit claim. Hot-band edits come from cart; Rest uses this for its own SKUs.
  * Clears `last_stock_notified_at` only if still set — one winner edits TG;
  * losers see null and skip (no double caption edit).
  *
