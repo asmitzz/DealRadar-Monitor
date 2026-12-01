@@ -114,10 +114,10 @@ export async function runManualSupercoinOutboxSender() {
       // Cadence advances only after the row is marked sent.
       // A crash between Telegram accept and this update can resend once (at-least-once).
       if (marked) {
-        await markManualSupercoinStockNotified(payload.productId).catch(() => undefined);
         if (result.messageId != null) {
           await setManualSupercoinTelegramMessageId(payload.productId, result.messageId).catch(() => undefined);
         }
+        await markManualSupercoinStockNotified(payload.productId).catch(() => undefined);
       }
       console.log(JSON.stringify({
         event: 'outbox_sent',

@@ -580,15 +580,17 @@ async function applyProbeStockAndMaybeNotify(input: {
     } else {
       claimedForNotify = true;
       watch.lastStockNotifiedAt = new Date().toISOString();
-      if (claimed.lastTelegramMessageId != null) {
-        watch.lastTelegramMessageId = claimed.lastTelegramMessageId;
-      }
+      // Claim nulled DB message id — keep prior id only for previousMessageId / rollback.
+      const previousTelegramMessageId = claimed.lastTelegramMessageId;
+      watch.lastTelegramMessageId = null;
       const rollbackNotified = async () => {
         let cleared = false;
         let lastError: string | undefined;
         for (let attempt = 0; attempt < 3; attempt += 1) {
           try {
-            await clearManualSupercoinStockNotified(watch.productId);
+            await clearManualSupercoinStockNotified(watch.productId, {
+              restoreTelegramMessageId: previousTelegramMessageId,
+            });
             cleared = true;
             break;
           } catch (error) {
@@ -597,6 +599,7 @@ async function applyProbeStockAndMaybeNotify(input: {
         }
         if (cleared) {
           watch.lastStockNotifiedAt = null;
+          watch.lastTelegramMessageId = previousTelegramMessageId;
           claimedForNotify = false;
         } else {
           // Keep claim stamp in DB + memory so this pass cannot look "unsent".
@@ -676,10 +679,16 @@ async function applyProbeStockAndMaybeNotify(input: {
           imageUrl: offer.imageUrl ?? watch.imageUrl,
           telegramPhotoFileId: watch.telegramPhotoFileId,
           telegramPhotoSourceUrl: watch.telegramPhotoSourceUrl,
-          previousMessageId: watch.lastTelegramMessageId,
+          previousMessageId: previousTelegramMessageId,
         });
         if (result.sent) {
           telegramMessageId = result.messageId ?? null;
+          // Write new message id BEFORE stamp refresh — OOS claim needs both and
+          // must not edit a prior alert id while this post is in flight.
+          if (result.messageId != null) {
+            await setManualSupercoinTelegramMessageId(watch.productId, result.messageId).catch(() => undefined);
+            watch.lastTelegramMessageId = result.messageId;
+          }
           // Unconditional re-stamp ASAP so a later stock-write failure cannot re-alert.
           await markManualSupercoinStockNotified(watch.productId).catch(() => undefined);
           watch.lastStockNotifiedAt = new Date().toISOString();

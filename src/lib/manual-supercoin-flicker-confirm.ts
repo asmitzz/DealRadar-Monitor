@@ -263,6 +263,8 @@ export async function editManualSupercoinFlickerGoneMessage(input: {
  * Cart + Rest both call this for Hot-band. Atomic `claimManualSupercoinOosEdit`
  * clears `last_stock_notified_at` first so only one process edits (no double edit).
  * Prefers DB message id from the claim (avoids stale in-memory / old TG ids).
+ * Claim itself requires a non-null DB message id — stock-notify clears the id
+ * until the new TG post lands, so OOS cannot edit a prior alert mid-flight.
  */
 export async function maybeConfirmOrRetractManualSupercoinFlicker(input: {
   productId: string;

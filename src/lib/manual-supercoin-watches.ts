@@ -1017,6 +1017,10 @@ export async function restoreManualSupercoinStockNotifiedAt(
  * Prevents duplicate channel posts when last_stock_notified_at was cleared or
  * several passes still see a stale in-memory null.
  *
+ * Clears `last_telegram_message_id` until the new TG message id is written so
+ * OOS-edit cannot race on the previous alert id (Titan #2651 / #2615 class).
+ * Returns the prior message id for previousMessageId / TG-fail restore.
+ *
  * allowRestock: previously_in_stock flipped false (thin/no-banner OOS does not
  * clear last_stock_notified_at) then buyable again — must claim even with a
  * recent last stamp. 5s debounce stops same-wave double posts.
@@ -1031,28 +1035,54 @@ export async function claimManualSupercoinStockNotify(input: {
   const intervalMs = Math.max(0, Math.trunc(input.intervalMs ?? 0));
   const allowRestock = input.allowRestock === true;
   const result = await db.query<{ lastTelegramMessageId: number | null }>(
-    `UPDATE flipkart_manual_supercoin_watches
-     SET last_stock_notified_at = now(), updated_at = now()
-     WHERE product_id = $1
-       AND (
-         last_stock_notified_at IS NULL
-         OR (
-           $2::bigint > 0
-           AND last_stock_notified_at <= (now() - ($2::text || ' milliseconds')::interval)
+    `WITH claimed AS (
+       SELECT product_id, last_telegram_message_id
+       FROM flipkart_manual_supercoin_watches
+       WHERE product_id = $1
+         AND (
+           last_stock_notified_at IS NULL
+           OR (
+             $2::bigint > 0
+             AND last_stock_notified_at <= (now() - ($2::text || ' milliseconds')::interval)
+           )
+           OR (
+             $3::boolean IS TRUE
+             AND last_stock_notified_at <= (now() - interval '5 seconds')
+           )
          )
-         OR (
-           $3::boolean IS TRUE
-           AND last_stock_notified_at <= (now() - interval '5 seconds')
-         )
-       )
-     RETURNING last_telegram_message_id AS "lastTelegramMessageId"`,
+       FOR UPDATE
+     ),
+     updated AS (
+       UPDATE flipkart_manual_supercoin_watches AS w
+       SET last_stock_notified_at = now(),
+           last_telegram_message_id = NULL,
+           updated_at = now()
+       FROM claimed c
+       WHERE w.product_id = c.product_id
+       RETURNING c.last_telegram_message_id AS "lastTelegramMessageId"
+     )
+     SELECT * FROM updated`,
     [input.productId, intervalMs, allowRestock],
   );
   return result.rows[0] ?? null;
 }
 
 /** Roll back notify timestamp when Telegram send fails after an optimistic mark. */
-export async function clearManualSupercoinStockNotified(productId: string) {
+export async function clearManualSupercoinStockNotified(
+  productId: string,
+  opts?: { restoreTelegramMessageId?: number | null },
+) {
+  if (opts && Object.prototype.hasOwnProperty.call(opts, 'restoreTelegramMessageId')) {
+    await db.query(
+      `UPDATE flipkart_manual_supercoin_watches
+       SET last_stock_notified_at = NULL,
+           last_telegram_message_id = $2,
+           updated_at = now()
+       WHERE product_id = $1`,
+      [productId, opts.restoreTelegramMessageId ?? null],
+    );
+    return;
+  }
   await db.query(
     `UPDATE flipkart_manual_supercoin_watches
      SET last_stock_notified_at = NULL, updated_at = now()
@@ -1065,6 +1095,9 @@ export async function clearManualSupercoinStockNotified(productId: string) {
  * Atomic OOS-edit claim for cart + Rest (Hot-band backup).
  * Clears `last_stock_notified_at` only if still set — one winner edits TG;
  * losers see null and skip (no double caption edit).
+ *
+ * Requires a non-null `last_telegram_message_id` so in-flight stock notifies
+ * (stamp set, message id cleared until post lands) cannot OOS-edit a stale id.
  */
 export async function claimManualSupercoinOosEdit(productId: string): Promise<{
   lastTelegramMessageId: number | null;
@@ -1079,6 +1112,7 @@ export async function claimManualSupercoinOosEdit(productId: string): Promise<{
        FROM flipkart_manual_supercoin_watches
        WHERE product_id = $1
          AND last_stock_notified_at IS NOT NULL
+         AND last_telegram_message_id IS NOT NULL
        FOR UPDATE
      ),
      updated AS (

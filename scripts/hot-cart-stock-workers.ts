@@ -923,7 +923,10 @@ async function maybeTelegramOnCartIn(
     if (!claimed) return;
     if (!shouldClearNotifyClaimOnTelegramFail(autoBuyPublished)) return;
     try {
-      await clearManualSupercoinStockNotified(item.productId);
+      await clearManualSupercoinStockNotified(item.productId, {
+        restoreTelegramMessageId: claimed.lastTelegramMessageId,
+      });
+      item.lastTelegramMessageId = claimed.lastTelegramMessageId;
       console.log(JSON.stringify({
         event: 'hot_cart_claim_cleared_for_rest_backup',
         pid: item.productId,
@@ -1011,6 +1014,10 @@ async function maybeTelegramOnCartIn(
       }
       return { notified: false, skipReason: 'claim_lost' };
     }
+    // Claim cleared DB message id — block OOS-edit until the new TG id is written.
+    const previousMessageId = claimed.lastTelegramMessageId;
+    item.lastTelegramMessageId = null;
+    live.lastTelegramMessageId = null;
 
     const text = formatManualSupercoinStockTelegramMessage({
       label: live.label || live.title || item.productId,
@@ -1034,7 +1041,7 @@ async function maybeTelegramOnCartIn(
       imageUrl: live.imageUrl,
       telegramPhotoFileId: live.telegramPhotoFileId,
       telegramPhotoSourceUrl: live.telegramPhotoSourceUrl,
-      previousMessageId: live.lastTelegramMessageId ?? claimed.lastTelegramMessageId,
+      previousMessageId,
     });
     if (!result.sent) {
       await maybeRollback();
@@ -1058,10 +1065,13 @@ async function maybeTelegramOnCartIn(
       return { notified: false, skipReason: reason };
     }
 
-    await markManualSupercoinStockNotified(item.productId).catch(() => undefined);
+    // Message id BEFORE stamp refresh — OOS claim requires both; id must be current.
     if (result.messageId != null) {
       await setManualSupercoinTelegramMessageId(item.productId, result.messageId).catch(() => undefined);
+      item.lastTelegramMessageId = result.messageId;
+      live.lastTelegramMessageId = result.messageId;
     }
+    await markManualSupercoinStockNotified(item.productId).catch(() => undefined);
     await updateManualSupercoinStock({
       productId: item.productId,
       inStock: true,
