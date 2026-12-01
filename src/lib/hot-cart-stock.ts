@@ -225,6 +225,43 @@ export function decideDbAlertGate(input: DbAlertGateInput): { ok: boolean; reaso
   return { ok: true, reason: 'ok' };
 }
 
+/**
+ * Cheap pre-checks before paying for live page_fetch SC recheck on cart IN.
+ * Banner/eligible come from live parse later — not DB.
+ */
+export function decideHotCartPreLiveBannerGate(input: {
+  scanNotify: boolean;
+  seller: string | null | undefined;
+  isBrillare: boolean;
+}): { ok: boolean; reason: Exclude<DbAlertGateReason, 'no_banner' | 'not_eligible'> } {
+  if (!input.scanNotify) return { ok: false, reason: 'scan_notify_off' };
+  if (input.isBrillare) return { ok: false, reason: 'brillare' };
+  if (!String(input.seller || '').trim()) return { ok: false, reason: 'no_seller' };
+  return { ok: true, reason: 'ok' };
+}
+
+/**
+ * After a successful page/fetch parse on cart IN → TG path.
+ * `liveHighScBanner` is probe `signals.banner` (high-SC loot text), not Notify Me.
+ */
+export function decideHotCartLiveBannerGate(liveHighScBanner: boolean): {
+  ok: boolean;
+  reason: 'ok' | 'no_banner';
+} {
+  if (!liveHighScBanner) return { ok: false, reason: 'no_banner' };
+  return { ok: true, reason: 'ok' };
+}
+
+/**
+ * Logged-out page/fetch usually has no SuperCoins text → false "no banner".
+ * Require a real Flipkart cookie before treating a miss as confident clear.
+ */
+export function isHotCartPageFetchCookieReady(cookie: string | null | undefined): boolean {
+  const c = String(cookie || '').trim();
+  // Truncated shell exports often keep only one name=value (no `;`).
+  return c.length > 0 && c.includes(';');
+}
+
 export function classifyCartHttpResponse(input: {
   httpStatus: number;
   body: unknown;

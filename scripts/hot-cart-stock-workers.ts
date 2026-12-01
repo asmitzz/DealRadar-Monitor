@@ -16,8 +16,10 @@
  * Per worker: sequential SKU pass (concurrency=1), no inter-SKU delay.
  * `--interval-ms` = pause after a full round only (default 0).
  *
- * Guest only (no Flipkart login cookie). Cart add on IN is fine — ephemeral guest cart.
- * Cart IN → DB has_banner/eligible gate → auto-buy event → claim → Telegram.
+ * Guest cart API (no Flipkart login cookie on cart). Cart add on IN is fine —
+ * ephemeral guest cart. TG path uses FLIPKART_COOKIE for live page_fetch SC recheck.
+ * Cart IN → cheap DB gates → (alert path) live page_fetch banner → auto-buy → claim → TG.
+ * DB has_banner is not trusted for TG (Diesel sticky ghost).
  * Cart OOS → edit live TG caption (probe flicker path) + auto-buy cancel; 429/err → skip.
  * Claim is the double-TG lock vs Rest; Rest is TG backup if cart loses claim.
  * No CART_REMOVE (guest leftover irrelevant).
@@ -26,11 +28,18 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { publishExtensionAutoBuyEvent } from '../src/lib/extension-auto-buy';
-import { flipkartCanonicalProductUrl } from '../src/lib/flipkart-supercoins';
+import { resolveFlipkartCookieEnv } from '../src/lib/flipkart-cookie';
+import { fetchFlipkartPageFetchRaw } from '../src/lib/flipkart-page-fetch';
+import {
+  flipkartCanonicalProductUrl,
+  readProductHtmlOffer,
+} from '../src/lib/flipkart-supercoins';
 import {
   classifyCartHttpResponse,
   clampHotWorkerCount,
-  decideDbAlertGate,
+  decideHotCartLiveBannerGate,
+  decideHotCartPreLiveBannerGate,
+  isHotCartPageFetchCookieReady,
   HOT_CART_REPORT_FILE,
   HOT_CART_WORKER_MAX,
   isHotCartWorkerProcessCommand,
@@ -44,6 +53,7 @@ import {
   workerIdsForCount,
 } from '../src/lib/hot-cart-stock';
 import { ensureManualSupercoinAffiliate } from '../src/lib/manual-supercoin-affiliate';
+import { readAvailabilitySignals } from '../src/lib/manual-supercoin-availability-probe';
 import { maybeConfirmOrRetractManualSupercoinFlicker } from '../src/lib/manual-supercoin-flicker-confirm';
 import {
   decideManualSupercoinStockNotify,
@@ -51,6 +61,7 @@ import {
   isBrillareManualSupercoinWatch,
   notifyManualSupercoinStockIfConfigured,
 } from '../src/lib/manual-supercoin-notify';
+import { buildAvailabilityProbeOfferSync } from '../src/lib/manual-supercoin-offer-sync';
 import {
   claimManualSupercoinStockNotify,
   clearManualSupercoinStockNotified,
@@ -669,9 +680,8 @@ async function maybeTelegramOnCartIn(
     return { notified: false, skipReason: 'missing_watch' };
   }
   const seller = (live.seller || item.seller || '').trim();
-  const gate = decideDbAlertGate({
-    hasBanner: live.hasBanner,
-    eligible: live.eligible,
+  // Cheap gates first — do not page_fetch on mute / brillare / missing seller.
+  const preGate = decideHotCartPreLiveBannerGate({
     scanNotify: live.scanNotify && shouldSendManualScanTelegram({ scanNotify: live.scanNotify }),
     seller,
     isBrillare: isBrillareManualSupercoinWatch({
@@ -679,17 +689,16 @@ async function maybeTelegramOnCartIn(
       label: live.label,
     }),
   });
-  if (!gate.ok) {
-    const event = gate.reason === 'no_banner' ? 'hot_cart_in_no_banner' : 'hot_cart_skip';
-    if (shouldLogSkip(state, item.productId, gate.reason)) {
+  if (!preGate.ok) {
+    if (shouldLogSkip(state, item.productId, preGate.reason)) {
       console.log(JSON.stringify({
-        event,
+        event: 'hot_cart_skip',
         pid: item.productId,
         worker: item.worker,
-        reason: gate.reason,
+        reason: preGate.reason,
       }));
     }
-    return { notified: false, skipReason: gate.reason };
+    return { notified: false, skipReason: preGate.reason };
   }
 
   const decision = decideManualSupercoinStockNotify({
@@ -740,13 +749,129 @@ async function maybeTelegramOnCartIn(
     return { notified: false, skipReason: `cart_skip_${decision.kind}` };
   }
 
+  // Live SC recheck only on the alert path (~+0.5–1.3s). DB banner is not trusted.
+  const lidForFetch = String(live.listingId || item.listingId || '').trim().toUpperCase() || null;
+  const pageUrl = flipkartCanonicalProductUrl(item.productId, lidForFetch)
+    || live.productUrl
+    || item.productUrl;
+  if (!pageUrl) {
+    if (shouldLogSkip(state, item.productId, 'page_fetch_failed')) {
+      console.log(JSON.stringify({
+        event: 'hot_cart_skip',
+        pid: item.productId,
+        worker: item.worker,
+        reason: 'page_fetch_failed',
+        error: 'missing_product_url',
+      }));
+    }
+    return { notified: false, skipReason: 'page_fetch_failed' };
+  }
+
+  const pageCookie = resolveFlipkartCookieEnv() || '';
+  // Without a real Flipkart cookie, page/fetch almost always lacks SuperCoins text.
+  // Fail closed on TG and do NOT clear sticky banner (same as transport failure).
+  if (!isHotCartPageFetchCookieReady(pageCookie)) {
+    if (shouldLogSkip(state, item.productId, 'page_fetch_cookie_missing')) {
+      console.log(JSON.stringify({
+        event: 'hot_cart_skip',
+        pid: item.productId,
+        worker: item.worker,
+        reason: 'page_fetch_cookie_missing',
+      }));
+    }
+    return { notified: false, skipReason: 'page_fetch_cookie_missing' };
+  }
+
+  let pageRaw: string;
+  const fetchStarted = Date.now();
+  try {
+    pageRaw = await fetchFlipkartPageFetchRaw(pageUrl, {
+      cookie: pageCookie,
+      timeoutMs: 15_000,
+    });
+  } catch (error) {
+    const err = error instanceof Error ? error.message : String(error);
+    if (shouldLogSkip(state, item.productId, 'page_fetch_failed')) {
+      console.log(JSON.stringify({
+        event: 'hot_cart_skip',
+        pid: item.productId,
+        worker: item.worker,
+        reason: 'page_fetch_failed',
+        error: err.slice(0, 160),
+        ms: Date.now() - fetchStarted,
+      }));
+    }
+    // Fail closed on TG — do not clear sticky banner on transport/parse uncertainty.
+    return { notified: false, skipReason: 'page_fetch_failed' };
+  }
+
+  const signals = readAvailabilitySignals(pageRaw);
+  const offer = readProductHtmlOffer(pageRaw);
+  const liveBannerGate = decideHotCartLiveBannerGate(signals.banner);
+  const offerSync = buildAvailabilityProbeOfferSync({
+    liveHighScBanner: signals.banner,
+    offer: {
+      session: offer.session === 'in' || offer.session === 'out' ? offer.session : 'unknown',
+      price: offer.price,
+      coinAmount: offer.coinAmount,
+      bannerText: offer.bannerText,
+    },
+    watch: {
+      session: null,
+      price: live.price,
+      coinAmount: live.coinAmount,
+    },
+  });
+  // Persist live banner (promote or clear sticky) + keep in_stock from cart IN.
+  // Only reached with a real cookie — logged-out false "no banner" cannot clear here.
+  await updateManualSupercoinStock({
+    productId: item.productId,
+    inStock: true,
+    deliverableCount: 0,
+    checked: 0,
+    seller: offer.seller || seller,
+    previouslyInStock: true,
+    listingId: lidForFetch,
+    offerSync,
+  }).catch(() => undefined);
+
+  console.log(JSON.stringify({
+    event: 'hot_cart_live_banner_recheck',
+    pid: item.productId,
+    worker: item.worker,
+    banner: signals.banner,
+    bannerText: signals.bannerText?.slice(0, 80) ?? null,
+    notify: signals.notify,
+    ok: liveBannerGate.ok,
+    ms: Date.now() - fetchStarted,
+  }));
+
+  if (!liveBannerGate.ok) {
+    if (shouldLogSkip(state, item.productId, 'no_banner')) {
+      console.log(JSON.stringify({
+        event: 'hot_cart_in_no_banner',
+        pid: item.productId,
+        worker: item.worker,
+        reason: 'no_banner',
+        live: true,
+      }));
+    }
+    return { notified: false, skipReason: 'no_banner' };
+  }
+
+  // Prefer live offer fields for TG body when present.
+  if (offer.price != null) live.price = offer.price;
+  if (offer.coinAmount != null) live.coinAmount = offer.coinAmount;
+  if (offer.seller) live.seller = offer.seller;
+  const alertSeller = (live.seller || seller).trim();
+
   if (dryRun) {
     console.log(JSON.stringify({
       event: 'hot_cart_would_telegram',
       pid: item.productId,
       worker: item.worker,
       kind: decision.kind,
-      seller,
+      seller: alertSeller,
     }));
     return { notified: false, skipReason: 'dry_run' };
   }
@@ -833,7 +958,7 @@ async function maybeTelegramOnCartIn(
         inStock: true,
         deliverableCount: 0,
         checked: 0,
-        seller,
+        seller: alertSeller,
         previouslyInStock: true,
         listingId: lid,
       }).catch(() => undefined);
@@ -858,7 +983,7 @@ async function maybeTelegramOnCartIn(
       previousPrice: null,
       coinAmount: live.coinAmount,
       supercoinPercentage: live.supercoinPercentage,
-      seller,
+      seller: alertSeller,
       locationCount: 0,
       buyUrl,
       isRestock: decision.kind === 'restock',
@@ -880,7 +1005,7 @@ async function maybeTelegramOnCartIn(
         inStock: true,
         deliverableCount: 0,
         checked: 0,
-        seller,
+        seller: alertSeller,
         previouslyInStock: true,
         listingId: lid,
       }).catch(() => undefined);
@@ -904,7 +1029,7 @@ async function maybeTelegramOnCartIn(
       inStock: true,
       deliverableCount: 0,
       checked: 0,
-      seller,
+      seller: alertSeller,
       previouslyInStock: true,
       markNotified: true,
       listingId: lid,
@@ -915,7 +1040,7 @@ async function maybeTelegramOnCartIn(
       pid: item.productId,
       worker: item.worker,
       kind: decision.kind,
-      seller,
+      seller: alertSeller,
       buyUrl,
       messageId: result.messageId ?? undefined,
     }));

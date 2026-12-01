@@ -5,6 +5,9 @@ import {
   classifyCartHttpResponse,
   clampHotWorkerCount,
   decideDbAlertGate,
+  decideHotCartLiveBannerGate,
+  decideHotCartPreLiveBannerGate,
+  isHotCartPageFetchCookieReady,
   decorateHotCartReport,
   emptyHotCartReport,
   hotCartWorkerLabel,
@@ -210,6 +213,64 @@ test('decideDbAlertGate requires banner + eligible + seller', () => {
     }).reason,
     'brillare',
   );
+});
+
+test('decideHotCartPreLiveBannerGate skips mute/brillare/seller before page_fetch', () => {
+  assert.deepEqual(
+    decideHotCartPreLiveBannerGate({
+      scanNotify: true,
+      seller: 'Titan',
+      isBrillare: false,
+    }),
+    { ok: true, reason: 'ok' },
+  );
+  assert.equal(
+    decideHotCartPreLiveBannerGate({
+      scanNotify: false,
+      seller: 'Titan',
+      isBrillare: false,
+    }).reason,
+    'scan_notify_off',
+  );
+  assert.equal(
+    decideHotCartPreLiveBannerGate({
+      scanNotify: true,
+      seller: ' ',
+      isBrillare: false,
+    }).reason,
+    'no_seller',
+  );
+  assert.equal(
+    decideHotCartPreLiveBannerGate({
+      scanNotify: true,
+      seller: 'X',
+      isBrillare: true,
+    }).reason,
+    'brillare',
+  );
+});
+
+test('decideHotCartLiveBannerGate requires live high-SC banner', () => {
+  assert.deepEqual(decideHotCartLiveBannerGate(true), { ok: true, reason: 'ok' });
+  assert.deepEqual(decideHotCartLiveBannerGate(false), { ok: false, reason: 'no_banner' });
+});
+
+test('isHotCartPageFetchCookieReady rejects empty/truncated cookies', () => {
+  assert.equal(isHotCartPageFetchCookieReady(null), false);
+  assert.equal(isHotCartPageFetchCookieReady(''), false);
+  assert.equal(isHotCartPageFetchCookieReady('T=abc'), false);
+  assert.equal(isHotCartPageFetchCookieReady('T=abc; SN=xyz'), true);
+});
+
+test('pageUriFromProductUrl keeps pid/lid query', async () => {
+  const { pageUriFromProductUrl } = await import('../src/lib/flipkart-page-fetch.ts');
+  assert.equal(
+    pageUriFromProductUrl(
+      'https://www.flipkart.com/diesel-analog-watch-men/p/itmf99e4a1370eb9?pid=WATEY9PTJEC2PZVB&lid=LSTWATEY9PTJEC2PZVBBTUAH6',
+    ),
+    '/diesel-analog-watch-men/p/itmf99e4a1370eb9?pid=WATEY9PTJEC2PZVB&lid=LSTWATEY9PTJEC2PZVBBTUAH6',
+  );
+  assert.equal(pageUriFromProductUrl('not-a-url'), null);
 });
 
 test('classifyCartHttpResponse maps IN / OOS / 429', () => {
