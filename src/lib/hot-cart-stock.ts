@@ -251,12 +251,16 @@ export function decideHotCartPreLiveBannerGate(input: {
 
 /**
  * After a successful page/fetch parse on cart IN → TG path.
- * `liveHighScBanner` is probe `signals.banner` (high-SC loot text), not Notify Me.
+ * Alert only when the high-SC banner is present and Notify Me is not.
  */
-export function decideHotCartLiveBannerGate(liveHighScBanner: boolean): {
+export function decideHotCartLiveBannerGate(
+  liveHighScBanner: boolean,
+  notifyMe = false,
+): {
   ok: boolean;
-  reason: 'ok' | 'no_banner';
+  reason: 'ok' | 'no_banner' | 'notify_me';
 } {
+  if (notifyMe) return { ok: false, reason: 'notify_me' };
   if (!liveHighScBanner) return { ok: false, reason: 'no_banner' };
   return { ok: true, reason: 'ok' };
 }

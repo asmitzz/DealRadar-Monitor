@@ -258,9 +258,12 @@ test('decideHotCartPreLiveBannerGate skips mute/brillare/seller before page_fetc
   );
 });
 
-test('decideHotCartLiveBannerGate requires live high-SC banner', () => {
+test('decideHotCartLiveBannerGate requires live high-SC banner and no Notify Me', () => {
+  assert.deepEqual(decideHotCartLiveBannerGate(true, false), { ok: true, reason: 'ok' });
   assert.deepEqual(decideHotCartLiveBannerGate(true), { ok: true, reason: 'ok' });
   assert.deepEqual(decideHotCartLiveBannerGate(false), { ok: false, reason: 'no_banner' });
+  assert.deepEqual(decideHotCartLiveBannerGate(true, true), { ok: false, reason: 'notify_me' });
+  assert.deepEqual(decideHotCartLiveBannerGate(false, true), { ok: false, reason: 'notify_me' });
 });
 
 test('isHotCartPageFetchCookieReady rejects empty/truncated cookies', () => {

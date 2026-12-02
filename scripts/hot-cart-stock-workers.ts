@@ -845,7 +845,7 @@ async function maybeTelegramOnCartIn(
 
   const signals = readAvailabilitySignals(pageRaw);
   const offer = readProductHtmlOffer(pageRaw);
-  const liveBannerGate = decideHotCartLiveBannerGate(signals.banner);
+  const liveBannerGate = decideHotCartLiveBannerGate(signals.banner, signals.notify);
   const offerSync = buildAvailabilityProbeOfferSync({
     liveHighScBanner: signals.banner,
     offer: {
@@ -885,16 +885,16 @@ async function maybeTelegramOnCartIn(
   }));
 
   if (!liveBannerGate.ok) {
-    if (shouldLogSkip(state, item.productId, 'no_banner')) {
+    if (shouldLogSkip(state, item.productId, liveBannerGate.reason)) {
       console.log(JSON.stringify({
         event: 'hot_cart_in_no_banner',
         pid: item.productId,
         worker: item.worker,
-        reason: 'no_banner',
+        reason: liveBannerGate.reason,
         live: true,
       }));
     }
-    return { notified: false, skipReason: 'no_banner' };
+    return { notified: false, skipReason: liveBannerGate.reason };
   }
 
   // Prefer live offer fields for TG body when present.
