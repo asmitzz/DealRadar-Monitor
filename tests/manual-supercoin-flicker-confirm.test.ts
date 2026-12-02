@@ -32,7 +32,7 @@ test('OOS copy: title → affiliate → Price → SuperCoins → Seller → Tap 
       '',
       'Tap View locations for delivery pincodes.',
       '',
-      '⏱️ Went out of stock in 9s',
+      '⏱️ Went out of stock in 11s',
     ].join('\n'),
   );
   assert.doesNotMatch(early, /False alert|<b>Out of stock<\/b>|Went OOS in/i);
@@ -43,7 +43,7 @@ test('OOS copy: title → affiliate → Price → SuperCoins → Seller → Tap 
     price: 2499,
     blinkedMs: 135_000,
   });
-  assert.match(sustained, /⏱️ Went out of stock in 2min 15s/);
+  assert.match(sustained, /⏱️ Went out of stock in 2min 17s/);
   assert.doesNotMatch(sustained, /False alert/i);
 });
 

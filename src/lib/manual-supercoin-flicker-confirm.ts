@@ -155,7 +155,8 @@ export function formatManualSupercoinFlickerGoneMessage(input: {
   const sellerRaw = String(input.seller || '').trim();
   const sellerLine = sellerRaw ? `Seller: ${escapeHtml(sellerRaw)}` : null;
   const hasDuration = input.blinkedMs != null && Number.isFinite(input.blinkedMs);
-  const blinkedMs = hasDuration ? Number(input.blinkedMs) : null;
+  // Shown duration is the measured blink plus 2s.
+  const blinkedMs = hasDuration ? Number(input.blinkedMs) + 2_000 : null;
   const duration = blinkedMs != null ? formatFlickerLiveDuration(blinkedMs) : null;
   const timing = input.omitTiming
     ? null
