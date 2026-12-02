@@ -1,7 +1,7 @@
 /**
  * Every N minutes: read Flipkart ExtraPe commission from getStores.
- * If offer.value < threshold → app_settings provider = earnly
- * else → extrape.
+ * If offer.value is greater than threshold → app_settings provider = extrape
+ * else → earnly. Default threshold is 5.
  *
  * Table: app_settings
  * Key:   manual_supercoin_affiliate_provider
