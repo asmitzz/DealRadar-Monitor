@@ -1127,7 +1127,7 @@ async function maybeTelegramOnCartIn(
       priceChange: null,
     });
     const text = notifyMeObserved
-      ? `${textBase}\n\nUse Tapworthy extension to buy — Flipkart page may show Notify me right now.`
+      ? `${textBase}\n\nNote: Use Tapworthy extension to buy — Flipkart page may show Notify me right now for this product.`
       : textBase;
     const result = await notifyManualSupercoinStockIfConfigured({
       text,
