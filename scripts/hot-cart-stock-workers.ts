@@ -60,6 +60,7 @@ import {
   decideManualSupercoinStockNotify,
   formatManualSupercoinStockTelegramMessage,
   isBrillareManualSupercoinWatch,
+  MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES,
   notifyManualSupercoinStockIfConfigured,
 } from '../src/lib/manual-supercoin-notify';
 import { buildAvailabilityProbeOfferSync } from '../src/lib/manual-supercoin-offer-sync';
@@ -107,6 +108,8 @@ const PID_FILE = path.join(process.cwd(), '.dealradar', 'hot-cart-stock-workers.
 const REPORT_PATH = path.join(process.cwd(), HOT_CART_REPORT_FILE);
 const REPORT_DIR = path.join(process.cwd(), '.dealradar');
 const SKIP_LOG_COOLDOWN_MS = 60_000;
+const HOT_CART_OOS_CONFIRM_PASSES = 3;
+const HOT_CART_OOS_CONFIRM_TIMEOUT_MS = 8_000;
 
 type RuntimeStats = { ok: number; oos: number; r429: number; err: number; tg: number };
 
@@ -123,6 +126,8 @@ type ReportState = {
   notifyInflight: Map<string, Promise<void>>;
   /** Buy event already fired this IN wave (survives claim_lost / TG fail). */
   buyPublishedWave: Map<string, boolean>;
+  /** Consecutive cart-IN streak for notify_debounce watches. */
+  inStreakByPid: Map<string, number>;
 };
 
 function ensureSku(
@@ -388,6 +393,29 @@ type CartResult =
   | { kind: '429'; ms: number }
   | { kind: 'err'; ms: number; detail: string };
 
+async function cartCheckWithTimeout(
+  item: CartItem,
+  parentSignal: AbortSignal,
+  timeoutMs = HOT_CART_OOS_CONFIRM_TIMEOUT_MS,
+): Promise<CartResult | { kind: 'timeout'; ms: number }> {
+  const ac = new AbortController();
+  const started = Date.now();
+  const onParentAbort = () => ac.abort(new DOMException('aborted', 'AbortError'));
+  const timer = setTimeout(() => ac.abort(new DOMException('timeout', 'AbortError')), timeoutMs);
+  parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  try {
+    return await cartCheck(item, ac.signal);
+  } catch (error: any) {
+    if (error?.name === 'AbortError') {
+      return { kind: 'timeout', ms: Date.now() - started };
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    parentSignal.removeEventListener('abort', onParentAbort);
+  }
+}
+
 async function cartCheck(item: CartItem, signal: AbortSignal): Promise<CartResult> {
   const started = Date.now();
   const body = {
@@ -473,6 +501,7 @@ async function refreshBannerGate(productId: string): Promise<{
   sourceShortUrl: string | null;
   listingId: string | null;
   scanNotify: boolean;
+  notifyDebounce: boolean;
 } | null> {
   const { rows } = await db.query<{
     has_banner: boolean;
@@ -494,6 +523,7 @@ async function refreshBannerGate(productId: string): Promise<{
     source_short_url: string | null;
     listing_id: string | null;
     scan_notify: boolean | null;
+    notify_debounce: boolean | null;
   }>(
     `SELECT COALESCE(has_banner, false) AS has_banner,
             COALESCE(eligible, false) AS eligible,
@@ -502,7 +532,8 @@ async function refreshBannerGate(productId: string): Promise<{
             price, coin_amount, supercoin_percentage, title, label, brand,
             image_url, telegram_photo_file_id, telegram_photo_source_url,
             product_url, source_short_url, listing_id,
-            COALESCE(scan_notify, true) AS scan_notify
+            COALESCE(scan_notify, true) AS scan_notify,
+            COALESCE(notify_debounce, false) AS notify_debounce
      FROM flipkart_manual_supercoin_watches
      WHERE product_id = $1`,
     [productId],
@@ -534,12 +565,14 @@ async function refreshBannerGate(productId: string): Promise<{
     sourceShortUrl: r.source_short_url,
     listingId: r.listing_id,
     scanNotify: r.scan_notify !== false,
+    notifyDebounce: r.notify_debounce === true,
   };
 }
 
 async function maybeOosEditOnCartOut(
   item: CartItem,
   dryRun: boolean,
+  signal: AbortSignal,
   state: ReportState,
 ): Promise<void> {
   // Prefer in-memory stamp (updated after TG notify); fall back to DB only when
@@ -575,6 +608,33 @@ async function maybeOosEditOnCartOut(
       }).catch(() => undefined);
     }
     return;
+  }
+
+  // Cart flickers are common; require consecutive OOS confirms.
+  // 429/err/timeout/non-OOS => skip this cycle; next scan retries naturally.
+  for (let pass = 1; pass <= HOT_CART_OOS_CONFIRM_PASSES; pass += 1) {
+    const confirm = await cartCheckWithTimeout(item, signal);
+    if (signal.aborted) return;
+    if (confirm.kind === 'in') {
+      console.log(JSON.stringify({
+        event: 'hot_cart_oos_confirm_aborted',
+        pid: item.productId,
+        worker: item.worker,
+        pass,
+        outcome: 'in',
+      }));
+      return;
+    }
+    if (confirm.kind !== 'oos') {
+      console.log(JSON.stringify({
+        event: 'hot_cart_oos_confirm_skipped',
+        pid: item.productId,
+        worker: item.worker,
+        pass,
+        outcome: confirm.kind,
+      }));
+      return;
+    }
   }
 
   const liveAtMs = Date.parse(String(item.lastStockNotifiedAt));
@@ -846,6 +906,8 @@ async function maybeTelegramOnCartIn(
   const signals = readAvailabilitySignals(pageRaw);
   const offer = readProductHtmlOffer(pageRaw);
   const liveBannerGate = decideHotCartLiveBannerGate(signals.banner, signals.notify);
+  const notifyMeObserved = signals.notify === true;
+  const allowNotifyMeHotCartAlert = liveBannerGate.reason === 'notify_me' && signals.banner;
   const offerSync = buildAvailabilityProbeOfferSync({
     liveHighScBanner: signals.banner,
     offer: {
@@ -884,7 +946,8 @@ async function maybeTelegramOnCartIn(
     ms: Date.now() - fetchStarted,
   }));
 
-  if (!liveBannerGate.ok) {
+  if (!liveBannerGate.ok && !allowNotifyMeHotCartAlert) {
+    state.inStreakByPid.set(item.productId, 0);
     if (shouldLogSkip(state, item.productId, liveBannerGate.reason)) {
       console.log(JSON.stringify({
         event: 'hot_cart_in_no_banner',
@@ -902,6 +965,35 @@ async function maybeTelegramOnCartIn(
   if (offer.coinAmount != null) live.coinAmount = offer.coinAmount;
   if (offer.seller) live.seller = offer.seller;
   const alertSeller = (live.seller || seller).trim();
+
+  // Optional TG debounce for flickery SKUs: require consecutive cart-IN passes.
+  if (live.notifyDebounce) {
+    const streak = (state.inStreakByPid.get(item.productId) ?? 0) + 1;
+    state.inStreakByPid.set(item.productId, streak);
+    if (streak < MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES) {
+      await updateManualSupercoinStock({
+        productId: item.productId,
+        inStock: true,
+        deliverableCount: 0,
+        checked: 0,
+        seller: alertSeller,
+        previouslyInStock: true,
+      }).catch(() => undefined);
+      if (shouldLogSkip(state, item.productId, 'notify_debounce_pending')) {
+        console.log(JSON.stringify({
+          event: 'hot_cart_skip',
+          pid: item.productId,
+          worker: item.worker,
+          reason: 'notify_debounce_pending',
+          streak,
+          required: MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES,
+        }));
+      }
+      return { notified: false, skipReason: 'notify_debounce_pending' };
+    }
+  } else {
+    state.inStreakByPid.set(item.productId, 0);
+  }
 
   if (dryRun) {
     console.log(JSON.stringify({
@@ -1019,7 +1111,7 @@ async function maybeTelegramOnCartIn(
     item.lastTelegramMessageId = null;
     live.lastTelegramMessageId = null;
 
-    const text = formatManualSupercoinStockTelegramMessage({
+    const textBase = formatManualSupercoinStockTelegramMessage({
       label: live.label || live.title || item.productId,
       title: live.title,
       brand: live.brand,
@@ -1034,6 +1126,9 @@ async function maybeTelegramOnCartIn(
       isRestock: decision.kind === 'restock',
       priceChange: null,
     });
+    const text = notifyMeObserved
+      ? `${textBase}\n\nUse Tapworthy extension to buy — Flipkart page may show Notify me right now.`
+      : textBase;
     const result = await notifyManualSupercoinStockIfConfigured({
       text,
       buyUrl,
@@ -1195,13 +1290,14 @@ async function runShard(
             }
           });
         } else if (result.kind === 'oos') {
+          state.inStreakByPid.set(item.productId, 0);
           state.stats.oos += 1;
           sku.oosCount += 1;
           sku.lastOutcome = 'oos';
           sku.lastSkipReason = null;
           void chainHotCartPidWork(state.notifyInflight, item.productId, async () => {
             try {
-              await maybeOosEditOnCartOut(item, dryRun, state);
+              await maybeOosEditOnCartOut(item, dryRun, signal, state);
             } catch (error) {
               console.log(JSON.stringify({
                 event: 'hot_cart_oos_edit_throw',
@@ -1212,6 +1308,7 @@ async function runShard(
             }
           });
         } else if (result.kind === '429') {
+          state.inStreakByPid.set(item.productId, 0);
           state.stats.r429 += 1;
           sku.r429Count += 1;
           sku.lastOutcome = '429';
@@ -1224,6 +1321,7 @@ async function runShard(
             }));
           }
         } else {
+          state.inStreakByPid.set(item.productId, 0);
           state.stats.err += 1;
           sku.errCount += 1;
           sku.lastOutcome = 'err';
@@ -1287,6 +1385,7 @@ async function main() {
     skipLogAt: new Map(),
     notifyInflight: new Map(),
     buyPublishedWave: new Map(),
+    inStreakByPid: new Map(),
   };
   writeReport(state, 'running');
 
