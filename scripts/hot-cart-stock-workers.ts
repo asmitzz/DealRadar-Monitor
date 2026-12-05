@@ -108,7 +108,8 @@ const PID_FILE = path.join(process.cwd(), '.dealradar', 'hot-cart-stock-workers.
 const REPORT_PATH = path.join(process.cwd(), HOT_CART_REPORT_FILE);
 const REPORT_DIR = path.join(process.cwd(), '.dealradar');
 const SKIP_LOG_COOLDOWN_MS = 60_000;
-const HOT_CART_OOS_CONFIRM_PASSES = 3;
+/** Short OOS windows (~30–60s) often expire before 3 confirms finish — 2 is enough. */
+const HOT_CART_OOS_CONFIRM_PASSES = 2;
 const HOT_CART_OOS_CONFIRM_TIMEOUT_MS = 8_000;
 
 type RuntimeStats = { ok: number; oos: number; r429: number; err: number; tg: number };
@@ -610,7 +611,7 @@ async function maybeOosEditOnCartOut(
     return;
   }
 
-  // Cart flickers are common; require consecutive OOS confirms.
+  // Cart flickers are common; require consecutive OOS confirms (detect + N).
   // 429/err/timeout/non-OOS => skip this cycle; next scan retries naturally.
   for (let pass = 1; pass <= HOT_CART_OOS_CONFIRM_PASSES; pass += 1) {
     const confirm = await cartCheckWithTimeout(item, signal);
