@@ -8,6 +8,7 @@
  * message "Sorry, this Coupon has been disabled." — that string is what the APK shows.
  */
 import http from 'node:http';
+import { loadTopGoldProducts, primaryCode } from './gold.js';
 
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -44,12 +45,141 @@ let snapshot = {
   cartEmpty: null,
   ensuredGold: false,
   error: null,
+  reportError: null,
   coupons: pendingCoupons(),
 };
 
 let goldPick = null;
 let goldPickedAt = 0;
 let lastAddAt = 0;
+let reportedKey = '';
+let lastProductRefreshAt = 0;
+let reporting = false;
+let testRunning = false;
+const PRODUCT_REFRESH_MS = 20_000;
+
+function dealradarBase() {
+  return String(process.env.DEALRADAR_API_BASE || 'https://api.tapworthy.in').trim().replace(/\/$/, '');
+}
+
+function dealradarToken() {
+  return String(process.env.DEALRADAR_EXTENSION_TOKEN || process.env.EXTENSION_API_TOKEN || '').trim();
+}
+
+async function reportStatus(input) {
+  const token = dealradarToken();
+  if (!token) throw new Error('DEALRADAR_EXTENSION_TOKEN is not set');
+  const response = await fetch(`${dealradarBase()}/api/extension/blinkdeal-status`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'x-dealradar-extension-token': token,
+    },
+    body: JSON.stringify({
+      active: input.active,
+      coupon_codes: input.codes,
+      signature: input.signature,
+      source: 'voroa',
+      ...(input.event ? { event: input.event } : {}),
+      ...(input.products ? { products: input.products } : {}),
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const raw = await response.text();
+  if (!response.ok) throw new Error(`DealRadar HTTP ${response.status}: ${raw.slice(0, 180)}`);
+  return JSON.parse(raw);
+}
+
+async function topProducts(codes, { requireBlink }) {
+  const preferred = primaryCode(codes);
+  return loadTopGoldProducts({
+    headers: headers({}),
+    extractMyx,
+    requireBlink,
+    liveCodes: requireBlink ? codes : [],
+    preferredCode: preferred,
+    limit: 10,
+  });
+}
+
+function scheduleReport(parsed) {
+  if (testRunning || reporting) return;
+  const key = `${parsed.active ? '1' : '0'}:${parsed.codes.join(',')}`;
+  const statusChanged = key !== reportedKey;
+  const refreshDue = parsed.active && Date.now() - lastProductRefreshAt >= PRODUCT_REFRESH_MS;
+  if (!statusChanged && !refreshDue) return;
+  reporting = true;
+  void (async () => {
+    try {
+      if (parsed.active) {
+        const products = await topProducts(parsed.codes, { requireBlink: true });
+        await reportStatus({
+          active: true,
+          codes: parsed.codes,
+          signature: `voroa-${key}`,
+          event: statusChanged ? 'Blinkdeal Live' : undefined,
+          products,
+        });
+        lastProductRefreshAt = Date.now();
+      } else if (statusChanged && reportedKey.startsWith('1:')) {
+        await reportStatus({
+          active: false,
+          codes: [],
+          signature: `voroa-end-${Date.now()}`,
+          event: 'Blinkdeal End',
+        });
+      }
+      reportedKey = key;
+      snapshot = { ...snapshot, reportError: null };
+    } catch (caught) {
+      snapshot = {
+        ...snapshot,
+        reportError: (caught instanceof Error ? caught.message : String(caught)).slice(0, 240),
+      };
+    } finally {
+      reporting = false;
+    }
+  })();
+}
+
+async function runVoroaTest() {
+  if (testRunning) return { ok: false, message: 'Test already running' };
+  testRunning = true;
+  const code = primaryCode(
+    snapshot.coupons.filter((row) => row.eligibility === 'Eligible').map((row) => row.code),
+  );
+  try {
+    let products = await topProducts([code], { requireBlink: false });
+    if (!products.length) products = await topProducts([code], { requireBlink: true });
+    const live = await reportStatus({
+      active: true,
+      codes: [code],
+      signature: `voroa-test-live-${Date.now()}`,
+      event: 'Blinkdeal Live',
+      products,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
+    const end = await reportStatus({
+      active: false,
+      codes: [],
+      signature: `voroa-test-end-${Date.now()}`,
+      event: 'Blinkdeal End',
+    });
+    const changed = Boolean(live.changed || end.changed);
+    return {
+      ok: true,
+      code,
+      products: products.length,
+      message: changed
+        ? `Test Live + End sent → Telegram (${code})`
+        : 'Posted, but server reported unchanged',
+    };
+  } finally {
+    testRunning = false;
+    reportedKey = '';
+  }
+}
 
 function cookieHeader() {
   return String(process.env.BLINKDEAL_CART_COOKIE || '').trim();
@@ -274,6 +404,7 @@ async function cycle() {
     ensuredGold,
     error: null,
   };
+  scheduleReport(parsed);
 }
 
 async function loop() {
@@ -309,18 +440,39 @@ async function loop() {
   }
 }
 
-const server = http.createServer((req, res) => {
+function sendJson(res, status, body) {
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+  });
+  res.end(JSON.stringify(body));
+}
+
+const server = http.createServer(async (req, res) => {
   const path = (req.url || '/').split('?')[0];
   if (path === '/health') {
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.end('ok');
     return;
   }
-  res.writeHead(200, {
-    'content-type': 'application/json',
-    'cache-control': 'no-store',
-  });
-  res.end(JSON.stringify(snapshot));
+  if (req.method === 'POST' && path === '/test-live') {
+    const expected = String(process.env.VOROA_TEST_TOKEN || '').trim();
+    const given = String(req.headers['x-voroa-test-token'] || '').trim();
+    if (!expected || given !== expected) {
+      sendJson(res, 401, { ok: false, message: 'Unauthorized' });
+      return;
+    }
+    try {
+      sendJson(res, 200, await runVoroaTest());
+    } catch (caught) {
+      sendJson(res, 500, {
+        ok: false,
+        message: (caught instanceof Error ? caught.message : String(caught)).slice(0, 180),
+      });
+    }
+    return;
+  }
+  sendJson(res, 200, snapshot);
 });
 
 const port = Number(process.env.PORT || 3000);
