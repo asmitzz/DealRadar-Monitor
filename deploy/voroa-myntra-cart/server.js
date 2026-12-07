@@ -8,6 +8,7 @@
  * message "Sorry, this Coupon has been disabled." — that string is what the APK shows.
  */
 import http from 'node:http';
+import { Server } from 'socket.io';
 import { loadTopGoldProducts, primaryCode } from './gold.js';
 
 const UA =
@@ -48,6 +49,13 @@ let snapshot = {
   reportError: null,
   coupons: pendingCoupons(),
 };
+
+let io = null;
+
+function publish(next) {
+  snapshot = next;
+  io?.emit('status', snapshot);
+}
 
 let goldPick = null;
 let goldPickedAt = 0;
@@ -131,12 +139,12 @@ function scheduleReport(parsed) {
         });
       }
       reportedKey = key;
-      snapshot = { ...snapshot, reportError: null };
+      publish({ ...snapshot, reportError: null });
     } catch (caught) {
-      snapshot = {
+      publish({
         ...snapshot,
         reportError: (caught instanceof Error ? caught.message : String(caught)).slice(0, 240),
-      };
+      });
     } finally {
       reporting = false;
     }
@@ -397,13 +405,14 @@ async function cycle() {
     payload = await putCoupons();
   }
   const parsed = parseCoupons(payload);
-  snapshot = {
+  publish({
     ...parsed,
     checkedAt: new Date().toISOString(),
     stale: false,
     ensuredGold,
     error: null,
-  };
+    reportError: snapshot.reportError,
+  });
   scheduleReport(parsed);
 }
 
@@ -411,12 +420,12 @@ async function loop() {
   let failures = 0;
   while (true) {
     if (!cookieHeader()) {
-      snapshot = {
+      publish({
         ...snapshot,
         stale: true,
         error: 'BLINKDEAL_CART_COOKIE not set',
         checkedAt: new Date().toISOString(),
-      };
+      });
       await new Promise((resolve) => setTimeout(resolve, FAIL_BACKOFF_MS));
       continue;
     }
@@ -426,11 +435,11 @@ async function loop() {
     } catch (caught) {
       failures += 1;
       const message = caught instanceof Error ? caught.message : String(caught);
-      snapshot = {
+      publish({
         ...snapshot,
         stale: true,
         error: message.slice(0, 300),
-      };
+      });
       const status = caught && caught.status;
       const delay = status === 403 || status === 429
         ? Math.min(30_000, FAIL_BACKOFF_MS * 2 ** Math.min(failures, 4))
@@ -473,6 +482,13 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   sendJson(res, 200, snapshot);
+});
+
+io = new Server(server, {
+  cors: { origin: true },
+});
+io.on('connection', (socket) => {
+  socket.emit('status', snapshot);
 });
 
 const port = Number(process.env.PORT || 3000);
