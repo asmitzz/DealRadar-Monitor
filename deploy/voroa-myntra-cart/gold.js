@@ -58,14 +58,9 @@ function parseProduct(item, requireBlink) {
     : null;
   const couponPrice = Number(item?.couponData?.couponDescription?.bestPrice);
   const sellingPrice = Number(item?.price);
-  // PDP shows item.price. bestPrice is only the payable price when this SKU
-  // actually carries a BlinkDeal code. A stray bestPrice (for example ₹500 off)
-  // must not be labeled as the BlinkDeal price.
-  const dealPrice = BLINK.has(code) && couponPrice > 0 && couponPrice < sellingPrice
-    ? couponPrice
-    : sellingPrice;
+  const price = couponPrice > 0 ? couponPrice : sellingPrice;
   const productId = Number(item.productId);
-  if (!(dealPrice > 0) || !Number.isFinite(productId)) return null;
+  if (!(price > 0) || !Number.isFinite(productId)) return null;
   const landing = typeof item.landingPageUrl === 'string' ? item.landingPageUrl : '';
   const url = landing
     ? new URL(landing, 'https://www.myntra.com/').toString()
@@ -86,14 +81,14 @@ function parseProduct(item, requireBlink) {
     weightGrams,
     purityFineness,
     purityLabel: null,
-    sellingPrice,
-    couponPrice: dealPrice,
+    sellingPrice: price,
+    couponPrice: price,
     couponCode: code,
     couponDiscount: null,
     couponPercent: null,
     available: true,
     inventoryCount: inventory,
-    effectivePricePerFineGram: fine > 0 ? dealPrice / fine : null,
+    effectivePricePerFineGram: fine > 0 ? price / fine : null,
     skuId,
   };
 }
