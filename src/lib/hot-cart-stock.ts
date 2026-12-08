@@ -266,28 +266,6 @@ export function decideHotCartLiveBannerGate(
 }
 
 /**
- * Notify Me + live high-SC banner may still TG (override), but only after
- * more than 2 consecutive cart-IN passes that each reconfirm the same state.
- * One flicker IN + Notify Me must not alert.
- */
-export const HOT_CART_NOTIFY_ME_MIN_IN_PASSES = 3;
-
-/** Required consecutive cart-IN streak before TG on the alert path. */
-export function hotCartNotifyInStreakRequired(input: {
-  allowNotifyMeOverride: boolean;
-  notifyDebounce: boolean;
-  debouncePasses?: number;
-}): number {
-  const debounce = input.notifyDebounce
-    ? Math.max(1, input.debouncePasses ?? 2)
-    : 1;
-  if (input.allowNotifyMeOverride) {
-    return Math.max(HOT_CART_NOTIFY_ME_MIN_IN_PASSES, debounce);
-  }
-  return debounce;
-}
-
-/**
  * Logged-out page/fetch usually has no SuperCoins text → false "no banner".
  * Require a real Flipkart cookie before treating a miss as confident clear.
  */

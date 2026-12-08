@@ -266,30 +266,6 @@ test('decideHotCartLiveBannerGate requires live high-SC banner and no Notify Me'
   assert.deepEqual(decideHotCartLiveBannerGate(false, true), { ok: false, reason: 'notify_me' });
 });
 
-test('hotCartNotifyInStreakRequired needs >2 INs when Notify Me override', async () => {
-  const {
-    hotCartNotifyInStreakRequired,
-    HOT_CART_NOTIFY_ME_MIN_IN_PASSES,
-  } = await import('../src/lib/hot-cart-stock.ts');
-  assert.equal(HOT_CART_NOTIFY_ME_MIN_IN_PASSES, 3);
-  assert.equal(
-    hotCartNotifyInStreakRequired({ allowNotifyMeOverride: false, notifyDebounce: false }),
-    1,
-  );
-  assert.equal(
-    hotCartNotifyInStreakRequired({ allowNotifyMeOverride: false, notifyDebounce: true }),
-    2,
-  );
-  assert.equal(
-    hotCartNotifyInStreakRequired({ allowNotifyMeOverride: true, notifyDebounce: false }),
-    3,
-  );
-  assert.equal(
-    hotCartNotifyInStreakRequired({ allowNotifyMeOverride: true, notifyDebounce: true }),
-    3,
-  );
-});
-
 test('isHotCartPageFetchCookieReady rejects empty/truncated cookies', () => {
   assert.equal(isHotCartPageFetchCookieReady(null), false);
   assert.equal(isHotCartPageFetchCookieReady(''), false);
