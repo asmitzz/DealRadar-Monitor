@@ -907,8 +907,6 @@ async function maybeTelegramOnCartIn(
   const signals = readAvailabilitySignals(pageRaw);
   const offer = readProductHtmlOffer(pageRaw);
   const liveBannerGate = decideHotCartLiveBannerGate(signals.banner, signals.notify);
-  const notifyMeObserved = signals.notify === true;
-  const allowNotifyMeHotCartAlert = liveBannerGate.reason === 'notify_me' && signals.banner;
   const offerSync = buildAvailabilityProbeOfferSync({
     liveHighScBanner: signals.banner,
     offer: {
@@ -947,7 +945,8 @@ async function maybeTelegramOnCartIn(
     ms: Date.now() - fetchStarted,
   }));
 
-  if (!liveBannerGate.ok && !allowNotifyMeHotCartAlert) {
+  // Notify Me true → never TG (even with live SC banner). Only notify=false + banner sends.
+  if (!liveBannerGate.ok) {
     state.inStreakByPid.set(item.productId, 0);
     if (shouldLogSkip(state, item.productId, liveBannerGate.reason)) {
       console.log(JSON.stringify({
@@ -1127,11 +1126,8 @@ async function maybeTelegramOnCartIn(
       isRestock: decision.kind === 'restock',
       priceChange: null,
     });
-    const text = notifyMeObserved
-      ? `${textBase}\n\nNote: Use Tapworthy extension to buy — Flipkart page may show Notify me right now for this product.`
-      : textBase;
     const result = await notifyManualSupercoinStockIfConfigured({
-      text,
+      text: textBase,
       buyUrl,
       productId: item.productId,
       imageUrl: live.imageUrl,
