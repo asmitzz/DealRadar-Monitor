@@ -41,8 +41,10 @@ import {
   decideHotCartPreLiveBannerGate,
   didPeerWinHotCartOosEditClaim,
   isHotCartPageFetchCookieReady,
+  HOT_CART_NOTIFY_ME_MIN_IN_PASSES,
   HOT_CART_REPORT_FILE,
   HOT_CART_WORKER_MAX,
+  hotCartNotifyInStreakRequired,
   isHotCartWorkerProcessCommand,
   shouldAttemptHotCartOosEdit,
   chainHotCartPidWork,
@@ -967,11 +969,18 @@ async function maybeTelegramOnCartIn(
   if (offer.seller) live.seller = offer.seller;
   const alertSeller = (live.seller || seller).trim();
 
-  // Optional TG debounce for flickery SKUs: require consecutive cart-IN passes.
-  if (live.notifyDebounce) {
+  // Consecutive cart-IN streak before TG:
+  // - Notify Me + banner override: need >2 INs (3 passes). 1 flicker IN must not alert.
+  // - Optional per-SKU notify_debounce: still honored (max with Notify Me floor).
+  const requiredStreak = hotCartNotifyInStreakRequired({
+    allowNotifyMeOverride: allowNotifyMeHotCartAlert,
+    notifyDebounce: live.notifyDebounce,
+    debouncePasses: MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES,
+  });
+  if (requiredStreak > 1) {
     const streak = (state.inStreakByPid.get(item.productId) ?? 0) + 1;
     state.inStreakByPid.set(item.productId, streak);
-    if (streak < MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES) {
+    if (streak < requiredStreak) {
       await updateManualSupercoinStock({
         productId: item.productId,
         inStock: true,
@@ -980,17 +989,22 @@ async function maybeTelegramOnCartIn(
         seller: alertSeller,
         previouslyInStock: true,
       }).catch(() => undefined);
-      if (shouldLogSkip(state, item.productId, 'notify_debounce_pending')) {
+      const reason = allowNotifyMeHotCartAlert
+        ? 'notify_me_streak_pending'
+        : 'notify_debounce_pending';
+      if (shouldLogSkip(state, item.productId, reason)) {
         console.log(JSON.stringify({
           event: 'hot_cart_skip',
           pid: item.productId,
           worker: item.worker,
-          reason: 'notify_debounce_pending',
+          reason,
           streak,
-          required: MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES,
+          required: requiredStreak,
+          notifyMe: allowNotifyMeHotCartAlert,
+          notifyMeMin: HOT_CART_NOTIFY_ME_MIN_IN_PASSES,
         }));
       }
-      return { notified: false, skipReason: 'notify_debounce_pending' };
+      return { notified: false, skipReason: reason };
     }
   } else {
     state.inStreakByPid.set(item.productId, 0);
