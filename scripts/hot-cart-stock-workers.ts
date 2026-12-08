@@ -109,8 +109,6 @@ const REPORT_PATH = path.join(process.cwd(), HOT_CART_REPORT_FILE);
 const REPORT_DIR = path.join(process.cwd(), '.dealradar');
 const SKIP_LOG_COOLDOWN_MS = 60_000;
 /** Short OOS windows (~30–60s) often expire before 3 confirms finish — 2 is enough. */
-const HOT_CART_OOS_CONFIRM_PASSES = 2;
-const HOT_CART_OOS_CONFIRM_TIMEOUT_MS = 8_000;
 
 type RuntimeStats = { ok: number; oos: number; r429: number; err: number; tg: number };
 
@@ -394,29 +392,6 @@ type CartResult =
   | { kind: '429'; ms: number }
   | { kind: 'err'; ms: number; detail: string };
 
-async function cartCheckWithTimeout(
-  item: CartItem,
-  parentSignal: AbortSignal,
-  timeoutMs = HOT_CART_OOS_CONFIRM_TIMEOUT_MS,
-): Promise<CartResult | { kind: 'timeout'; ms: number }> {
-  const ac = new AbortController();
-  const started = Date.now();
-  const onParentAbort = () => ac.abort(new DOMException('aborted', 'AbortError'));
-  const timer = setTimeout(() => ac.abort(new DOMException('timeout', 'AbortError')), timeoutMs);
-  parentSignal.addEventListener('abort', onParentAbort, { once: true });
-  try {
-    return await cartCheck(item, ac.signal);
-  } catch (error: any) {
-    if (error?.name === 'AbortError') {
-      return { kind: 'timeout', ms: Date.now() - started };
-    }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    parentSignal.removeEventListener('abort', onParentAbort);
-  }
-}
-
 async function cartCheck(item: CartItem, signal: AbortSignal): Promise<CartResult> {
   const started = Date.now();
   const body = {
@@ -611,32 +586,8 @@ async function maybeOosEditOnCartOut(
     return;
   }
 
-  // Cart flickers are common; require consecutive OOS confirms (detect + N).
-  // 429/err/timeout/non-OOS => skip this cycle; next scan retries naturally.
-  for (let pass = 1; pass <= HOT_CART_OOS_CONFIRM_PASSES; pass += 1) {
-    const confirm = await cartCheckWithTimeout(item, signal);
-    if (signal.aborted) return;
-    if (confirm.kind === 'in') {
-      console.log(JSON.stringify({
-        event: 'hot_cart_oos_confirm_aborted',
-        pid: item.productId,
-        worker: item.worker,
-        pass,
-        outcome: 'in',
-      }));
-      return;
-    }
-    if (confirm.kind !== 'oos') {
-      console.log(JSON.stringify({
-        event: 'hot_cart_oos_confirm_skipped',
-        pid: item.productId,
-        worker: item.worker,
-        pass,
-        outcome: confirm.kind,
-      }));
-      return;
-    }
-  }
+  // First cart OOS on a live TG alert → edit immediately (no consecutive reconfirm).
+  if (signal.aborted) return;
 
   const liveAtMs = Date.parse(String(item.lastStockNotifiedAt));
   if (!Number.isFinite(liveAtMs)) return;
