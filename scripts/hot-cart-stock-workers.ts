@@ -108,7 +108,6 @@ const PID_FILE = path.join(process.cwd(), '.dealradar', 'hot-cart-stock-workers.
 const REPORT_PATH = path.join(process.cwd(), HOT_CART_REPORT_FILE);
 const REPORT_DIR = path.join(process.cwd(), '.dealradar');
 const SKIP_LOG_COOLDOWN_MS = 60_000;
-/** Short OOS windows (~30–60s) often expire before 3 confirms finish — 2 is enough. */
 
 type RuntimeStats = { ok: number; oos: number; r429: number; err: number; tg: number };
 
