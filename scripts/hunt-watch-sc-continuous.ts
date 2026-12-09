@@ -25,6 +25,7 @@ import {
   checkManualSupercoinUrl,
   flipkartCookieHeader,
   getManualSupercoinWatch,
+  setManualSupercoinScanNotify,
   setManualSupercoinTelegramMessageId,
   upsertManualSupercoinWatch,
 } from '../src/lib/manual-supercoin-watches';
@@ -276,6 +277,8 @@ async function ingestHit(input: {
   check.label = brand ? `${brand} · ${titleSlice}` : titleSlice;
 
   await upsertManualSupercoinWatch(check, true);
+  // New-find TG below is enough — keep Rest probe scan alerts off by default.
+  await setManualSupercoinScanNotify(pid, false).catch(() => undefined);
   input.excluded.add(pid);
   input.stats.hits += 1;
   input.stats.added += 1;
