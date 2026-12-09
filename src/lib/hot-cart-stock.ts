@@ -131,6 +131,47 @@ export function workerIdsForCount(n: number, max = HOT_CART_WORKER_MAX): string[
   return Array.from({ length: count }, (_, i) => `worker-${i + 1}`);
 }
 
+/**
+ * Parse `--shard-concurrency=worker-1:16` (repeatable / comma-separated) into a map.
+ * Invalid tokens are skipped. Concurrency clamped to 1..64.
+ */
+export function parseShardConcurrencyMap(
+  rawArgs: readonly string[],
+  maxConcurrency = 64,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  const chunks: string[] = [];
+  for (const arg of rawArgs) {
+    if (!arg.startsWith('--shard-concurrency=')) continue;
+    const value = arg.slice('--shard-concurrency='.length).trim();
+    if (!value) continue;
+    for (const part of value.split(',')) {
+      const piece = part.trim();
+      if (piece) chunks.push(piece);
+    }
+  }
+  for (const chunk of chunks) {
+    const m = /^worker-(\d+):(\d+)$/i.exec(chunk);
+    if (!m) continue;
+    const worker = `worker-${Number(m[1])}`;
+    const n = Number(m[2]);
+    if (!Number.isFinite(n)) continue;
+    out.set(worker, Math.min(maxConcurrency, Math.max(1, Math.trunc(n))));
+  }
+  return out;
+}
+
+/** Per-shard cart concurrency; default 1 (sequential). */
+export function concurrencyForWorker(
+  worker: string,
+  overrides: ReadonlyMap<string, number> | null | undefined,
+  fallback = 1,
+): number {
+  const n = overrides?.get(worker);
+  if (n == null || !Number.isFinite(n)) return Math.max(1, Math.trunc(fallback) || 1);
+  return Math.max(1, Math.trunc(n));
+}
+
 /** True when `ps`/cmdline looks like this script (safe --stop guard). */
 export function isHotCartWorkerProcessCommand(command: string | null | undefined): boolean {
   const c = (command || '').toLowerCase();

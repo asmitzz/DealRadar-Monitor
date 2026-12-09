@@ -4,7 +4,9 @@ import {
   chainHotCartPidWork,
   classifyCartHttpResponse,
   clampHotWorkerCount,
+  concurrencyForWorker,
   decideDbAlertGate,
+  parseShardConcurrencyMap,
   decideHotCartLiveBannerGate,
   decideHotCartPreLiveBannerGate,
   didPeerWinHotCartOosEditClaim,
@@ -107,6 +109,24 @@ test('workerIdsForCount returns worker-1..N', () => {
   assert.deepEqual(workerIdsForCount(3), ['worker-1', 'worker-2', 'worker-3']);
   assert.equal(workerIdsForCount(10).length, 10);
   assert.equal(workerIdsForCount(10).at(-1), 'worker-10');
+});
+
+test('parseShardConcurrencyMap reads repeatable and comma forms', () => {
+  const map = parseShardConcurrencyMap([
+    '--workers=6',
+    '--shard-concurrency=worker-1:16',
+    '--shard-concurrency=worker-2:4,worker-3:8',
+    '--shard-concurrency=bad',
+    '--shard-concurrency=worker-99:0',
+  ]);
+  assert.equal(map.get('worker-1'), 16);
+  assert.equal(map.get('worker-2'), 4);
+  assert.equal(map.get('worker-3'), 8);
+  assert.equal(map.get('worker-99'), 1); // clamped floor
+  assert.equal(map.has('bad' as string), false);
+  assert.equal(concurrencyForWorker('worker-1', map), 16);
+  assert.equal(concurrencyForWorker('worker-4', map), 1);
+  assert.equal(concurrencyForWorker('worker-4', null), 1);
 });
 
 test('isHotCartWorkerProcessCommand guards --stop', () => {
