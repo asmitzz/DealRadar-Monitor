@@ -281,6 +281,52 @@ export function formatManualSupercoinStockTelegramMessage(input: {
   return lines.filter(line => line !== null).join('\n');
 }
 
+/** New catalogue find from continuous watch hunt (no pin scan yet). */
+export function formatManualSupercoinNewFindTelegramMessage(input: {
+  label: string;
+  title: string | null;
+  brand: string | null;
+  productId: string;
+  price: number | null;
+  coinAmount: number | null;
+  supercoinPercentage: number | null;
+  seller: string | null;
+  buyUrl?: string | null;
+  query?: string | null;
+}) {
+  const name = escapeHtml(cleanManualSupercoinTitle(input.title, input.label));
+  const seller = input.seller?.trim()
+    ? escapeHtml(decodeHtmlEntities(input.seller))
+    : null;
+  const percent = input.supercoinPercentage != null ? formatPercent(input.supercoinPercentage) : null;
+  const buyUrl = String(input.buyUrl || '').trim();
+  const buyLink = buyUrl ? `Affiliate link: ${escapeHtml(buyUrl)}` : null;
+  const pricePart = input.price != null ? `Price: ${formatMoney(input.price)}` : null;
+  const coinPart = input.coinAmount != null
+    ? `SuperCoins back: ${formatMoney(input.coinAmount)}${percent ? ` (${percent}%)` : ''}`
+    : percent
+      ? `SuperCoins: ${percent}%`
+      : null;
+  const priceCoinLine = [pricePart, coinPart].filter(Boolean).join(' | ') || null;
+  const queryLine = input.query?.trim()
+    ? `Found via: ${escapeHtml(input.query.trim())}`
+    : null;
+  const lines = [
+    `<b>New SuperCoin watch</b>`,
+    ``,
+    `<b>${name}</b>`,
+    buyLink ? `` : null,
+    buyLink,
+    buyLink ? `` : null,
+    priceCoinLine,
+    seller ? `Seller: ${seller}` : null,
+    queryLine,
+    ``,
+    `<code>${escapeHtml(input.productId)}</code>`,
+  ];
+  return lines.filter(line => line !== null).join('\n');
+}
+
 export function detectManualSupercoinPriceChange(
   previousPrice: number | null | undefined,
   nextPrice: number | null | undefined,
