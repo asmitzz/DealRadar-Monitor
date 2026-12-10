@@ -340,7 +340,23 @@ async function scanPublishedOnce() {
   const payload = loadPublishedCatalog();
   const nextSections = { ...payload.sections };
   const summary = {};
-  for (const key of payload.visibleSections || []) {
+  let publishChain = Promise.resolve();
+  const publishNow = () => {
+    const snapshot = { ...payload, sections: { ...nextSections } };
+    publishChain = publishChain
+      .then(() => { writeCatalogFile(snapshot); })
+      .catch((error) => {
+        console.log(JSON.stringify({
+          publishError: error instanceof Error ? error.message : String(error),
+        }));
+      });
+  };
+  console.log(JSON.stringify({
+    sectionsParallel: true,
+    sections: payload.visibleSections || [],
+    perSection: PARALLEL,
+  }));
+  await Promise.all((payload.visibleSections || []).map(async (key) => {
     const section = payload.sections[key];
     const hits = Array.isArray(section?.hits) ? section.hits : [];
     const floor = FLOOR[key] ?? 40;
@@ -392,19 +408,27 @@ async function scanPublishedOnce() {
         checked,
       }));
       summary[key] = { kept: hits.length, hidden: 0, errors, guarded: true };
-      continue;
+      console.log(JSON.stringify({ sectionDone: key, ...summary[key] }));
+      return;
     }
     nextSections[key] = { ...section, hits: kept, updatedAt: new Date().toISOString() };
     summary[key] = { kept: kept.length, hidden, errors };
-  }
-  const published = { ...payload, sections: nextSections };
-  const saved = writeCatalogFile(published);
+    publishNow();
+    console.log(JSON.stringify({ sectionDone: key, ...summary[key] }));
+  }));
+  await publishChain;
+  const saved = writeCatalogFile({ ...payload, sections: nextSections });
   console.log(JSON.stringify({ published: true, hits: saved.hits, summary }));
   return summary;
 }
 
 async function runWorker() {
-  console.log(JSON.stringify({ worker: true, pauseMs: SCAN_PAUSE_MS, parallel: PARALLEL }));
+  console.log(JSON.stringify({
+    worker: true,
+    pauseMs: SCAN_PAUSE_MS,
+    perSection: PARALLEL,
+    sectionsParallel: true,
+  }));
   for (;;) {
     try {
       await scanPublishedOnce();
