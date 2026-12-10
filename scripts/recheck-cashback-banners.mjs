@@ -14,7 +14,7 @@ import { CATALOG_PUBLIC_PATH, catalogFilePath, writeCatalogFile } from '../src/l
 
 const BASE = process.env.BASE || 'http://127.0.0.1:3000';
 const CHUNK = Math.max(1, Math.min(40, Number(process.env.BANNER_CHUNK || 20) || 20));
-const PARALLEL = Math.max(1, Math.min(12, Number(process.env.BANNER_PARALLEL || 4) || 4));
+const PARALLEL = Math.max(1, Math.min(24, Number(process.env.BANNER_PARALLEL || 16) || 16));
 const SKIP_PUBLISH = String(process.env.SKIP_PUBLISH || '') === '1';
 const PUBLISH_URL = (process.env.CATALOG_PUBLIC_URL || `https://api.tapworthy.in${CATALOG_PUBLIC_PATH}`).replace(/\/$/, '');
 
