@@ -1,0 +1,453 @@
+/**
+ * Recheck cashback catalogues against the live SuperCoins banner.
+ * Keeps every hit; sets hidden when the banner is below that tab's floor.
+ * Then syncs brand-hunt.json and PUTs it to the VM (no Vercel deploy).
+ *
+ *   node --env-file=.env scripts/recheck-cashback-banners.mjs
+ *   CATALOGS=home,electronics node --env-file=.env scripts/recheck-cashback-banners.mjs
+ *   SKIP_PUBLISH=1 node --env-file=.env scripts/recheck-cashback-banners.mjs
+ */
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CATALOG_PUBLIC_PATH, catalogFilePath, writeCatalogFile } from '../src/lib/tapworthy-public-catalog.mjs';
+
+const BASE = process.env.BASE || 'http://127.0.0.1:3000';
+const CHUNK = Math.max(1, Math.min(40, Number(process.env.BANNER_CHUNK || 20) || 20));
+const PARALLEL = Math.max(1, Math.min(12, Number(process.env.BANNER_PARALLEL || 4) || 4));
+const SKIP_PUBLISH = String(process.env.SKIP_PUBLISH || '') === '1';
+const PUBLISH_URL = (process.env.CATALOG_PUBLIC_URL || `https://api.tapworthy.in${CATALOG_PUBLIC_PATH}`).replace(/\/$/, '');
+
+/** Floors match what each tab is published as. Home + electronics are the ~100% loot. */
+const ALL = [
+  { key: 'home', dir: '.tmp/home-essentials-hunt', minPct: 90 },
+  { key: 'electronics', dir: '.tmp/electronics-cashback-hunt', minPct: 90 },
+  { key: 'watches', dir: '.tmp/brand-hunt', minPct: 40 },
+  { key: 'beauty', dir: '.tmp/beauty-sunscreen-hunt', minPct: 40 },
+  { key: 'fashion', dir: '.tmp/fashion-hunt', minPct: 19 },
+];
+
+const wanted = String(process.env.CATALOGS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const catalogs = wanted.length ? ALL.filter((c) => wanted.includes(c.key)) : ALL;
+if (!catalogs.length) {
+  console.log(JSON.stringify({ error: 'no_catalogs', wanted }));
+  process.exit(1);
+}
+
+async function postBanner(pids) {
+  const res = await fetch(`${BASE}/api/supercoin-deal-finder/banner`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ pids }),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`banner ${res.status}: ${text.slice(0, 200)}`);
+  }
+  return res.json();
+}
+
+async function mapPool(items, concurrency, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (true) {
+      const idx = i++;
+      if (idx >= items.length) return;
+      await fn(items[idx], idx);
+    }
+  }));
+}
+
+async function recheckOne(spec) {
+  const dir = join(process.cwd(), spec.dir);
+  const catalogPath = join(dir, 'catalog.json');
+  if (!existsSync(catalogPath)) {
+    console.log(JSON.stringify({ skip: spec.key, reason: 'missing', path: catalogPath }));
+    return { key: spec.key, skipped: true };
+  }
+  const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
+  const hits = Array.isArray(catalog.hits) ? catalog.hits : [];
+  if (!hits.length) {
+    console.log(JSON.stringify({ skip: spec.key, reason: 'empty' }));
+    return { key: spec.key, skipped: true };
+  }
+  const minPct = wanted.length === 1 && process.env.MIN_PCT
+    ? (Number(process.env.MIN_PCT) || spec.minPct)
+    : spec.minPct;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  copyFileSync(catalogPath, join(dir, `catalog.prev-before-banner-recheck-${stamp}.json`));
+
+  const byPid = new Map(hits.map((h) => [String(h.productId || '').toUpperCase(), h]));
+  const pids = [...byPid.keys()].filter(Boolean);
+  const chunks = [];
+  for (let n = 0; n < pids.length; n += CHUNK) chunks.push(pids.slice(n, n + CHUNK));
+
+  let ok = 0;
+  let hide = 0;
+  let err = 0;
+  let probed = 0;
+  console.log(JSON.stringify({
+    start: spec.key,
+    hits: pids.length,
+    chunks: chunks.length,
+    minPct,
+    parallel: PARALLEL,
+  }));
+
+  await mapPool(chunks, PARALLEL, async (chunk) => {
+    let rows = [];
+    try {
+      const data = await postBanner(chunk);
+      rows = data.rows || [];
+    } catch (error) {
+      err += chunk.length;
+      console.log(JSON.stringify({
+        chunkError: error instanceof Error ? error.message : String(error),
+        catalog: spec.key,
+        size: chunk.length,
+      }));
+      return;
+    }
+    const seen = new Set();
+    for (const row of rows) {
+      const pid = String(row.productId || '').toUpperCase();
+      if (!pid) continue;
+      seen.add(pid);
+      const hit = byPid.get(pid);
+      if (!hit) continue;
+      probed += 1;
+      const pct = row.percentage != null && Number.isFinite(Number(row.percentage))
+        ? Number(row.percentage)
+        : null;
+      const keep = Boolean(row.hasBanner) && pct != null && pct >= minPct && !row.error;
+      hit.bannerCheckedAt = new Date().toISOString();
+      hit.hasBanner = Boolean(row.hasBanner);
+      if (row.error) hit.bannerError = String(row.error);
+      else delete hit.bannerError;
+      if (keep) {
+        hit.hidden = false;
+        hit.percentage = pct;
+        if (row.price != null) hit.price = row.price;
+        if (row.mrp != null) hit.mrp = row.mrp;
+        if (row.coinAmount != null) hit.coinAmount = row.coinAmount;
+        if (row.seller) hit.seller = row.seller;
+        if (row.title) hit.title = row.title;
+        if (row.imageUrl) hit.imageUrl = row.imageUrl;
+        if (row.productUrl) hit.productUrl = row.productUrl;
+        ok += 1;
+      } else {
+        hit.hidden = true;
+        if (pct != null) hit.percentageLive = pct;
+        hide += 1;
+      }
+    }
+    for (const pid of chunk) {
+      if (seen.has(pid)) continue;
+      const hit = byPid.get(pid);
+      if (!hit) continue;
+      probed += 1;
+      hit.hidden = true;
+      hit.hasBanner = false;
+      hit.bannerCheckedAt = new Date().toISOString();
+      hit.bannerError = 'missing_row';
+      hide += 1;
+    }
+    console.log(JSON.stringify({
+      catalog: spec.key,
+      progress: true,
+      probed,
+      ok,
+      hide,
+      err,
+      remaining: pids.length - probed - err,
+    }));
+  });
+
+  const nextHits = [...byPid.values()].sort(
+    (a, b) => (b.percentage ?? 0) - (a.percentage ?? 0) || String(a.brand || '').localeCompare(String(b.brand || '')),
+  );
+  const next = {
+    ...catalog,
+    status: 'done',
+    updatedAt: new Date().toISOString(),
+    recheck: {
+      at: new Date().toISOString(),
+      minPct,
+      probed,
+      visible: ok,
+      hidden: hide,
+      errors: err,
+    },
+    hits: nextHits,
+  };
+  const text = `${JSON.stringify(next, null, 2)}\n`;
+  writeFileSync(catalogPath, text);
+  writeFileSync(join(dir, 'catalog.prev.json'), text);
+  const summary = { key: spec.key, total: nextHits.length, visible: ok, hidden: hide, errors: err };
+  console.log(JSON.stringify({ done: true, ...summary }));
+  return summary;
+}
+
+async function publish() {
+  const jsonPath = join(process.cwd(), 'apps', 'tapworthy-web', 'data', 'brand-hunt.json');
+  const token = String(process.env.CATALOG_PUBLISH_TOKEN || process.env.APP_ADMIN_TOKEN || '').trim();
+  if (!token) {
+    console.log(JSON.stringify({ publish: false, error: 'missing CATALOG_PUBLISH_TOKEN or APP_ADMIN_TOKEN' }));
+    process.exit(1);
+  }
+  const body = readFileSync(jsonPath);
+  const res = await fetch(PUBLISH_URL, {
+    method: 'PUT',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body,
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    console.log(JSON.stringify({ publish: false, status: res.status, body: text.slice(0, 300), url: PUBLISH_URL }));
+    process.exit(1);
+  }
+  console.log(JSON.stringify({ publish: true, status: res.status, url: PUBLISH_URL, body: text.slice(0, 300) }));
+}
+
+const WORKER = process.argv.includes('--worker') || String(process.env.WORKER || '') === '1';
+const FLOOR = { home: 90, electronics: 90, watches: 40, beauty: 40, fashion: 19 };
+const SCAN_PAUSE_MS = Math.max(30_000, Number(process.env.SCAN_PAUSE_MS || 180_000) || 180_000);
+const LOOT_RE = /(\d[\d,]*)\s*SuperCoins?\s+cashback\s+on\s+this\s+product/i;
+const PLUS_RE = /(\d[\d,]*)\s*SuperCoins?\s+cashback\s+with(?:\s+Plus)?/i;
+const FSP_RE = /"ppd"\s*:\s*\{[^}]{0,240}?"fsp"\s*:\s*(\d+)/;
+const FINAL_RE = /"ppd"\s*:\s*\{[^}]{0,240}?"finalPrice"\s*:\s*(\d+)/;
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function loadPublishedCatalog() {
+  const candidates = [
+    catalogFilePath(),
+    join(process.cwd(), 'data', 'tapworthy-brand-hunt.json'),
+    join(process.cwd(), 'apps', 'tapworthy-web', 'data', 'brand-hunt.json'),
+  ];
+  for (const path of candidates) {
+    if (!existsSync(path)) continue;
+    const payload = JSON.parse(readFileSync(path, 'utf8'));
+    if (payload?.sections && Array.isArray(payload.visibleSections)) return payload;
+  }
+  throw new Error('no published brand-hunt catalog');
+}
+
+function priceFrom(text) {
+  const fsp = text.match(FSP_RE);
+  const finalPrice = text.match(FINAL_RE);
+  const fspN = fsp ? Number(fsp[1]) : null;
+  const finalN = finalPrice ? Number(finalPrice[1]) : null;
+  if (fspN > 0 && (finalN == null || fspN <= finalN)) return fspN;
+  return finalN > 0 ? finalN : null;
+}
+
+function bannerFrom(text, price) {
+  const loot = text.match(LOOT_RE);
+  if (loot) {
+    const coins = Number(String(loot[1]).replace(/,/g, ''));
+    const pct = price > 0 && coins > 0 ? Math.round((coins / price) * 10000) / 100 : null;
+    return { hasBanner: true, pct, coins };
+  }
+  const plus = text.match(PLUS_RE);
+  if (!plus || !(price > 0)) return { hasBanner: false, pct: null, coins: null };
+  const coins = Number(String(plus[1]).replace(/,/g, ''));
+  const pct = coins > 0 ? Math.round((coins / price) * 10000) / 100 : null;
+  if (pct == null || pct <= 50) return { hasBanner: false, pct, coins };
+  return { hasBanner: true, pct, coins };
+}
+
+async function fetchText(url, cookie, init) {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'User-Agent': UA,
+      Cookie: cookie,
+      ...(init?.headers || {}),
+    },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+}
+
+async function probeHit(hit, cookie) {
+  const pid = String(hit.productId || '').toUpperCase();
+  const url = hit.productUrl || `https://www.flipkart.com/product/p/itm?pid=${pid}`;
+  let pageUri = '/product/p/itm';
+  try {
+    const parsed = new URL(url);
+    pageUri = `${parsed.pathname}${parsed.search}` || pageUri;
+  } catch { /* keep default */ }
+  let blob = '';
+  try {
+    blob = await fetchText('https://www.flipkart.com/api/4/page/fetch', cookie, {
+      method: 'POST',
+      headers: {
+        Accept: '*/*',
+        'Content-Type': 'application/json',
+        'X-User-Agent': `${UA} FKUA/website/42/website/Desktop`,
+        Origin: 'https://www.flipkart.com',
+        Referer: url,
+      },
+      body: JSON.stringify({
+        pageUri,
+        pageContext: { trackingContext: { context: {} }, networkSpeed: 10000 },
+      }),
+    });
+  } catch {
+    blob = '';
+  }
+  if (!LOOT_RE.test(blob)) {
+    try {
+      const html = await fetchText(url, cookie, { headers: { Accept: 'text/html' } });
+      if (LOOT_RE.test(html) || !blob) blob = html;
+    } catch {
+      if (!blob) throw new Error('fetch_failed');
+    }
+  }
+  const parsedPrice = priceFrom(blob);
+  const price = parsedPrice ?? hit.price ?? null;
+  return { ...bannerFrom(blob, price), parsedPrice };
+}
+
+function flipkartCookie() {
+  const fromEnv = String(process.env.FLIPKART_COOKIE || process.env.FLIPKART_COOKIE_HEADER || '').trim();
+  if (fromEnv.includes(';')) return fromEnv;
+  try {
+    const text = readFileSync(join(process.cwd(), '.env'), 'utf8');
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.startsWith('FLIPKART_COOKIE=')) continue;
+      let value = line.slice('FLIPKART_COOKIE='.length).trim();
+      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+        value = value.slice(1, -1);
+      }
+      if (value.length > fromEnv.length) return value.trim();
+    }
+  } catch { /* keep env */ }
+  return fromEnv;
+}
+
+async function scanPublishedOnce() {
+  const cookie = flipkartCookie();
+  if (!cookie) throw new Error('FLIPKART_COOKIE missing');
+  const payload = loadPublishedCatalog();
+  const nextSections = { ...payload.sections };
+  const summary = {};
+  for (const key of payload.visibleSections || []) {
+    const section = payload.sections[key];
+    const hits = Array.isArray(section?.hits) ? section.hits : [];
+    const floor = FLOOR[key] ?? 40;
+    const kept = [];
+    let hidden = 0;
+    let errors = 0;
+    let cursor = 0;
+    await mapPool(hits, PARALLEL, async (hit) => {
+      cursor += 1;
+      try {
+        const banner = await probeHit(hit, cookie);
+        const live = banner.hasBanner && banner.pct != null && banner.pct >= floor;
+        if (live) {
+          kept.push({
+            ...hit,
+            percentage: banner.pct,
+            ...(banner.coins != null ? { coinAmount: banner.coins } : {}),
+          });
+        } else if (banner.parsedPrice == null && !banner.hasBanner) {
+          errors += 1;
+          kept.push(hit);
+        } else {
+          hidden += 1;
+        }
+      } catch {
+        errors += 1;
+        kept.push(hit);
+      }
+      if (cursor % 50 === 0 || cursor === hits.length) {
+        console.log(JSON.stringify({
+          section: key,
+          probed: cursor,
+          total: hits.length,
+          kept: kept.length,
+          hidden,
+          errors,
+        }));
+      }
+    });
+    const checked = hits.length - errors;
+    const dropRate = checked > 0 ? hidden / checked : 0;
+    if (hits.length >= 20 && dropRate > 0.85) {
+      console.log(JSON.stringify({
+        section: key,
+        keptSection: true,
+        reason: 'drop_rate_guard',
+        hidden,
+        errors,
+        checked,
+      }));
+      summary[key] = { kept: hits.length, hidden: 0, errors, guarded: true };
+      continue;
+    }
+    nextSections[key] = { ...section, hits: kept, updatedAt: new Date().toISOString() };
+    summary[key] = { kept: kept.length, hidden, errors };
+  }
+  const published = { ...payload, sections: nextSections };
+  const saved = writeCatalogFile(published);
+  console.log(JSON.stringify({ published: true, hits: saved.hits, summary }));
+  return summary;
+}
+
+async function runWorker() {
+  console.log(JSON.stringify({ worker: true, pauseMs: SCAN_PAUSE_MS, parallel: PARALLEL }));
+  for (;;) {
+    try {
+      await scanPublishedOnce();
+    } catch (error) {
+      console.log(JSON.stringify({
+        workerError: error instanceof Error ? error.message : String(error),
+      }));
+    }
+    await new Promise((resolve) => setTimeout(resolve, SCAN_PAUSE_MS));
+  }
+}
+
+const sampleAt = process.argv.indexOf('--sample');
+if (sampleAt !== -1) {
+  const pid = String(process.argv[sampleAt + 1] || '').toUpperCase();
+  const payload = loadPublishedCatalog();
+  const hits = Object.values(payload.sections || {}).flatMap((section) => section?.hits || []);
+  const hit = hits.find((row) => String(row.productId || '').toUpperCase() === pid) || { productId: pid };
+  const cookie = flipkartCookie();
+  console.log(JSON.stringify({ pid: hit.productId, cookieLen: cookie.length, ...(await probeHit(hit, cookie)) }));
+  process.exit(0);
+}
+
+if (WORKER) {
+  await runWorker();
+}
+
+const summaries = [];
+for (const spec of catalogs) {
+  summaries.push(await recheckOne(spec));
+}
+
+const sync = spawnSync(process.execPath, ['apps/tapworthy-web/scripts/sync-catalogs.mjs'], {
+  cwd: process.cwd(),
+  stdio: 'inherit',
+});
+if (sync.status !== 0) {
+  console.log(JSON.stringify({ sync: false, status: sync.status }));
+  process.exit(sync.status || 1);
+}
+
+if (SKIP_PUBLISH) {
+  console.log(JSON.stringify({ publish: false, skipped: true, summaries }));
+} else {
+  await publish();
+}

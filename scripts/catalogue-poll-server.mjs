@@ -4,6 +4,14 @@
  */
 import http from 'node:http';
 import pg from 'pg';
+import {
+  CATALOG_MAX_BYTES,
+  CATALOG_PUBLIC_PATH,
+  bearerFromAuthorization,
+  catalogTokenMatches,
+  readCatalogFile,
+  writeCatalogFile,
+} from '../src/lib/tapworthy-public-catalog.mjs';
 
 const { Pool, Client } = pg;
 const port = Number(process.env.CATALOGUE_POLL_PORT || 8092);
@@ -548,11 +556,35 @@ async function writeBlinkDealAppStatus(state) {
 }
 
 function readBody(request) {
+  return readBodyLimited(request, 1_000_000);
+}
+
+function readBodyLimited(request, maxBytes) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    request.on('data', (chunk) => chunks.push(chunk));
-    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    request.on('error', reject);
+    let size = 0;
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    const ok = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    request.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        fail(new Error('body_too_large'));
+        request.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on('end', () => ok(Buffer.concat(chunks).toString('utf8')));
+    request.on('error', (error) => fail(error));
   });
 }
 
@@ -945,6 +977,43 @@ const server = http.createServer(async (request, response) => {
     } catch {
       // table missing / transient — live NOTIFY still works
     }
+    return;
+  }
+  if (url.pathname === CATALOG_PUBLIC_PATH) {
+    if (request.method === 'GET') {
+      const file = readCatalogFile();
+      if (!file) {
+        send(response, 404, { error: 'catalog_not_published' });
+        return;
+      }
+      response.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'public, max-age=60',
+        ...corsHeaders({ 'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS' }),
+      });
+      response.end(file);
+      return;
+    }
+    if (request.method === 'PUT') {
+      const presented = bearerFromAuthorization(request.headers.authorization)
+        || String(request.headers['x-catalog-token'] || '').trim();
+      if (!catalogTokenMatches(presented)) {
+        send(response, 401, { error: 'Unauthorized' });
+        return;
+      }
+      try {
+        const text = await readBodyLimited(request, CATALOG_MAX_BYTES);
+        const payload = JSON.parse(text || '');
+        const saved = writeCatalogFile(payload);
+        send(response, 200, { ok: true, hits: saved.hits });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'bad_catalog';
+        const status = message === 'body_too_large' ? 413 : 400;
+        send(response, status, { error: message });
+      }
+      return;
+    }
+    send(response, 405, { error: 'Method not allowed' });
     return;
   }
   if (url.pathname !== '/catalogue') {
