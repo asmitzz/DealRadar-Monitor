@@ -2,12 +2,16 @@
  * Continuous VM worker: hunt NEW Flipkart SuperCoin watches (40–100%),
  * upsert MSC catalogue, ExtraPe affiliate only (no Earnly), Telegram alert.
  *
+ * Brand seed = Flipkart watches Brand-facet deep list (2026-12-09), same queries
+ * used for the all-brand hunt: data/flipkart-watch-brand-queries.json (~2700 brands).
+ *
  *   npx tsx --env-file=.env scripts/hunt-watch-sc-continuous.ts --min=40 --pages=3
+ *   WATCH_SC_QUERIES_FILE=path/to.json  # optional override
  *   touch .dealradar/watch-sc-hunt.STOP   # graceful stop
  *
  * pm2: dealradar-watch-hunt
  */
-import { appendFileSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { db } from '../src/lib/db';
 import {
@@ -36,6 +40,7 @@ const LOG_PATH = path.join(OUT_DIR, 'watch-sc-hunt.log');
 const STOP_FILE = path.join(OUT_DIR, 'watch-sc-hunt.STOP');
 const HITS_FILE = path.join(OUT_DIR, 'watch-sc-hunt-hits.jsonl');
 const PID_FILE = path.join(OUT_DIR, 'watch-sc-hunt.pid');
+const DEFAULT_QUERIES_FILE = path.join(process.cwd(), 'data', 'flipkart-watch-brand-queries.json');
 
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -43,7 +48,8 @@ const INCLUDE_OUT_OF_STOCK =
   'p%5B%5D=facets.availability%255B%255D%3DInclude%2BOut%2Bof%2BStock';
 const WAT_PID = /^WAT[A-Z0-9]{13}$/;
 
-const BRANDS: string[] = [
+/** Extra depth for brands/lines Flipkart Brand facet may omit or under-cover. */
+const FALLBACK_BRANDS: string[] = [
   'Titan', 'Fastrack', 'Sonata', 'Timex', 'Casio', 'Fossil', 'Daniel Klein', 'Nautica',
   'Tommy Hilfiger', 'Guess', 'Michael Kors', 'Coach', 'Armani Exchange', 'Emporio Armani',
   'Diesel', 'Skagen', 'Police', 'Hugo Boss', 'Invicta', 'Citizen', 'Seiko', 'Orient',
@@ -79,6 +85,9 @@ type Stats = {
   lastQuery: string | null;
   lastHit: string | null;
   status: 'running' | 'stopping' | 'stopped';
+  brands: number;
+  queries: number;
+  queriesFile: string | null;
 };
 
 function argNum(name: string, fallback: number) {
@@ -88,11 +97,65 @@ function argNum(name: string, fallback: number) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function argStr(name: string): string | null {
+  const raw = process.argv.find((a) => a.startsWith(`--${name}=`));
+  if (!raw) return null;
+  const v = raw.slice(name.length + 3).trim();
+  return v || null;
+}
+
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function buildQueries(brands: string[]): string[] {
+function resolveQueriesFile(): string {
+  const fromArg = argStr('queries-file');
+  if (fromArg) return path.isAbsolute(fromArg) ? fromArg : path.join(process.cwd(), fromArg);
+  const fromEnv = (process.env.WATCH_SC_QUERIES_FILE || '').trim();
+  if (fromEnv) return path.isAbsolute(fromEnv) ? fromEnv : path.join(process.cwd(), fromEnv);
+  return DEFAULT_QUERIES_FILE;
+}
+
+function loadDeepResearchQueries(filePath: string): { queries: string[]; brandCount: number } {
+  if (!existsSync(filePath)) {
+    throw new Error(`WATCH_SC queries file missing: ${filePath}`);
+  }
+  const raw = JSON.parse(readFileSync(filePath, 'utf8')) as {
+    queries?: unknown;
+    brandCount?: unknown;
+    brands?: unknown;
+  };
+  const queries: string[] = [];
+  if (Array.isArray(raw.queries)) {
+    for (const q of raw.queries) {
+      if (typeof q === 'string' && q.trim()) queries.push(q.trim());
+      else if (q && typeof q === 'object' && typeof (q as { query?: unknown }).query === 'string') {
+        const s = String((q as { query: string }).query).trim();
+        if (s) queries.push(s);
+      }
+    }
+  } else if (Array.isArray(raw.brands)) {
+    for (const b of raw.brands) {
+      const brand =
+        typeof b === 'string'
+          ? b.trim()
+          : b && typeof b === 'object' && typeof (b as { brand?: unknown }).brand === 'string'
+            ? String((b as { brand: string }).brand).trim()
+            : '';
+      if (brand) queries.push(`${brand} watch`);
+    }
+  }
+  if (!queries.length) throw new Error(`WATCH_SC queries file empty: ${filePath}`);
+  const brandCount =
+    typeof raw.brandCount === 'number' && Number.isFinite(raw.brandCount)
+      ? raw.brandCount
+      : Array.isArray(raw.brands)
+        ? raw.brands.length
+        : queries.length;
+  return { queries, brandCount };
+}
+
+function buildQueries(seedQueries: string[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   const add = (q: string) => {
@@ -101,7 +164,10 @@ function buildQueries(brands: string[]): string[] {
     seen.add(key);
     out.push(q.trim());
   };
-  for (const brand of brands) {
+  // Same shape as yesterday's Flipkart all-brand deep hunt.
+  for (const q of seedQueries) add(q);
+  // Keep prior shortlist depth for facet gaps + popular line queries.
+  for (const brand of FALLBACK_BRANDS) {
     add(`${brand} watch`);
     add(`${brand} analog watch`);
     add(`${brand} watch men`);
@@ -363,7 +429,9 @@ async function main() {
   writeFileSync(PID_FILE, `${process.pid}\n`);
   if (!existsSync(HITS_FILE)) writeFileSync(HITS_FILE, '');
 
-  const queries = buildQueries(BRANDS);
+  const queriesFile = resolveQueriesFile();
+  const deep = loadDeepResearchQueries(queriesFile);
+  const queries = buildQueries(deep.queries);
   const stats: Stats = {
     pass: 0,
     searched: 0,
@@ -380,6 +448,9 @@ async function main() {
     lastQuery: null,
     lastHit: null,
     status: 'running',
+    brands: deep.brandCount,
+    queries: queries.length,
+    queriesFile,
   };
 
   let stopping = false;
@@ -398,7 +469,7 @@ async function main() {
 
   let excluded = await loadExcludedPids();
   log(
-    `START watch-sc continuous brands=${BRANDS.length} queries=${queries.length} pages=${pages} minPct=${minPct} concurrency=${probeConcurrency} excludedDb=${excluded.size}`,
+    `START watch-sc continuous brands=${deep.brandCount} seedQueries=${deep.queries.length} queries=${queries.length} pages=${pages} minPct=${minPct} concurrency=${probeConcurrency} excludedDb=${excluded.size} file=${queriesFile}`,
   );
   writeReport(stats);
 
