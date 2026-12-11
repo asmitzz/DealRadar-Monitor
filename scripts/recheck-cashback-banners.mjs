@@ -1,6 +1,7 @@
 /**
  * Recheck cashback catalogues against the live SuperCoins banner.
- * Keeps every hit; sets hidden when the banner is below that tab's floor.
+ * The worker remembers every known product. A banner coming back puts it on
+ * the site again. A missing banner only removes it from the published list.
  * Then syncs brand-hunt.json and PUTs it to the VM (no Vercel deploy).
  *
  *   node --env-file=.env scripts/recheck-cashback-banners.mjs
@@ -8,8 +9,8 @@
  *   SKIP_PUBLISH=1 node --env-file=.env scripts/recheck-cashback-banners.mjs
  */
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { CATALOG_PUBLIC_PATH, catalogFilePath, writeCatalogFile } from '../src/lib/tapworthy-public-catalog.mjs';
 
 const BASE = process.env.BASE || 'http://127.0.0.1:3000';
@@ -216,6 +217,81 @@ async function publish() {
 }
 
 const WORKER = process.argv.includes('--worker') || String(process.env.WORKER || '') === '1';
+const KNOWN_SEED_PATH = join(process.cwd(), 'data', 'tapworthy-known-seed.json');
+
+function knownRuntimePath() {
+  return join(dirname(catalogFilePath()), 'brand-hunt-known.json');
+}
+
+function readJson(path) {
+  try {
+    if (!existsSync(path)) return null;
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function productIdOf(hit) {
+  return String(hit?.productId || '').toUpperCase();
+}
+
+function sectionHitList(doc, key) {
+  const hits = doc?.sections?.[key]?.hits;
+  return Array.isArray(hits) ? hits : [];
+}
+
+/** Later lists win field updates. Same PID stays one row. */
+function mergeHits(...lists) {
+  const map = new Map();
+  for (const list of lists) {
+    for (const hit of list || []) {
+      const id = productIdOf(hit);
+      if (!/^[A-Z0-9]{16}$/.test(id)) continue;
+      const prev = map.get(id);
+      map.set(id, prev ? { ...prev, ...hit, productId: id } : { ...hit, productId: id });
+    }
+  }
+  return [...map.values()];
+}
+
+/**
+ * Published rows are what the site shows. The known pool is rescanned every pass,
+ * so a product that lost its banner can come back when the banner returns.
+ * A huge drop of the already-visible rows is treated as a probe outage.
+ */
+function decideVisible({ prior, results }) {
+  const priorIds = new Set(prior.map(productIdOf));
+  let priorDead = 0;
+  let priorLive = 0;
+  const liveHits = [];
+  for (const [id, row] of results) {
+    if (row.live) liveHits.push(row.hit);
+    if (!priorIds.has(id) || row.uncertain) continue;
+    if (row.live) priorLive += 1;
+    else priorDead += 1;
+  }
+  const priorChecked = priorLive + priorDead;
+  const guard = prior.length >= 20 && priorChecked > 0 && priorDead / priorChecked > 0.85;
+  if (guard) {
+    const liveById = new Map(liveHits.map((hit) => [productIdOf(hit), hit]));
+    const visible = prior.map((hit) => liveById.get(productIdOf(hit)) || hit);
+    for (const hit of liveHits) {
+      if (!priorIds.has(productIdOf(hit))) visible.push(hit);
+    }
+    return { visible, guard: true };
+  }
+  const uncertainPrior = prior.filter((hit) => results.get(productIdOf(hit))?.uncertain);
+  return { visible: [...liveHits, ...uncertainPrior], guard: false };
+}
+
+function writeKnownFile(payload) {
+  const path = knownRuntimePath();
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(payload));
+  renameSync(tmp, path);
+}
 const FLOOR = { home: 90, electronics: 90, watches: 40, beauty: 40, fashion: 19 };
 const SCAN_PAUSE_MS = Math.max(30_000, Number(process.env.SCAN_PAUSE_MS || 180_000) || 180_000);
 const LOOT_RE = /(\d[\d,]*)\s*SuperCoins?\s+cashback\s+on\s+this\s+product/i;
@@ -338,7 +414,10 @@ async function scanPublishedOnce() {
   const cookie = flipkartCookie();
   if (!cookie) throw new Error('FLIPKART_COOKIE missing');
   const payload = loadPublishedCatalog();
+  const seedDoc = readJson(KNOWN_SEED_PATH);
+  const knownDoc = readJson(knownRuntimePath());
   const nextSections = { ...payload.sections };
+  const nextKnown = { ...(knownDoc?.sections || {}) };
   const summary = {};
   let publishChain = Promise.resolve();
   const publishNow = () => {
@@ -355,68 +434,82 @@ async function scanPublishedOnce() {
     sectionsParallel: true,
     sections: payload.visibleSections || [],
     perSection: PARALLEL,
+    knownSeed: Boolean(seedDoc),
+    knownRuntime: Boolean(knownDoc),
   }));
   await Promise.all((payload.visibleSections || []).map(async (key) => {
-    const section = payload.sections[key];
-    const hits = Array.isArray(section?.hits) ? section.hits : [];
+    const section = payload.sections[key] || { hits: [] };
+    const prior = Array.isArray(section.hits) ? section.hits : [];
+    const pool = mergeHits(sectionHitList(seedDoc, key), sectionHitList(knownDoc, key), prior);
     const floor = FLOOR[key] ?? 40;
-    const kept = [];
+    const results = new Map();
     let hidden = 0;
     let errors = 0;
     let cursor = 0;
-    await mapPool(hits, PARALLEL, async (hit) => {
+    await mapPool(pool, PARALLEL, async (hit) => {
+      const id = productIdOf(hit);
       cursor += 1;
       try {
         const banner = await probeHit(hit, cookie);
         const live = banner.hasBanner && banner.pct != null && banner.pct >= floor;
-        if (live) {
-          kept.push({
+        const uncertain = !live && banner.parsedPrice == null && !banner.hasBanner;
+        const updated = live
+          ? {
             ...hit,
             percentage: banner.pct,
             ...(banner.coins != null ? { coinAmount: banner.coins } : {}),
-          });
-        } else if (banner.parsedPrice == null && !banner.hasBanner) {
-          errors += 1;
-          kept.push(hit);
-        } else {
-          hidden += 1;
+            ...(banner.parsedPrice > 0 ? { price: banner.parsedPrice } : {}),
+          }
+          : hit;
+        results.set(id, { live, uncertain, hit: updated });
+        if (!live) {
+          if (uncertain) errors += 1;
+          else hidden += 1;
         }
       } catch {
         errors += 1;
-        kept.push(hit);
+        results.set(id, { live: false, uncertain: true, hit });
       }
-      if (cursor % 50 === 0 || cursor === hits.length) {
+      if (cursor % 50 === 0 || cursor === pool.length) {
         console.log(JSON.stringify({
           section: key,
           probed: cursor,
-          total: hits.length,
-          kept: kept.length,
+          pool: pool.length,
+          prior: prior.length,
+          kept: [...results.values()].filter((row) => row.live).length,
           hidden,
           errors,
         }));
       }
     });
-    const checked = hits.length - errors;
-    const dropRate = checked > 0 ? hidden / checked : 0;
-    if (hits.length >= 20 && dropRate > 0.85) {
+    const { visible, guard } = decideVisible({ prior, results });
+    const knownHits = pool.map((hit) => results.get(productIdOf(hit))?.hit || hit);
+    nextKnown[key] = { hits: knownHits, updatedAt: new Date().toISOString() };
+    if (guard) {
       console.log(JSON.stringify({
         section: key,
         keptSection: true,
         reason: 'drop_rate_guard',
         hidden,
         errors,
-        checked,
+        prior: prior.length,
+        pool: pool.length,
+        added: visible.length - prior.length,
       }));
-      summary[key] = { kept: hits.length, hidden: 0, errors, guarded: true };
-      console.log(JSON.stringify({ sectionDone: key, ...summary[key] }));
-      return;
     }
-    nextSections[key] = { ...section, hits: kept, updatedAt: new Date().toISOString() };
-    summary[key] = { kept: kept.length, hidden, errors };
+    nextSections[key] = { ...section, hits: visible, updatedAt: new Date().toISOString() };
+    const priorIds = new Set(prior.map(productIdOf));
+    const restored = visible.filter((hit) => !priorIds.has(productIdOf(hit))).length;
+    summary[key] = { kept: visible.length, hidden, errors, pool: pool.length, restored, guarded: guard };
     publishNow();
     console.log(JSON.stringify({ sectionDone: key, ...summary[key] }));
   }));
   await publishChain;
+  writeKnownFile({
+    visibleSections: payload.visibleSections,
+    sections: nextKnown,
+    updatedAt: new Date().toISOString(),
+  });
   const saved = writeCatalogFile({ ...payload, sections: nextSections });
   console.log(JSON.stringify({ published: true, hits: saved.hits, summary }));
   return summary;
@@ -439,6 +532,36 @@ async function runWorker() {
     }
     await new Promise((resolve) => setTimeout(resolve, SCAN_PAUSE_MS));
   }
+}
+
+if (process.argv.includes('--self-test')) {
+  const prior = [{ productId: 'MONHFBUZ6RJGH9TB', price: 1 }];
+  const back = decideVisible({
+    prior: [],
+    results: new Map([
+      ['MONHFBUZ6RJGH9TB', { live: true, uncertain: false, hit: { productId: 'MONHFBUZ6RJGH9TB', price: 15469 } }],
+      ['PROHPHTYBM4HKQEX', { live: false, uncertain: false, hit: { productId: 'PROHPHTYBM4HKQEX' } }],
+    ]),
+  });
+  if (back.guard || back.visible.length !== 1 || back.visible[0].price !== 15469) {
+    throw new Error(`restore failed ${JSON.stringify(back.visible)}`);
+  }
+  const many = Array.from({ length: 20 }, (_, i) => ({ productId: `WATCHPID${String(i).padStart(8, '0')}` }));
+  const outage = new Map(many.map((hit) => [hit.productId, { live: false, uncertain: false, hit }]));
+  outage.set('MONHFBUZ6RJGH9TB', { live: true, uncertain: false, hit: { productId: 'MONHFBUZ6RJGH9TB' } });
+  const guarded = decideVisible({ prior: many, results: outage });
+  if (!guarded.guard || guarded.visible.length !== 21) {
+    throw new Error(`guard failed ${guarded.guard} ${guarded.visible.length}`);
+  }
+  const kept = decideVisible({
+    prior,
+    results: new Map([
+      ['MONHFBUZ6RJGH9TB', { live: false, uncertain: true, hit: prior[0] }],
+    ]),
+  });
+  if (kept.visible.length !== 1) throw new Error('uncertain prior was dropped');
+  console.log(JSON.stringify({ selfTest: true }));
+  process.exit(0);
 }
 
 const sampleAt = process.argv.indexOf('--sample');
