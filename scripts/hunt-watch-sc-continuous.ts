@@ -1,11 +1,14 @@
 /**
- * Continuous VM worker: hunt NEW Flipkart SuperCoin watches (40–100%),
- * upsert MSC catalogue, ExtraPe affiliate only (no Earnly), Telegram alert.
+ * Continuous VM worker: hunt NEW Flipkart SuperCoin watches,
+ * upsert MSC catalogue, ExtraPe affiliate only (no Earnly), update site catalog.
+ *
+ * Store floor: --min (default 50%). Telegram new-find alerts: ≥70% only.
+ * scan_notify is on only for ≥70% so Rest probe stock TG matches.
  *
  * Brand seed = Flipkart watches Brand-facet deep list (2026-12-09), same queries
  * used for the all-brand hunt: data/flipkart-watch-brand-queries.json (~2700 brands).
  *
- *   npx tsx --env-file=.env scripts/hunt-watch-sc-continuous.ts --min=40 --pages=3
+ *   npx tsx --env-file=.env scripts/hunt-watch-sc-continuous.ts --min=50 --pages=3
  *   WATCH_SC_QUERIES_FILE=path/to.json  # optional override
  *   touch .dealradar/watch-sc-hunt.STOP   # graceful stop
  *
@@ -41,6 +44,16 @@ const STOP_FILE = path.join(OUT_DIR, 'watch-sc-hunt.STOP');
 const HITS_FILE = path.join(OUT_DIR, 'watch-sc-hunt-hits.jsonl');
 const PID_FILE = path.join(OUT_DIR, 'watch-sc-hunt.pid');
 const DEFAULT_QUERIES_FILE = path.join(process.cwd(), 'data', 'flipkart-watch-brand-queries.json');
+const BRAND_HUNT_CATALOG = path.join(process.cwd(), '.tmp', 'brand-hunt', 'catalog.json');
+const PUBLIC_CATALOG = path.join(process.cwd(), 'data', 'tapworthy-public', 'brand-hunt.json');
+const PUBLIC_KNOWN = path.join(process.cwd(), 'data', 'tapworthy-public', 'brand-hunt-known.json');
+
+/** Default store floor for new watches in DB + site catalogue. */
+const DEFAULT_STORE_MIN_PCT = 50;
+/** Telegram new-find + Rest scan_notify only at/above this. */
+const TG_ALERT_MIN_PCT = 70;
+/** Match Tapworthy watches tab price floor. */
+const SITE_MIN_PRICE = 1000;
 
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -247,6 +260,120 @@ async function loadExcludedPids() {
   return new Set(result.rows.map((r) => r.productId.toUpperCase()));
 }
 
+type SiteWatchHit = {
+  brand: string;
+  query: string;
+  productId: string;
+  title: string | null;
+  percentage: number | null;
+  price: number | null;
+  mrp: number | null;
+  coinAmount: number | null;
+  seller: string | null;
+  productUrl: string;
+  imageUrl: string | null;
+  extrapeUrl?: string | null;
+  inDb: boolean;
+};
+
+function upsertHitList(hits: SiteWatchHit[], next: SiteWatchHit) {
+  const pid = next.productId.toUpperCase();
+  const idx = hits.findIndex((h) => String(h.productId || '').toUpperCase() === pid);
+  if (idx >= 0) hits[idx] = { ...hits[idx], ...next, productId: pid };
+  else hits.push({ ...next, productId: pid });
+  hits.sort(
+    (a, b) =>
+      (b.percentage ?? 0) - (a.percentage ?? 0) ||
+      String(a.brand || '').localeCompare(String(b.brand || '')),
+  );
+  return hits;
+}
+
+/** Keep hunt catalog + live published watches tab in sync with new MSC finds. */
+function publishWatchToSiteCatalogs(input: {
+  productId: string;
+  brand: string | null;
+  title: string | null;
+  label: string;
+  percentage: number | null;
+  price: number | null;
+  coinAmount: number | null;
+  seller: string | null;
+  productUrl: string;
+  imageUrl: string | null;
+  extrapeUrl: string | null;
+  query: string;
+}) {
+  const hit: SiteWatchHit = {
+    brand: (input.brand || input.label.split('·')[0] || 'Watch').trim() || 'Watch',
+    query: input.query || 'watch-sc-hunt',
+    productId: input.productId.toUpperCase(),
+    title: input.title || input.label,
+    percentage: input.percentage,
+    price: input.price,
+    mrp: null,
+    coinAmount: input.coinAmount,
+    seller: input.seller,
+    productUrl: input.productUrl,
+    imageUrl: input.imageUrl,
+    extrapeUrl: input.extrapeUrl,
+    inDb: true,
+  };
+
+  // Local hunt catalog (source for sync / merge tooling).
+  try {
+    mkdirSync(path.dirname(BRAND_HUNT_CATALOG), { recursive: true });
+    const catalog = existsSync(BRAND_HUNT_CATALOG)
+      ? JSON.parse(readFileSync(BRAND_HUNT_CATALOG, 'utf8'))
+      : { status: 'running', hits: [], minPct: DEFAULT_STORE_MIN_PCT };
+    const hits = Array.isArray(catalog.hits) ? catalog.hits : [];
+    catalog.hits = upsertHitList(hits, hit);
+    catalog.updatedAt = new Date().toISOString();
+    catalog.status = catalog.status || 'running';
+    writeFileSync(BRAND_HUNT_CATALOG, `${JSON.stringify(catalog, null, 2)}\n`);
+  } catch (error) {
+    log(`SITE_CATALOG_HUNT_FAIL ${input.productId}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  // Site tab floors: ≥ store min + ₹1000 (same as Tapworthy watches).
+  const eligibleForSite =
+    (hit.percentage ?? 0) >= DEFAULT_STORE_MIN_PCT
+    && hit.price != null
+    && hit.price >= SITE_MIN_PRICE;
+  if (!eligibleForSite) return { published: false as const, reason: 'below_site_floor' };
+
+  const patchPublic = (filePath: string, kind: 'published' | 'known') => {
+    if (!existsSync(filePath)) return false;
+    const doc = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (!doc.sections || typeof doc.sections !== 'object') return false;
+    const section = doc.sections.watches || { hits: [] };
+    const hits = Array.isArray(section.hits) ? section.hits : [];
+    section.hits = upsertHitList(hits, hit);
+    section.updatedAt = new Date().toISOString();
+    doc.sections.watches = section;
+    if (Array.isArray(doc.visibleSections) && !doc.visibleSections.includes('watches')) {
+      doc.visibleSections = ['watches', ...doc.visibleSections];
+    }
+    doc.updatedAt = new Date().toISOString();
+    writeFileSync(filePath, JSON.stringify(doc));
+    log(`SITE_CATALOG_${kind.toUpperCase()} ${hit.productId} ${hit.percentage}%`);
+    return true;
+  };
+
+  let published = false;
+  try {
+    published = patchPublic(PUBLIC_CATALOG, 'published') || published;
+  } catch (error) {
+    log(`SITE_CATALOG_PUB_FAIL ${input.productId}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    patchPublic(PUBLIC_KNOWN, 'known');
+  } catch (error) {
+    log(`SITE_CATALOG_KNOWN_FAIL ${input.productId}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return { published, reason: published ? 'ok' : 'no_public_file' };
+}
+
 async function searchPage(query: string, page: number, cookie: string): Promise<string[]> {
   const res = await fetch(searchUrl(query, page), {
     headers: {
@@ -343,8 +470,9 @@ async function ingestHit(input: {
   check.label = brand ? `${brand} · ${titleSlice}` : titleSlice;
 
   await upsertManualSupercoinWatch(check, true);
-  // New-find TG below is enough — keep Rest probe scan alerts off by default.
-  await setManualSupercoinScanNotify(pid, false).catch(() => undefined);
+  // Restock TG via probe only for ≥70%. 50–69.9% stay in DB/catalogue silently.
+  const alertEligible = pct >= TG_ALERT_MIN_PCT;
+  await setManualSupercoinScanNotify(pid, alertEligible).catch(() => undefined);
   input.excluded.add(pid);
   input.stats.hits += 1;
   input.stats.added += 1;
@@ -361,7 +489,7 @@ async function ingestHit(input: {
     at: new Date().toISOString(),
   };
   appendFileSync(HITS_FILE, `${JSON.stringify(hitLine)}\n`);
-  log(`HIT ${pct}% ${pid} ${(check.title || '').slice(0, 55)} | ${check.seller || '-'}`);
+  log(`HIT ${pct}% ${pid} ${(check.title || '').slice(0, 55)} | ${check.seller || '-'} | scan_notify=${alertEligible}`);
 
   let withAffiliate = await ensureManualSupercoinAffiliate(
     pid,
@@ -378,6 +506,26 @@ async function ingestHit(input: {
   const buyUrl = (withAffiliate?.affiliateStatus === 'ready' && withAffiliate.affiliateUrl)
     || withAffiliate?.productUrl
     || check.productUrl;
+
+  publishWatchToSiteCatalogs({
+    productId: pid,
+    brand: check.brand,
+    title: check.title,
+    label: check.label,
+    percentage: check.supercoinPercentage,
+    price: check.price,
+    coinAmount: check.coinAmount,
+    seller: check.seller,
+    productUrl: check.productUrl || flipkartCanonicalProductUrl(pid),
+    imageUrl: check.imageUrl,
+    extrapeUrl: (withAffiliate?.affiliateStatus === 'ready' && withAffiliate.affiliateUrl) || null,
+    query: input.query,
+  });
+
+  if (!alertEligible) {
+    log(`TG_SKIP ${pid} below_${TG_ALERT_MIN_PCT}pct (${pct}%)`);
+    return;
+  }
 
   const text = formatManualSupercoinNewFindTelegramMessage({
     label: check.label,
@@ -418,7 +566,7 @@ async function ingestHit(input: {
 
 async function main() {
   const pages = Math.max(1, Math.min(8, Math.floor(argNum('pages', 3))));
-  const minPct = Math.max(40, Math.min(100, argNum('min', 40)));
+  const minPct = Math.max(40, Math.min(100, argNum('min', DEFAULT_STORE_MIN_PCT)));
   const probeConcurrency = Math.max(1, Math.min(6, Math.floor(argNum('concurrency', 3))));
   const passSleepMs = Math.max(10_000, Math.floor(argNum('pass-sleep-ms', 45_000)));
 
@@ -469,7 +617,7 @@ async function main() {
 
   let excluded = await loadExcludedPids();
   log(
-    `START watch-sc continuous brands=${deep.brandCount} seedQueries=${deep.queries.length} queries=${queries.length} pages=${pages} minPct=${minPct} concurrency=${probeConcurrency} excludedDb=${excluded.size} file=${queriesFile}`,
+    `START watch-sc continuous brands=${deep.brandCount} seedQueries=${deep.queries.length} queries=${queries.length} pages=${pages} storeMinPct=${minPct} tgMinPct=${TG_ALERT_MIN_PCT} concurrency=${probeConcurrency} excludedDb=${excluded.size} file=${queriesFile}`,
   );
   writeReport(stats);
 
