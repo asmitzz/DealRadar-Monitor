@@ -69,15 +69,45 @@ function applyUpdates(file, updates) {
   return touched;
 }
 
-function uniqueLiveHits(doc) {
-  const map = new Map();
-  for (const sec of Object.values(doc?.sections || {})) {
-    for (const h of sec.hits || []) {
-      if (!h.productId || map.has(h.productId)) continue;
-      map.set(h.productId, { productId: h.productId, price: h.price, mrp: h.mrp, title: h.title, productUrl: h.productUrl });
+const PRIORITY_SECTIONS = ['beauty', 'electronics', 'home'];
+
+function orderedHits(liveDoc, knownDoc) {
+  const allKeys = new Set([
+    ...Object.keys(liveDoc?.sections || {}),
+    ...Object.keys(knownDoc?.sections || {}),
+  ]);
+  const sectionOrder = [
+    ...PRIORITY_SECTIONS.filter((k) => allKeys.has(k)),
+    ...[...allKeys].filter((k) => !PRIORITY_SECTIONS.includes(k)),
+  ];
+
+  const seen = new Set();
+  const out = [];
+  for (const key of sectionOrder) {
+    const combined = [
+      ...(liveDoc?.sections?.[key]?.hits || []),
+      ...(knownDoc?.sections?.[key]?.hits || []),
+    ];
+    const secItems = [];
+    for (const h of combined) {
+      if (!h?.productId || seen.has(h.productId)) continue;
+      seen.add(h.productId);
+      secItems.push({
+        section: key,
+        productId: h.productId,
+        price: h.price,
+        mrp: h.mrp,
+        title: h.title,
+        productUrl: h.productUrl,
+        hasSignal: Boolean(h.bhSignal),
+        checkedAt: h.bhCheckedAt ? Date.parse(h.bhCheckedAt) || 0 : 0,
+      });
     }
+    // Missing signals first, then oldest-checked first.
+    secItems.sort((a, b) => Number(a.hasSignal) - Number(b.hasSignal) || a.checkedAt - b.checkedAt);
+    out.push(...secItems);
   }
-  return [...map.values()];
+  return out;
 }
 
 async function scrape(items) {
@@ -95,7 +125,11 @@ async function scrape(items) {
 async function runCycle() {
   const started = Date.now();
   const catalog = readJson(CATALOG_FILE);
-  const items = uniqueLiveHits(catalog);
+  const known = readJson(KNOWN_FILE);
+  const items = orderedHits(catalog, known);
+  const bySection = {};
+  for (const it of items) bySection[it.section] = (bySection[it.section] || 0) + 1;
+  log({ event: 'cycle_start', items: items.length, bySection });
   let ok = 0;
   let failed = 0;
   const now = new Date().toISOString();
