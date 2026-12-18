@@ -260,7 +260,7 @@ function mergeHits(...lists) {
  * so a product that lost its banner can come back when the banner returns.
  * A huge drop of the already-visible rows is treated as a probe outage.
  */
-function decideVisible({ prior, results }) {
+function decideVisible({ prior, results, allowWaveEnd = false }) {
   const priorIds = new Set(prior.map(productIdOf));
   let priorDead = 0;
   let priorLive = 0;
@@ -272,7 +272,7 @@ function decideVisible({ prior, results }) {
     else priorDead += 1;
   }
   const priorChecked = priorLive + priorDead;
-  const guard = prior.length >= 20 && priorChecked > 0 && priorDead / priorChecked > 0.85;
+  const guard = !allowWaveEnd && prior.length >= 20 && priorChecked > 0 && priorDead / priorChecked > 0.85;
   if (guard) {
     const liveById = new Map(liveHits.map((hit) => [productIdOf(hit), hit]));
     const visible = prior.map((hit) => liveById.get(productIdOf(hit)) || hit);
@@ -323,7 +323,7 @@ function priceFrom(text) {
   return finalN > 0 ? finalN : null;
 }
 
-function bannerFrom(text, price) {
+function bannerFrom(text, price, plusMinExclusive = 50) {
   const loot = text.match(LOOT_RE);
   if (loot) {
     const coins = Number(String(loot[1]).replace(/,/g, ''));
@@ -334,7 +334,8 @@ function bannerFrom(text, price) {
   if (!plus || !(price > 0)) return { hasBanner: false, pct: null, coins: null };
   const coins = Number(String(plus[1]).replace(/,/g, ''));
   const pct = coins > 0 ? Math.round((coins / price) * 10000) / 100 : null;
-  if (pct == null || pct <= 50) return { hasBanner: false, pct, coins };
+  // Watches pass 39.99 so 40% stays. Other tabs keep the old >50% Plus gate.
+  if (pct == null || pct <= plusMinExclusive) return { hasBanner: false, pct, coins };
   return { hasBanner: true, pct, coins };
 }
 
@@ -353,7 +354,7 @@ async function fetchText(url, cookie, init) {
   return res.text();
 }
 
-async function probeHit(hit, cookie) {
+async function probeHit(hit, cookie, plusMinExclusive = 50) {
   const pid = String(hit.productId || '').toUpperCase();
   const url = hit.productUrl || `https://www.flipkart.com/product/p/itm?pid=${pid}`;
   let pageUri = '/product/p/itm';
@@ -390,17 +391,20 @@ async function probeHit(hit, cookie) {
   }
   const parsedPrice = priceFrom(blob);
   const price = parsedPrice ?? hit.price ?? null;
-  return { ...bannerFrom(blob, price), parsedPrice };
+  return { ...bannerFrom(blob, price, plusMinExclusive), parsedPrice };
 }
 
-function flipkartCookie() {
-  const fromEnv = String(process.env.FLIPKART_COOKIE || process.env.FLIPKART_COOKIE_HEADER || '').trim();
+function flipkartCookie(envKey = 'FLIPKART_COOKIE') {
+  const fromEnv = String(
+    process.env[envKey] || (envKey === 'FLIPKART_COOKIE' ? process.env.FLIPKART_COOKIE_HEADER : '') || '',
+  ).trim();
   if (fromEnv.includes(';')) return fromEnv;
   try {
     const text = readFileSync(join(process.cwd(), '.env'), 'utf8');
+    const prefix = `${envKey}=`;
     for (const line of text.split(/\r?\n/)) {
-      if (!line.startsWith('FLIPKART_COOKIE=')) continue;
-      let value = line.slice('FLIPKART_COOKIE='.length).trim();
+      if (!line.startsWith(prefix)) continue;
+      let value = line.slice(prefix.length).trim();
       if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
         value = value.slice(1, -1);
       }
@@ -411,8 +415,9 @@ function flipkartCookie() {
 }
 
 async function scanPublishedOnce() {
-  const cookie = flipkartCookie();
+  const cookie = flipkartCookie('FLIPKART_COOKIE');
   if (!cookie) throw new Error('FLIPKART_COOKIE missing');
+  const fallbackCookie = flipkartCookie('FLIPKART_COOKIE_FALLBACK');
   const payload = loadPublishedCatalog();
   const seedDoc = readJson(KNOWN_SEED_PATH);
   const knownDoc = readJson(knownRuntimePath());
@@ -450,8 +455,16 @@ async function scanPublishedOnce() {
       const id = productIdOf(hit);
       cursor += 1;
       try {
-        const banner = await probeHit(hit, cookie);
-        const live = banner.hasBanner && banner.pct != null && banner.pct >= floor;
+        const plusMin = key === 'watches' ? 39.99 : 50;
+        let banner = await probeHit(hit, cookie, plusMin);
+        let live = banner.hasBanner && banner.pct != null && banner.pct >= floor;
+        if (!live && floor >= 90 && fallbackCookie) {
+          const fb = await probeHit(hit, fallbackCookie, plusMin);
+          if (fb.hasBanner && fb.pct != null && fb.pct >= floor) {
+            banner = fb;
+            live = true;
+          }
+        }
         const uncertain = !live && banner.parsedPrice == null && !banner.hasBanner;
         const updated = live
           ? {
@@ -482,7 +495,7 @@ async function scanPublishedOnce() {
         }));
       }
     });
-    const { visible, guard } = decideVisible({ prior, results });
+    const { visible, guard } = decideVisible({ prior, results, allowWaveEnd: floor >= 90 });
     const knownHits = pool.map((hit) => results.get(productIdOf(hit))?.hit || hit);
     nextKnown[key] = { hits: knownHits, updatedAt: new Date().toISOString() };
     if (guard) {
@@ -552,6 +565,10 @@ if (process.argv.includes('--self-test')) {
   const guarded = decideVisible({ prior: many, results: outage });
   if (!guarded.guard || guarded.visible.length !== 21) {
     throw new Error(`guard failed ${guarded.guard} ${guarded.visible.length}`);
+  }
+  const waveEnd = decideVisible({ prior: many, results: outage, allowWaveEnd: true });
+  if (waveEnd.guard || waveEnd.visible.length !== 1) {
+    throw new Error(`waveEnd failed ${waveEnd.guard} ${waveEnd.visible.length}`);
   }
   const kept = decideVisible({
     prior,
