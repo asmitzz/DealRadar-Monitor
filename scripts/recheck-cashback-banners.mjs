@@ -286,6 +286,54 @@ function decideVisible({ prior, results, allowWaveEnd = false }) {
   return { visible: [...liveHits, ...uncertainPrior], guard: false };
 }
 
+const BH_FIELDS = ['bhLowest', 'bhSignal', 'bhRatio', 'bhUrl', 'bhCheckedAt', 'mrp'];
+
+/** Ratio/signal must describe the price the card shows, whoever last wrote price. */
+function withConsistentBh(hit) {
+  const price = Number(hit.price);
+  const lowest = Number(hit.bhLowest);
+  if (!(price > 0) || !(lowest > 0)) return hit;
+  const ratio = price / lowest;
+  const bhSignal = ratio <= 1.1 ? 'buy' : ratio <= 1.5 ? 'fair' : ratio <= 2.0 ? 'wait' : 'high';
+  return { ...hit, bhRatio: Math.round(ratio * 100) / 100, bhSignal };
+}
+
+/**
+ * A pass can run for minutes while the BuyHatke worker and manual adds write the
+ * same files; re-read before writing so those edits are not reverted.
+ */
+function mergeDiskEdits(path, sections, { keepAdded }) {
+  const disk = readJson(path);
+  const out = Object.fromEntries(Object.entries(sections).map(([key, section]) => [
+    key,
+    section?.hits ? { ...section, hits: section.hits.map(withConsistentBh) } : section,
+  ]));
+  if (!disk?.sections) return out;
+  for (const [key, diskSection] of Object.entries(disk.sections)) {
+    const current = out[key];
+    if (!current) continue;
+    const diskById = new Map((diskSection?.hits || []).map((hit) => [productIdOf(hit), hit]));
+    const hits = (current.hits || []).map((hit) => {
+      const onDisk = diskById.get(productIdOf(hit));
+      if (!onDisk) return hit;
+      const merged = { ...hit };
+      if (Date.parse(onDisk.bhCheckedAt || 0) > Date.parse(hit.bhCheckedAt || 0)) {
+        for (const field of BH_FIELDS) if (onDisk[field] !== undefined) merged[field] = onDisk[field];
+      }
+      if (!merged.extrapeUrl && onDisk.extrapeUrl && onDisk.productUrl === merged.productUrl) {
+        merged.extrapeUrl = onDisk.extrapeUrl;
+      }
+      return withConsistentBh(merged);
+    });
+    if (keepAdded) {
+      const ids = new Set(hits.map(productIdOf));
+      for (const [id, hit] of diskById) if (!ids.has(id)) hits.push(withConsistentBh(hit));
+    }
+    out[key] = { ...current, hits };
+  }
+  return out;
+}
+
 function writeKnownFile(payload) {
   const path = knownRuntimePath();
   mkdirSync(dirname(path), { recursive: true });
@@ -494,9 +542,11 @@ async function scanPublishedOnce() {
   const summary = {};
   let publishChain = Promise.resolve();
   const publishNow = () => {
-    const snapshot = { ...payload, sections: { ...nextSections } };
+    const sections = { ...nextSections };
     publishChain = publishChain
-      .then(() => { writeCatalogFile(snapshot); })
+      .then(() => {
+        writeCatalogFile({ ...payload, sections: mergeDiskEdits(catalogFilePath(), sections, { keepAdded: false }) });
+      })
       .catch((error) => {
         console.log(JSON.stringify({
           publishError: error instanceof Error ? error.message : String(error),
@@ -603,10 +653,13 @@ async function scanPublishedOnce() {
   await publishChain;
   writeKnownFile({
     visibleSections: payload.visibleSections,
-    sections: nextKnown,
+    sections: mergeDiskEdits(knownRuntimePath(), nextKnown, { keepAdded: true }),
     updatedAt: new Date().toISOString(),
   });
-  const saved = writeCatalogFile({ ...payload, sections: nextSections });
+  const saved = writeCatalogFile({
+    ...payload,
+    sections: mergeDiskEdits(catalogFilePath(), nextSections, { keepAdded: false }),
+  });
   console.log(JSON.stringify({ published: true, hits: saved.hits, summary }));
   return summary;
 }
