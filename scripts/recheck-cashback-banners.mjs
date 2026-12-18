@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CATALOG_PUBLIC_PATH, catalogFilePath, writeCatalogFile } from '../src/lib/tapworthy-public-catalog.mjs';
+import { convertWithExtraPe, looksLikeExtraPe } from '../src/lib/extrape-convert.mjs';
 
 const BASE = process.env.BASE || 'http://127.0.0.1:3000';
 const CHUNK = Math.max(1, Math.min(40, Number(process.env.BANNER_CHUNK || 20) || 20));
@@ -442,6 +443,25 @@ async function probeAltSellers(hit, cookies, plusMin, floor) {
   return null;
 }
 
+const EXTRAPE_RETRY_MS = 30 * 60_000;
+const extrapeFailedAt = new Map();
+
+async function affiliateFor(productUrl) {
+  const last = extrapeFailedAt.get(productUrl);
+  if (last && Date.now() - last < EXTRAPE_RETRY_MS) return null;
+  try {
+    const converted = await convertWithExtraPe(productUrl);
+    if (looksLikeExtraPe(converted, productUrl)) {
+      extrapeFailedAt.delete(productUrl);
+      return converted;
+    }
+  } catch (error) {
+    console.log(JSON.stringify({ extrapeError: String(error?.message || error), productUrl }));
+  }
+  extrapeFailedAt.set(productUrl, Date.now());
+  return null;
+}
+
 function flipkartCookie(envKey = 'FLIPKART_COOKIE') {
   const fromEnv = String(
     process.env[envKey] || (envKey === 'FLIPKART_COOKIE' ? process.env.FLIPKART_COOKIE_HEADER : '') || '',
@@ -522,11 +542,16 @@ async function scanPublishedOnce() {
             live = true;
           }
         }
+        let extrapeUrl = altUrl ? undefined : hit.extrapeUrl;
+        if (live && floor >= 90 && !extrapeUrl) {
+          extrapeUrl = (await affiliateFor(altUrl || hit.productUrl)) || undefined;
+        }
         const uncertain = !live && banner.parsedPrice == null && !banner.hasBanner;
         const updated = live
           ? {
             ...hit,
-            ...(altUrl ? { productUrl: altUrl, extrapeUrl: undefined } : {}),
+            ...(altUrl ? { productUrl: altUrl } : {}),
+            extrapeUrl,
             percentage: banner.pct,
             ...(banner.coins != null ? { coinAmount: banner.coins } : {}),
             ...(banner.parsedPrice > 0 ? { price: banner.parsedPrice } : {}),

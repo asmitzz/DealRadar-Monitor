@@ -12,6 +12,7 @@ import {
   readCatalogFile,
   writeCatalogFile,
 } from '../src/lib/tapworthy-public-catalog.mjs';
+import { convertWithExtraPe, looksLikeExtraPe } from '../src/lib/extrape-convert.mjs';
 
 const { Pool, Client } = pg;
 const port = Number(process.env.CATALOGUE_POLL_PORT || 8092);
@@ -586,130 +587,6 @@ function readBodyLimited(request, maxBytes) {
     request.on('end', () => ok(Buffer.concat(chunks).toString('utf8')));
     request.on('error', (error) => fail(error));
   });
-}
-
-const urlPattern = /https?:\/\/[^\s"'<>]+/g;
-
-function collectUrls(value, found = []) {
-  if (typeof value === 'string') {
-    const variants = [value];
-    try {
-      const decoded = decodeURIComponent(value);
-      if (decoded !== value) variants.push(decoded);
-    } catch {
-      // not URI encoded
-    }
-    for (const variant of variants) {
-      for (const candidate of variant.match(urlPattern) ?? []) {
-        try {
-          found.push(new URL(candidate.replace(/[),.;]+$/, '')).toString());
-        } catch {
-          // ignore malformed
-        }
-      }
-    }
-  } else if (Array.isArray(value)) {
-    for (const item of value) collectUrls(item, found);
-  } else if (value && typeof value === 'object') {
-    for (const item of Object.values(value)) collectUrls(item, found);
-  }
-  return found;
-}
-
-function parseExtraPeResponse(payload, originalUrl) {
-  if (payload && typeof payload === 'object' && typeof payload.errorMessage === 'string' && payload.errorMessage) {
-    throw new Error(`ExtraPe: ${payload.errorMessage}`);
-  }
-  const original = new URL(originalUrl).toString();
-  const urls = [...new Set(collectUrls(payload))];
-  const converted = urls.find((candidate) => {
-    const host = new URL(candidate).hostname.toLowerCase();
-    return candidate !== original && (
-      host.includes('extrape')
-      || host.includes('bit.ly')
-      || host.includes('fkrt.co')
-      || host === 'myntr.in'
-      || host.endsWith('.myntr.in')
-    );
-  }) ?? urls.find((candidate) => candidate !== original);
-  if (!converted) {
-    throw new Error('ExtraPe did not return a converted link');
-  }
-  return converted;
-}
-
-function looksLikeExtraPe(url, productUrl) {
-  if (url === productUrl) return false;
-  try {
-    const host = new URL(url).hostname.toLowerCase();
-    return host.includes('extrape')
-      || host.includes('bit.ly')
-      || host.includes('fkrt.co')
-      || host === 'myntr.in'
-      || host.endsWith('.myntr.in');
-  } catch {
-    return false;
-  }
-}
-
-async function convertWithExtraPe(originalUrl) {
-  const input = new URL(originalUrl);
-  if (!['http:', 'https:'].includes(input.protocol)) {
-    throw new Error('Only HTTP product links can be converted');
-  }
-  const accessToken = String(process.env.EXTRAPE_ACCESS_TOKEN || '').trim();
-  if (!accessToken) {
-    throw new Error('ExtraPe is not configured on the catalogue server');
-  }
-  const remember = String(process.env.EXTRAPE_REMEMBER_ME_TOKEN || '').trim();
-  const convertUrl = String(process.env.EXTRAPE_CONVERT_URL || 'https://www.extrape.com/handler/convertText').trim();
-  const cookie = String(process.env.EXTRAPE_COOKIE || '').trim() || [
-    `accessToken=${accessToken}`,
-    remember ? `rm=${remember}` : '',
-  ].filter(Boolean).join('; ');
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20_000);
-  try {
-    const response = await fetch(convertUrl, {
-      method: 'POST',
-      headers: {
-        accept: 'application/json, text/plain, */*',
-        'content-type': 'application/json',
-        accesstoken: accessToken,
-        ...(remember ? { remembermetoken: remember } : {}),
-        ...(cookie ? { cookie } : {}),
-        origin: 'https://www.extrape.com',
-        referer: 'https://www.extrape.com/link-converter',
-      },
-      body: JSON.stringify({
-        inputText: encodeURIComponent(input.toString()),
-        bitlyConvert: false,
-        advanceMode: false,
-      }),
-      signal: controller.signal,
-    });
-    if (response.status === 401 || response.status === 403) {
-      throw new Error('ExtraPe authentication expired');
-    }
-    if (!response.ok) {
-      throw new Error(`ExtraPe conversion failed (${response.status})`);
-    }
-    const text = await response.text();
-    let payload = text;
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      // plain text
-    }
-    return parseExtraPeResponse(payload, input.toString());
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new Error('ExtraPe conversion timed out');
-    }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 const server = http.createServer(async (request, response) => {
