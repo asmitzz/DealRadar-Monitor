@@ -884,6 +884,7 @@ async function main() {
 
   while (true) {
     const cookie = await flipkartCookieHeader();
+    const fallbackCookie = String(process.env.FLIPKART_COOKIE_FALLBACK || '').trim();
     const watches = await loadProbeWatches();
     if (!watches.length) {
       // Keep shard heartbeat alive so empty workers (e.g. standby w4) stay "running".
@@ -958,6 +959,17 @@ async function main() {
           html = probed.html;
           probeSource = probed.source;
           let signals = readAvailabilitySignals(html);
+          if (!signals.banner && fallbackCookie && Number(watch.supercoinPercentage ?? 0) >= 90) {
+            try {
+              const fbProbed = await probeOne(productUrl, fallbackCookie);
+              const fbSignals = readAvailabilitySignals(fbProbed.html);
+              if (fbSignals.banner) {
+                html = fbProbed.html;
+                probeSource = fbProbed.source;
+                signals = fbSignals;
+              }
+            } catch { /* keep primary result */ }
+          }
           row.banner = signals.banner;
           row.bannerText = signals.bannerText;
           row.notify = signals.notify;
