@@ -153,7 +153,7 @@ async function runCycle() {
         failed += 1;
         continue;
       }
-      const price = row.price > 0 ? row.price : it.price;
+      const price = it.price > 0 ? it.price : (row.price > 0 ? row.price : null);
       const update = {
         bhLowest: row.bhLowest,
         bhSignal: stickerSignal(price, row.bhLowest),
@@ -161,7 +161,7 @@ async function runCycle() {
         bhUrl: row.bhUrl ?? null,
         bhCheckedAt: now,
       };
-      if (row.price > 0) update.price = row.price;
+      if (!(it.price > 0) && row.price > 0) update.price = row.price;
       if (row.mrp > 0) update.mrp = row.mrp;
       updates.set(it.productId, update);
       ok += 1;
