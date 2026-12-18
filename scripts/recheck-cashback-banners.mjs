@@ -394,6 +394,54 @@ async function probeHit(hit, cookie, plusMinExclusive = 50) {
   return { ...bannerFrom(blob, price, plusMinExclusive), parsedPrice };
 }
 
+async function sellerListingIds(pid, cookie) {
+  try {
+    const text = await fetchText('https://www.flipkart.com/api/3/page/dynamic/product-sellers', cookie, {
+      method: 'POST',
+      headers: {
+        Accept: '*/*',
+        'Content-Type': 'application/json',
+        'X-User-Agent': `${UA} FKUA/website/42/website/Desktop`,
+        Origin: 'https://www.flipkart.com',
+        Referer: `https://www.flipkart.com/sellers?pid=${pid}`,
+      },
+      body: JSON.stringify({ requestContext: { productId: pid } }),
+    });
+    return [...new Set(text.match(new RegExp(`LST${pid}[A-Z0-9]+`, 'g')) || [])];
+  } catch {
+    return [];
+  }
+}
+
+function withListingId(url, pid, lid) {
+  try {
+    const parsed = new URL(url || `https://www.flipkart.com/product/p/itm?pid=${pid}`);
+    parsed.searchParams.set('pid', pid);
+    parsed.searchParams.set('lid', lid);
+    return parsed.toString();
+  } catch {
+    return `https://www.flipkart.com/product/p/itm?pid=${pid}&lid=${lid}`;
+  }
+}
+
+/** Banner can sit on a non-default seller; try every other listing until one meets the floor. */
+async function probeAltSellers(hit, cookies, plusMin, floor) {
+  const pid = String(hit.productId || '').toUpperCase();
+  if (!pid) return null;
+  const current = (() => {
+    try { return new URL(hit.productUrl).searchParams.get('lid'); } catch { return null; }
+  })();
+  for (const cookie of cookies) {
+    const lids = (await sellerListingIds(pid, cookie)).filter((lid) => lid !== current);
+    for (const lid of lids) {
+      const productUrl = withListingId(hit.productUrl, pid, lid);
+      const banner = await probeHit({ ...hit, productUrl }, cookie, plusMin);
+      if (banner.hasBanner && banner.pct != null && banner.pct >= floor) return { banner, productUrl };
+    }
+  }
+  return null;
+}
+
 function flipkartCookie(envKey = 'FLIPKART_COOKIE') {
   const fromEnv = String(
     process.env[envKey] || (envKey === 'FLIPKART_COOKIE' ? process.env.FLIPKART_COOKIE_HEADER : '') || '',
@@ -465,10 +513,20 @@ async function scanPublishedOnce() {
             live = true;
           }
         }
+        let altUrl = null;
+        if (!live && floor >= 90) {
+          const alt = await probeAltSellers(hit, [fallbackCookie, cookie].filter(Boolean), plusMin, floor);
+          if (alt) {
+            banner = alt.banner;
+            altUrl = alt.productUrl;
+            live = true;
+          }
+        }
         const uncertain = !live && banner.parsedPrice == null && !banner.hasBanner;
         const updated = live
           ? {
             ...hit,
+            ...(altUrl ? { productUrl: altUrl, extrapeUrl: undefined } : {}),
             percentage: banner.pct,
             ...(banner.coins != null ? { coinAmount: banner.coins } : {}),
             ...(banner.parsedPrice > 0 ? { price: banner.parsedPrice } : {}),
