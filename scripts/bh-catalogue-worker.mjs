@@ -2,9 +2,10 @@
 /**
  * Continuous BuyHatke worker for the Tapworthy catalogue.
  *
- * Every cycle it walks every live catalogue hit (all sections), asks the local
- * BuyHatke scraper (`.tmp/brand-hunt/serve.mjs`, no cache) for the current price
- * and 6-month low, and writes these onto each hit in the catalogue JSON:
+ * Each batch is picked fresh from the catalogue: live hits without a signal first,
+ * then live hits older than BH_STALE_MS, then hidden known-pool rows. It asks the
+ * local BuyHatke scraper (`.tmp/brand-hunt/serve.mjs`, no cache) for the current
+ * price and 6-month low, and writes these onto each hit in the catalogue JSON:
  *
  *   price, bhLowest (6-month low), bhSignal (buy|fair|wait|high), bhRatio, bhUrl, bhCheckedAt
  *
@@ -17,7 +18,9 @@
  *   KNOWN_FILE     known pool, kept in sync (default data/tapworthy-public/brand-hunt-known.json)
  *   BH_SERVER      BuyHatke scraper base URL (default http://127.0.0.1:8766)
  *   BH_BATCH       items per scraper call, max 8 (default 8)
- *   BH_CYCLE_GAP_MS pause between full cycles (default 60000)
+ *   BH_CYCLE_GAP_MS idle pause when nothing is due (default 60000)
+ *   BH_STALE_MS    refresh age for rows that already have a signal (default 2h)
+ *   BH_PARALLEL    concurrent scraper batches, max 4 (default 2)
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -69,45 +72,72 @@ function applyUpdates(file, updates) {
   return touched;
 }
 
-const PRIORITY_SECTIONS = ['beauty', 'electronics', 'home'];
+const STALE_MS = Math.max(10 * 60_000, Number(process.env.BH_STALE_MS || 2 * 60 * 60_000));
+const PARALLEL = Math.max(1, Math.min(4, Number(process.env.BH_PARALLEL || 2)));
 
-function orderedHits(liveDoc, knownDoc) {
-  const allKeys = new Set([
-    ...Object.keys(liveDoc?.sections || {}),
-    ...Object.keys(knownDoc?.sections || {}),
-  ]);
-  const sectionOrder = [
-    ...PRIORITY_SECTIONS.filter((k) => allKeys.has(k)),
-    ...[...allKeys].filter((k) => !PRIORITY_SECTIONS.includes(k)),
-  ];
+/** Repeated BuyHatke misses back off so they cannot starve the rest of the queue. */
+const failures = new Map();
+function failBackoffMs(count) {
+  return Math.min(2 * 60 * 60_000, 5 * 60_000 * 2 ** Math.max(0, count - 1));
+}
+function inBackoff(pid, now) {
+  const f = failures.get(pid);
+  return Boolean(f && now - f.at < failBackoffMs(f.count));
+}
 
+function toItem(h, section, live) {
+  return {
+    section,
+    live,
+    productId: h.productId,
+    price: h.price,
+    mrp: h.mrp,
+    title: h.title,
+    productUrl: h.productUrl,
+    hasSignal: Boolean(h.bhSignal),
+    checkedAt: h.bhCheckedAt ? Date.parse(h.bhCheckedAt) || 0 : 0,
+  };
+}
+
+/**
+ * Tiers: live without a signal (shows "Price unavailable") → live stale →
+ * hidden known-pool rows missing/stale → everything else oldest first.
+ */
+function tierOf(it, now) {
+  const stale = now - it.checkedAt >= STALE_MS;
+  if (it.live && !it.hasSignal) return 0;
+  if (it.live && stale) return 1;
+  if (!it.hasSignal || stale) return 2;
+  return 3;
+}
+
+function allItems(liveDoc, knownDoc) {
   const seen = new Set();
   const out = [];
-  for (const key of sectionOrder) {
-    const combined = [
-      ...(liveDoc?.sections?.[key]?.hits || []),
-      ...(knownDoc?.sections?.[key]?.hits || []),
-    ];
-    const secItems = [];
-    for (const h of combined) {
+  for (const [key, sec] of Object.entries(liveDoc?.sections || {})) {
+    for (const h of sec?.hits || []) {
       if (!h?.productId || seen.has(h.productId)) continue;
       seen.add(h.productId);
-      secItems.push({
-        section: key,
-        productId: h.productId,
-        price: h.price,
-        mrp: h.mrp,
-        title: h.title,
-        productUrl: h.productUrl,
-        hasSignal: Boolean(h.bhSignal),
-        checkedAt: h.bhCheckedAt ? Date.parse(h.bhCheckedAt) || 0 : 0,
-      });
+      out.push(toItem(h, key, true));
     }
-    // Missing signals first, then oldest-checked first.
-    secItems.sort((a, b) => Number(a.hasSignal) - Number(b.hasSignal) || a.checkedAt - b.checkedAt);
-    out.push(...secItems);
+  }
+  for (const [key, sec] of Object.entries(knownDoc?.sections || {})) {
+    for (const h of sec?.hits || []) {
+      if (!h?.productId || seen.has(h.productId)) continue;
+      seen.add(h.productId);
+      out.push(toItem(h, key, false));
+    }
   }
   return out;
+}
+
+function pickBatch(inFlight) {
+  const now = Date.now();
+  const items = allItems(readJson(CATALOG_FILE), readJson(KNOWN_FILE))
+    .filter((it) => !inFlight.has(it.productId) && !inBackoff(it.productId, now))
+    .map((it) => ({ it, tier: tierOf(it, now) }));
+  items.sort((a, b) => a.tier - b.tier || a.it.checkedAt - b.it.checkedAt);
+  return items.slice(0, BATCH).map(({ it, tier }) => ({ ...it, tier }));
 }
 
 async function scrape(items) {
@@ -122,37 +152,35 @@ async function scrape(items) {
   return j.prices || {};
 }
 
-async function runCycle() {
-  const started = Date.now();
-  const catalog = readJson(CATALOG_FILE);
-  const known = readJson(KNOWN_FILE);
-  const items = orderedHits(catalog, known);
-  const bySection = {};
-  for (const it of items) bySection[it.section] = (bySection[it.section] || 0) + 1;
-  log({ event: 'cycle_start', items: items.length, bySection });
-  let ok = 0;
-  let failed = 0;
+const stats = { ok: 0, failed: 0, since: Date.now() };
+
+function markFailed(pid) {
+  const prev = failures.get(pid);
+  failures.set(pid, { count: (prev?.count || 0) + 1, at: Date.now() });
+  stats.failed += 1;
+}
+
+async function runBatch(batch) {
   const now = new Date().toISOString();
+  let prices = {};
+  try {
+    prices = await scrape(batch);
+  } catch (e) {
+    for (const it of batch) markFailed(it.productId);
+    log({ event: 'batch_error', error: String(e?.message || e) });
+    await new Promise((r) => setTimeout(r, 2000));
+    return;
+  }
 
-  for (let i = 0; i < items.length; i += BATCH) {
-    const batch = items.slice(i, i + BATCH);
-    let prices = {};
-    try {
-      prices = await scrape(batch);
-    } catch (e) {
-      failed += batch.length;
-      log({ event: 'batch_error', error: String(e?.message || e) });
-      await new Promise((r) => setTimeout(r, 2000));
-      continue;
-    }
-
+  {
     const updates = new Map();
     for (const it of batch) {
       const row = prices[it.productId];
       if (!row?.ok || !(row.bhLowest > 0)) {
-        failed += 1;
+        markFailed(it.productId);
         continue;
       }
+      failures.delete(it.productId);
       const price = it.price > 0 ? it.price : (row.price > 0 ? row.price : null);
       const update = {
         bhLowest: row.bhLowest,
@@ -164,7 +192,7 @@ async function runCycle() {
       if (!(it.price > 0) && row.price > 0) update.price = row.price;
       if (row.mrp > 0) update.mrp = row.mrp;
       updates.set(it.productId, update);
-      ok += 1;
+      stats.ok += 1;
     }
 
     if (updates.size) {
@@ -172,18 +200,39 @@ async function runCycle() {
       if (fs.existsSync(KNOWN_FILE)) applyUpdates(KNOWN_FILE, updates);
     }
   }
-
-  log({ event: 'cycle_done', items: items.length, ok, failed, seconds: Math.round((Date.now() - started) / 1000) });
 }
 
 process.on('unhandledRejection', (e) => log({ event: 'unhandled', error: String(e?.stack || e) }));
 
-log({ event: 'start', catalog: CATALOG_FILE, bhServer: BH_SERVER, batch: BATCH, cycleGapMs: CYCLE_GAP_MS });
-for (;;) {
-  try {
-    await runCycle();
-  } catch (e) {
-    log({ event: 'cycle_error', error: String(e?.stack || e) });
+log({ event: 'start', catalog: CATALOG_FILE, bhServer: BH_SERVER, batch: BATCH, parallel: PARALLEL, staleMs: STALE_MS });
+
+const inFlight = new Set();
+setInterval(() => {
+  const now = Date.now();
+  const items = allItems(readJson(CATALOG_FILE), readJson(KNOWN_FILE));
+  const tiers = [0, 0, 0, 0];
+  for (const it of items) tiers[tierOf(it, now)] += 1;
+  log({ event: 'progress', ok: stats.ok, failed: stats.failed, backoff: failures.size, liveMissing: tiers[0], liveStale: tiers[1], knownDue: tiers[2], fresh: tiers[3] });
+}, 5 * 60_000).unref();
+
+async function lane() {
+  for (;;) {
+    let batch = [];
+    try {
+      batch = pickBatch(inFlight);
+      if (!batch.length || batch.every((it) => it.tier === 3)) {
+        await new Promise((r) => setTimeout(r, CYCLE_GAP_MS));
+        continue;
+      }
+      for (const it of batch) inFlight.add(it.productId);
+      await runBatch(batch);
+    } catch (e) {
+      log({ event: 'lane_error', error: String(e?.stack || e) });
+      await new Promise((r) => setTimeout(r, 5000));
+    } finally {
+      for (const it of batch) inFlight.delete(it.productId);
+    }
   }
-  await new Promise((r) => setTimeout(r, CYCLE_GAP_MS));
 }
+
+await Promise.all(Array.from({ length: PARALLEL }, () => lane()));
