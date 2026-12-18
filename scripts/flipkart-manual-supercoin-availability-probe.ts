@@ -882,6 +882,11 @@ async function main() {
   process.on('SIGTERM', () => void stop());
   process.on('SIGINT', () => void stop());
 
+  /** Banner eligibility differs per account; a primary miss can be a fallback hit. */
+  const FALLBACK_RETRY_MS = 60_000;
+  const fallbackTriedAt = new Map<string, number>();
+  const fallbackWins = new Set<string>();
+
   while (true) {
     const cookie = await flipkartCookieHeader();
     const fallbackCookie = String(process.env.FLIPKART_COOKIE_FALLBACK || '').trim();
@@ -959,14 +964,20 @@ async function main() {
           html = probed.html;
           probeSource = probed.source;
           let signals = readAvailabilitySignals(html);
-          if (!signals.banner && fallbackCookie && Number(watch.supercoinPercentage ?? 0) >= 90) {
+          const fallbackDue = fallbackWins.has(watch.productId)
+            || Date.now() - (fallbackTriedAt.get(watch.productId) ?? 0) >= FALLBACK_RETRY_MS;
+          if (!signals.banner && fallbackCookie && fallbackDue) {
+            fallbackTriedAt.set(watch.productId, Date.now());
             try {
               const fbProbed = await probeOne(productUrl, fallbackCookie);
               const fbSignals = readAvailabilitySignals(fbProbed.html);
               if (fbSignals.banner) {
+                fallbackWins.add(watch.productId);
                 html = fbProbed.html;
                 probeSource = fbProbed.source;
                 signals = fbSignals;
+              } else {
+                fallbackWins.delete(watch.productId);
               }
             } catch { /* keep primary result */ }
           }
