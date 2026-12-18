@@ -31,10 +31,6 @@ const schema = z.object({
   BLINKDEAL_ERROR_POLL_INTERVAL_MS: z.coerce.number().int().min(15_000).default(60_000),
   BLINKDEAL_MAX_BACKOFF_MS: z.coerce.number().int().min(15_000).default(900_000),
   BLINKDEAL_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(60_000),
-  WEALTHYDIMES_BEARER_TOKEN: optionalSecret(16),
-  WEALTHYDIMES_API_URL: z.string().url().default('https://api.wealthydimes.com'),
-  WEALTHYDIMES_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
-  WEALTHYDIMES_CACHE_TTL_SECONDS: z.coerce.number().int().min(30).max(86_400).default(300),
   GOLD_DEALS_API_URL: z.string().url().default('https://g8fmvx0z1l.execute-api.ap-south-1.amazonaws.com'),
   GOLD_DEALS_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
   // Telegram channel alerts for Manual SuperCoins watches that newly come in stock.

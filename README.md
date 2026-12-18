@@ -67,7 +67,6 @@ Full variable list lives in `.env.example`. Common groups:
 | Assured / Scrapling | `FLIPKART_SCRAPLING_*` |
 | Gold catalogue | `GOLD_CATALOGUE_*`, `GOLD_DEALS_*` |
 | BLINKDEAL | `BLINKDEAL_*` |
-| WealthyDimes cache | `WEALTHYDIMES_*` |
 
 Never commit secrets, cookies, or tokens. Never expose them as `NEXT_PUBLIC_*`. Restart Next.js / workers after `.env` changes.
 
@@ -264,12 +263,6 @@ npm run worker:blinkdeal
 ```
 
 Reads logged-out gold-coin catalogue metadata; optional anonymous cart coupon signal via `BLINKDEAL_CART_*` (off by default). Advisory lock + persisted state avoid duplicate activation alerts. Alerts stay inside DealRadar (ntfy on repeated failures); Telegram is not used here.
-
----
-
-## Cached WealthyDimes SuperCoin feed
-
-`GET /api/supercoin-deals` → PostgreSQL cache → WealthyDimes only when stale. Set `WEALTHYDIMES_BEARER_TOKEN`. Affiliate conversion during refresh uses ExtraPe; pending/failed products stay non-clickable until ready.
 
 ---
 
