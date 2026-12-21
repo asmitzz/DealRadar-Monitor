@@ -16,6 +16,7 @@
  * Env:
  *   CATALOG_FILE   live catalogue (default data/tapworthy-public/brand-hunt.json)
  *   KNOWN_FILE     known pool, kept in sync (default data/tapworthy-public/brand-hunt-known.json)
+ *   REDEEM_FILE    live redeem catalogue (default data/tapworthy-public/redeem.json)
  *   BH_SERVER      BuyHatke scraper base URL (default http://127.0.0.1:8766)
  *   BH_BATCH       items per scraper call, max 8 (default 8)
  *   BH_CYCLE_GAP_MS idle pause when nothing is due (default 60000)
@@ -28,6 +29,7 @@ import path from 'node:path';
 const root = process.cwd();
 const CATALOG_FILE = path.resolve(root, process.env.CATALOG_FILE || 'data/tapworthy-public/brand-hunt.json');
 const KNOWN_FILE = path.resolve(root, process.env.KNOWN_FILE || 'data/tapworthy-public/brand-hunt-known.json');
+const REDEEM_FILE = path.resolve(root, process.env.REDEEM_FILE || 'data/tapworthy-public/redeem.json');
 const BH_SERVER = (process.env.BH_SERVER || 'http://127.0.0.1:8766').replace(/\/$/, '');
 const BATCH = Math.max(1, Math.min(8, Number(process.env.BH_BATCH || 8)));
 const CYCLE_GAP_MS = Math.max(5_000, Number(process.env.BH_CYCLE_GAP_MS || 60_000));
@@ -85,10 +87,11 @@ function inBackoff(pid, now) {
   return Boolean(f && now - f.at < failBackoffMs(f.count));
 }
 
-function toItem(h, section, live) {
+function toItem(h, section, live, redeem = false) {
   return {
     section,
     live,
+    redeem,
     productId: h.productId,
     price: h.price,
     mrp: h.mrp,
@@ -100,18 +103,21 @@ function toItem(h, section, live) {
 }
 
 /**
- * Tiers: live without a signal (shows "Price unavailable") → live stale →
- * hidden known-pool rows missing/stale → everything else oldest first.
+ * Tiers: live cashback without a signal (shows "Price unavailable") → live cashback stale →
+ * redeem missing/stale → hidden known-pool rows missing/stale → everything else oldest first.
+ * Redeem sits below cashback so its ~3k rows cannot starve the cashback refresh.
  */
+const FRESH_TIER = 4;
 function tierOf(it, now) {
   const stale = now - it.checkedAt >= STALE_MS;
+  if (it.redeem) return !it.hasSignal || stale ? 2 : FRESH_TIER;
   if (it.live && !it.hasSignal) return 0;
   if (it.live && stale) return 1;
-  if (!it.hasSignal || stale) return 2;
-  return 3;
+  if (!it.hasSignal || stale) return 3;
+  return FRESH_TIER;
 }
 
-function allItems(liveDoc, knownDoc) {
+function allItems(liveDoc, knownDoc, redeemDoc) {
   const seen = new Set();
   const out = [];
   for (const [key, sec] of Object.entries(liveDoc?.sections || {})) {
@@ -128,12 +134,23 @@ function allItems(liveDoc, knownDoc) {
       out.push(toItem(h, key, false));
     }
   }
+  for (const [key, sec] of Object.entries(redeemDoc?.sections || {})) {
+    for (const h of sec?.hits || []) {
+      if (!h?.productId || seen.has(h.productId)) continue;
+      seen.add(h.productId);
+      out.push(toItem(h, key, true, true));
+    }
+  }
   return out;
+}
+
+function readAll() {
+  return allItems(readJson(CATALOG_FILE), readJson(KNOWN_FILE), readJson(REDEEM_FILE));
 }
 
 function pickBatch(inFlight) {
   const now = Date.now();
-  const items = allItems(readJson(CATALOG_FILE), readJson(KNOWN_FILE))
+  const items = readAll()
     .filter((it) => !inFlight.has(it.productId) && !inBackoff(it.productId, now))
     .map((it) => ({ it, tier: tierOf(it, now) }));
   items.sort((a, b) => a.tier - b.tier || a.it.checkedAt - b.it.checkedAt);
@@ -198,6 +215,7 @@ async function runBatch(batch) {
     if (updates.size) {
       applyUpdates(CATALOG_FILE, updates);
       if (fs.existsSync(KNOWN_FILE)) applyUpdates(KNOWN_FILE, updates);
+      if (fs.existsSync(REDEEM_FILE)) applyUpdates(REDEEM_FILE, updates);
     }
   }
 }
@@ -209,10 +227,10 @@ log({ event: 'start', catalog: CATALOG_FILE, bhServer: BH_SERVER, batch: BATCH, 
 const inFlight = new Set();
 setInterval(() => {
   const now = Date.now();
-  const items = allItems(readJson(CATALOG_FILE), readJson(KNOWN_FILE));
-  const tiers = [0, 0, 0, 0];
+  const items = readAll();
+  const tiers = [0, 0, 0, 0, 0];
   for (const it of items) tiers[tierOf(it, now)] += 1;
-  log({ event: 'progress', ok: stats.ok, failed: stats.failed, backoff: failures.size, liveMissing: tiers[0], liveStale: tiers[1], knownDue: tiers[2], fresh: tiers[3] });
+  log({ event: 'progress', ok: stats.ok, failed: stats.failed, backoff: failures.size, liveMissing: tiers[0], liveStale: tiers[1], redeemDue: tiers[2], knownDue: tiers[3], fresh: tiers[FRESH_TIER] });
 }, 5 * 60_000).unref();
 
 async function lane() {
@@ -220,7 +238,7 @@ async function lane() {
     let batch = [];
     try {
       batch = pickBatch(inFlight);
-      if (!batch.length || batch.every((it) => it.tier === 3)) {
+      if (!batch.length || batch.every((it) => it.tier === FRESH_TIER)) {
         await new Promise((r) => setTimeout(r, CYCLE_GAP_MS));
         continue;
       }

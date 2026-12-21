@@ -21,11 +21,22 @@ function repoRoot() {
 const root = repoRoot();
 
 export const CATALOG_PUBLIC_PATH = '/catalog/brand-hunt.json';
+export const REDEEM_PUBLIC_PATH = '/catalog/redeem.json';
 export const CATALOG_MAX_BYTES = 8_000_000;
 
 export function catalogFilePath() {
   return join(root, 'data', 'tapworthy-public', 'brand-hunt.json');
 }
+
+export function redeemFilePath() {
+  return join(root, 'data', 'tapworthy-public', 'redeem.json');
+}
+
+/** Public URL path → file on disk. */
+export const PUBLIC_CATALOG_FILES = {
+  [CATALOG_PUBLIC_PATH]: catalogFilePath,
+  [REDEEM_PUBLIC_PATH]: redeemFilePath,
+};
 
 export function catalogPublishToken() {
   return String(process.env.CATALOG_PUBLISH_TOKEN || process.env.APP_ADMIN_TOKEN || '').trim();
@@ -70,9 +81,8 @@ export function assertCatalogPayload(payload) {
   }
 }
 
-export function writeCatalogFile(payload) {
+export function writeCatalogFile(payload, path = catalogFilePath()) {
   assertCatalogPayload(payload);
-  const path = catalogFilePath();
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(payload));
@@ -80,8 +90,7 @@ export function writeCatalogFile(payload) {
   return { path, hits: catalogHitCount(payload) };
 }
 
-export function readCatalogFile() {
-  const path = catalogFilePath();
+export function readCatalogFile(path = catalogFilePath()) {
   if (!existsSync(path)) return null;
   return readFileSync(path);
 }

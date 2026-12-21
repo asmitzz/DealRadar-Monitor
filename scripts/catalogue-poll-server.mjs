@@ -6,7 +6,7 @@ import http from 'node:http';
 import pg from 'pg';
 import {
   CATALOG_MAX_BYTES,
-  CATALOG_PUBLIC_PATH,
+  PUBLIC_CATALOG_FILES,
   bearerFromAuthorization,
   catalogTokenMatches,
   readCatalogFile,
@@ -856,9 +856,10 @@ const server = http.createServer(async (request, response) => {
     }
     return;
   }
-  if (url.pathname === CATALOG_PUBLIC_PATH) {
+  if (PUBLIC_CATALOG_FILES[url.pathname]) {
+    const catalogPath = PUBLIC_CATALOG_FILES[url.pathname]();
     if (request.method === 'GET') {
-      const file = readCatalogFile();
+      const file = readCatalogFile(catalogPath);
       if (!file) {
         send(response, 404, { error: 'catalog_not_published' });
         return;
@@ -881,7 +882,7 @@ const server = http.createServer(async (request, response) => {
       try {
         const text = await readBodyLimited(request, CATALOG_MAX_BYTES);
         const payload = JSON.parse(text || '');
-        const saved = writeCatalogFile(payload);
+        const saved = writeCatalogFile(payload, catalogPath);
         send(response, 200, { ok: true, hits: saved.hits });
       } catch (error) {
         const message = error instanceof Error ? error.message : 'bad_catalog';
