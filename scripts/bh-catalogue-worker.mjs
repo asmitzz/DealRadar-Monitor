@@ -21,6 +21,7 @@
  *   BH_BATCH       items per scraper call, max 8 (default 8)
  *   BH_CYCLE_GAP_MS idle pause when nothing is due (default 60000)
  *   BH_STALE_MS    refresh age for rows that already have a signal (default 2h)
+ *   BH_REDEEM_STALE_MS  refresh age for redeem rows (default 6h)
  *   BH_PARALLEL    concurrent scraper batches, max 4 (default 2)
  */
 import fs from 'node:fs';
@@ -75,6 +76,7 @@ function applyUpdates(file, updates) {
 }
 
 const STALE_MS = Math.max(10 * 60_000, Number(process.env.BH_STALE_MS || 2 * 60 * 60_000));
+const REDEEM_STALE_MS = Math.max(STALE_MS, Number(process.env.BH_REDEEM_STALE_MS || 6 * 60 * 60_000));
 const PARALLEL = Math.max(1, Math.min(4, Number(process.env.BH_PARALLEL || 2)));
 
 /** Repeated BuyHatke misses back off so they cannot starve the rest of the queue. */
@@ -109,8 +111,8 @@ function toItem(h, section, live, redeem = false) {
  */
 const FRESH_TIER = 4;
 function tierOf(it, now) {
+  if (it.redeem) return !it.hasSignal || now - it.checkedAt >= REDEEM_STALE_MS ? 2 : FRESH_TIER;
   const stale = now - it.checkedAt >= STALE_MS;
-  if (it.redeem) return !it.hasSignal || stale ? 2 : FRESH_TIER;
   if (it.live && !it.hasSignal) return 0;
   if (it.live && stale) return 1;
   if (!it.hasSignal || stale) return 3;
