@@ -31,7 +31,7 @@ import {
 } from '../src/lib/manual-supercoin-flicker-confirm';
 import {
   applyManualSupercoinNotifyDebounce,
-  MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES,
+  MANUAL_SUPERCOIN_OOS_DEBOUNCE_PASSES,
   decideManualSupercoinStockNotify,
   detectManualSupercoinPriceChange,
   formatManualSupercoinStockTelegramMessage,
@@ -470,19 +470,20 @@ async function applyProbeStockAndMaybeNotify(input: {
   }
 
   // Debounced watches: a single non-buyable pass (e.g. SC banner missing on one fetch)
-  // must not edit the alert to OOS or re-arm first-stock. Hold state until N in a row.
+  // must not write OOS, edit the alert or re-arm first-stock. Hold state until N in a row.
+  // 429 / fetch-error passes never reach here, so they neither count nor reset the streak.
   if (watch.notifyDebounce === true && !skipOosSideEffects) {
     if (inStock) {
       oosDebounceStreaks.delete(watch.productId);
     } else if (wasInStock || watch.lastStockNotifiedAt) {
       const misses = (oosDebounceStreaks.get(watch.productId) ?? 0) + 1;
-      if (misses < MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES) {
+      if (misses < MANUAL_SUPERCOIN_OOS_DEBOUNCE_PASSES) {
         oosDebounceStreaks.set(watch.productId, misses);
         console.log(JSON.stringify({
           event: 'availability_oos_debounced',
           pid: watch.productId,
           misses,
-          required: MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES,
+          required: MANUAL_SUPERCOIN_OOS_DEBOUNCE_PASSES,
           notifyMe,
         }));
         return { sent: false, reason: 'oos_debounced' };

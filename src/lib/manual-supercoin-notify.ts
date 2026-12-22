@@ -450,6 +450,12 @@ export type ManualSupercoinNotifyDebounceStreak = {
 export const MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES = 2;
 
 /**
+ * notify_debounce watches: consecutive non-buyable passes (429 / fetch errors excluded)
+ * before an in-stock watch is written OOS and its alert edited.
+ */
+export const MANUAL_SUPERCOIN_OOS_DEBOUNCE_PASSES = 3;
+
+/**
  * Advance in-memory debounce streaks for one probe pass.
  * Buyable and Notify-Me clear each need N consecutive matching passes.
  * Thin/no-banner OOS (neither buyable nor Notify Me) resets both.

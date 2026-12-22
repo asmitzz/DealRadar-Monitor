@@ -65,6 +65,7 @@ import {
   formatManualSupercoinStockTelegramMessage,
   isBrillareManualSupercoinWatch,
   MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES,
+  MANUAL_SUPERCOIN_OOS_DEBOUNCE_PASSES,
   notifyManualSupercoinStockIfConfigured,
 } from '../src/lib/manual-supercoin-notify';
 import { buildAvailabilityProbeOfferSync } from '../src/lib/manual-supercoin-offer-sync';
@@ -102,6 +103,7 @@ type CartItem = {
   lastStockNotifiedAt: string | null;
   lastTelegramMessageId: number | null;
   scanNotify: boolean;
+  notifyDebounce: boolean;
 };
 
 const CART_URL = 'https://www.flipkart.com/api/5/cart';
@@ -348,6 +350,7 @@ async function loadWorkerItems(worker: string): Promise<CartItem[]> {
     last_stock_notified_at: string | null;
     last_telegram_message_id: number | null;
     scan_notify: boolean | null;
+    notify_debounce: boolean | null;
   }>(
     `SELECT product_id, listing_id, title, label, brand, seller, price, coin_amount,
             supercoin_percentage, image_url, product_url, source_short_url,
@@ -356,7 +359,8 @@ async function loadWorkerItems(worker: string): Promise<CartItem[]> {
             COALESCE(eligible, false) AS eligible,
             COALESCE(previously_in_stock, false) AS previously_in_stock,
             last_stock_notified_at, last_telegram_message_id,
-            COALESCE(scan_notify, true) AS scan_notify
+            COALESCE(scan_notify, true) AS scan_notify,
+            COALESCE(notify_debounce, false) AS notify_debounce
      FROM flipkart_manual_supercoin_watches
      WHERE probe_worker = $1
        AND COALESCE(active, true) = true
@@ -388,6 +392,7 @@ async function loadWorkerItems(worker: string): Promise<CartItem[]> {
     lastStockNotifiedAt: r.last_stock_notified_at,
     lastTelegramMessageId: r.last_telegram_message_id,
     scanNotify: r.scan_notify !== false,
+    notifyDebounce: r.notify_debounce === true,
   }));
 }
 
@@ -556,6 +561,27 @@ async function maybeOosEditOnCartOut(
   signal: AbortSignal,
   state: ReportState,
 ): Promise<void> {
+  // Debounced watches: no DB write / OOS edit until N consecutive cart-OUT passes.
+  // 429s are a separate result kind and never reach here, so they don't count or reset.
+  if (item.notifyDebounce) {
+    const misses = (state.outStreakByPid.get(item.productId) ?? 0) + 1;
+    if (misses < MANUAL_SUPERCOIN_OOS_DEBOUNCE_PASSES) {
+      state.outStreakByPid.set(item.productId, misses);
+      if (shouldLogSkip(state, item.productId, 'oos_debounce_pending')) {
+        console.log(JSON.stringify({
+          event: 'hot_cart_skip',
+          pid: item.productId,
+          worker: item.worker,
+          reason: 'oos_debounce_pending',
+          misses,
+          required: MANUAL_SUPERCOIN_OOS_DEBOUNCE_PASSES,
+        }));
+      }
+      return;
+    }
+  }
+  state.outStreakByPid.delete(item.productId);
+
   // Prefer in-memory stamp (updated after TG notify); fall back to DB only when
   // we might still have a live alert (previously in stock / known message id).
   if (!shouldAttemptHotCartOosEdit(item)) {
@@ -591,29 +617,7 @@ async function maybeOosEditOnCartOut(
     return;
   }
 
-  // Debounced watches: hold the OOS edit until N consecutive cart-OUT passes so a
-  // single flicker does not retract the alert and re-arm first-stock.
-  const gate = await refreshBannerGate(item.productId);
-  if (gate?.notifyDebounce) {
-    const misses = (state.outStreakByPid.get(item.productId) ?? 0) + 1;
-    if (misses < MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES) {
-      state.outStreakByPid.set(item.productId, misses);
-      if (shouldLogSkip(state, item.productId, 'oos_debounce_pending')) {
-        console.log(JSON.stringify({
-          event: 'hot_cart_skip',
-          pid: item.productId,
-          worker: item.worker,
-          reason: 'oos_debounce_pending',
-          misses,
-          required: MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES,
-        }));
-      }
-      return;
-    }
-  }
-  state.outStreakByPid.delete(item.productId);
-
-  // Otherwise first cart OOS on a live TG alert → edit immediately.
+  // First cart OOS on a live TG alert → edit immediately (debounced watches held above).
   if (signal.aborted) return;
 
   const liveAtMs = Date.parse(String(item.lastStockNotifiedAt));
