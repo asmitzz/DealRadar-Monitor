@@ -447,7 +447,7 @@ export type ManualSupercoinNotifyDebounceStreak = {
   notifyMeClear: number;
 };
 
-export const MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES = 1;
+export const MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES = 3;
 
 /**
  * notify_debounce watches: consecutive non-buyable passes (429 / fetch errors excluded)
