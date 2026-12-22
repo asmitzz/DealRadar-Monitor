@@ -177,6 +177,7 @@ test('notify debounce needs 2 consecutive buyable / Notify Me passes', () => {
     inStock: true,
     notifyMe: false,
     streak: null,
+    requiredPasses: 2,
   });
   assert.equal(firstBuyable.notifyInStock, false);
   assert.equal(firstBuyable.streak.buyable, 1);
@@ -186,6 +187,7 @@ test('notify debounce needs 2 consecutive buyable / Notify Me passes', () => {
     inStock: true,
     notifyMe: false,
     streak: firstBuyable.streak,
+    requiredPasses: 2,
   });
   assert.equal(secondBuyable.notifyInStock, true);
   assert.equal(secondBuyable.streak.buyable, 2);
@@ -195,6 +197,7 @@ test('notify debounce needs 2 consecutive buyable / Notify Me passes', () => {
     inStock: false,
     notifyMe: true,
     streak: secondBuyable.streak,
+    requiredPasses: 2,
   });
   assert.equal(flickerOos.clearNotified, false);
   assert.equal(flickerOos.streak.notifyMeClear, 1);
@@ -205,6 +208,7 @@ test('notify debounce needs 2 consecutive buyable / Notify Me passes', () => {
     inStock: false,
     notifyMe: true,
     streak: flickerOos.streak,
+    requiredPasses: 2,
   });
   assert.equal(confirmedOos.clearNotified, true);
   assert.equal(confirmedOos.streak.notifyMeClear, 2);
