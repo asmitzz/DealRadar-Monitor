@@ -130,6 +130,8 @@ type ReportState = {
   buyPublishedWave: Map<string, boolean>;
   /** Consecutive cart-IN streak for notify_debounce watches. */
   inStreakByPid: Map<string, number>;
+  /** Consecutive cart-OUT streak on a live alert for notify_debounce watches. */
+  outStreakByPid: Map<string, number>;
 };
 
 function ensureSku(
@@ -589,7 +591,29 @@ async function maybeOosEditOnCartOut(
     return;
   }
 
-  // First cart OOS on a live TG alert → edit immediately (no consecutive reconfirm).
+  // Debounced watches: hold the OOS edit until N consecutive cart-OUT passes so a
+  // single flicker does not retract the alert and re-arm first-stock.
+  const gate = await refreshBannerGate(item.productId);
+  if (gate?.notifyDebounce) {
+    const misses = (state.outStreakByPid.get(item.productId) ?? 0) + 1;
+    if (misses < MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES) {
+      state.outStreakByPid.set(item.productId, misses);
+      if (shouldLogSkip(state, item.productId, 'oos_debounce_pending')) {
+        console.log(JSON.stringify({
+          event: 'hot_cart_skip',
+          pid: item.productId,
+          worker: item.worker,
+          reason: 'oos_debounce_pending',
+          misses,
+          required: MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES,
+        }));
+      }
+      return;
+    }
+  }
+  state.outStreakByPid.delete(item.productId);
+
+  // Otherwise first cart OOS on a live TG alert → edit immediately.
   if (signal.aborted) return;
 
   const liveAtMs = Date.parse(String(item.lastStockNotifiedAt));
@@ -1193,6 +1217,7 @@ async function processCartItem(
         lid: item.listingId,
         ms: result.ms,
       }));
+      state.outStreakByPid.delete(item.productId);
       // Fire-and-forget (chained per PID) so cart polling stays fast without
       // overlapping duplicate auto-buy / claim races on the same SKU.
       void chainHotCartPidWork(state.notifyInflight, item.productId, async () => {
@@ -1372,6 +1397,7 @@ async function main() {
     notifyInflight: new Map(),
     buyPublishedWave: new Map(),
     inStreakByPid: new Map(),
+    outStreakByPid: new Map(),
   };
   writeReport(state, 'running');
 

@@ -31,6 +31,7 @@ import {
 } from '../src/lib/manual-supercoin-flicker-confirm';
 import {
   applyManualSupercoinNotifyDebounce,
+  MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES,
   decideManualSupercoinStockNotify,
   detectManualSupercoinPriceChange,
   formatManualSupercoinStockTelegramMessage,
@@ -104,6 +105,8 @@ const pidPath = path.join(process.cwd(), probePaths.pidFile);
 
 /** In-memory N-pass streaks for notify_debounce watches (lost on restart — OK). Default N=2. */
 const notifyDebounceStreaks = new Map<string, ManualSupercoinNotifyDebounceStreak>();
+/** Consecutive non-buyable passes for notify_debounce watches that were in stock. Lost on restart — OK. */
+const oosDebounceStreaks = new Map<string, number>();
 /** Hot Rest banner misses. Cleared when a pass sees the banner. Lost on restart — OK. */
 const hotBannerMissStreaks = new Map<string, number>();
 
@@ -464,6 +467,28 @@ async function applyProbeStockAndMaybeNotify(input: {
     if (offerSync.coinAmount != null) watch.coinAmount = offerSync.coinAmount;
     if (offerSync.supercoinPercentage != null) watch.supercoinPercentage = offerSync.supercoinPercentage;
     return { sent: false, reason: 'hot_cart_owns_notify' };
+  }
+
+  // Debounced watches: a single non-buyable pass (e.g. SC banner missing on one fetch)
+  // must not edit the alert to OOS or re-arm first-stock. Hold state until N in a row.
+  if (watch.notifyDebounce === true && !skipOosSideEffects) {
+    if (inStock) {
+      oosDebounceStreaks.delete(watch.productId);
+    } else if (wasInStock || watch.lastStockNotifiedAt) {
+      const misses = (oosDebounceStreaks.get(watch.productId) ?? 0) + 1;
+      if (misses < MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES) {
+        oosDebounceStreaks.set(watch.productId, misses);
+        console.log(JSON.stringify({
+          event: 'availability_oos_debounced',
+          pid: watch.productId,
+          misses,
+          required: MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES,
+          notifyMe,
+        }));
+        return { sent: false, reason: 'oos_debounced' };
+      }
+      oosDebounceStreaks.delete(watch.productId);
+    }
   }
 
   // Stock alert already posted → if buyable flips off: edit that caption to
@@ -1073,6 +1098,7 @@ async function main() {
                   && notifyResult.reason !== 'not_in_stock'
                   && notifyResult.reason !== 'not_eligible'
                   && notifyResult.reason !== 'notify_debounced'
+                  && notifyResult.reason !== 'oos_debounced'
                   && notifyResult.reason !== 'flicker_pending'
                   && notifyResult.reason !== 'hot_cart_owns_notify'
                 ) {
