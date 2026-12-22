@@ -453,7 +453,7 @@ export const MANUAL_SUPERCOIN_NOTIFY_DEBOUNCE_PASSES = 2;
  * notify_debounce watches: consecutive non-buyable passes (429 / fetch errors excluded)
  * before an in-stock watch is written OOS and its alert edited.
  */
-export const MANUAL_SUPERCOIN_OOS_DEBOUNCE_PASSES = 3;
+export const MANUAL_SUPERCOIN_OOS_DEBOUNCE_PASSES = 5;
 
 /**
  * Advance in-memory debounce streaks for one probe pass.
