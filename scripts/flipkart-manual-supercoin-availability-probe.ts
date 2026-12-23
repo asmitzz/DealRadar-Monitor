@@ -912,6 +912,9 @@ async function main() {
   const FALLBACK_RETRY_MS = 60_000;
   const fallbackTriedAt = new Map<string, number>();
   const fallbackWins = new Set<string>();
+  /** Consecutive fallback misses while in fallbackWins. Drop to cooldown only after this many. */
+  const FALLBACK_MISS_LIMIT = 5;
+  const fallbackMisses = new Map<string, number>();
 
   while (true) {
     const cookie = await flipkartCookieHeader();
@@ -999,11 +1002,23 @@ async function main() {
               const fbSignals = readAvailabilitySignals(fbProbed.html);
               if (fbSignals.banner) {
                 fallbackWins.add(watch.productId);
+                fallbackMisses.delete(watch.productId);
                 html = fbProbed.html;
                 probeSource = fbProbed.source;
                 signals = fbSignals;
+              } else if (fallbackWins.has(watch.productId)) {
+                // One fallback miss is a blip, not a lost banner. Keep the win (and keep
+                // checking fallback every pass) until FALLBACK_MISS_LIMIT misses in a row.
+                const misses = (fallbackMisses.get(watch.productId) ?? 0) + 1;
+                if (misses >= FALLBACK_MISS_LIMIT) {
+                  fallbackWins.delete(watch.productId);
+                  fallbackMisses.delete(watch.productId);
+                } else {
+                  fallbackMisses.set(watch.productId, misses);
+                }
               } else {
                 fallbackWins.delete(watch.productId);
+                fallbackMisses.delete(watch.productId);
               }
             } catch { /* keep primary result */ }
           }
